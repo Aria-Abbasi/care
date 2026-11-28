@@ -216,6 +216,31 @@ export async function GET(request: NextRequest) {
         const availableLogs = taskLogs.filter(
           (tl) => tl.scheduleId === s.id && !usedLogIds.has(tl.id)
         );
+        const matchedOccurrences = new Set<number>();
+        const matchedLogsInSchedule = new Set<string>();
+
+        // Exact-slot pass (runs BEFORE the proximity pairs): a log that names the
+        // occurrence it belongs to closes exactly that slot, no matter how far
+        // from its scheduled time the nurse tapped it. Only non-medication
+        // completions carry occurrenceTime, so medication matching is untouched.
+        const exactMatchedLogIds = new Set<string>();
+        for (const occ of occurrenceEntries) {
+          if (matchedOccurrences.has(occ.index)) continue;
+          const exactLog = availableLogs.find(
+            (tl) =>
+              tl.occurrenceTime === occ.timeStr &&
+              !exactMatchedLogIds.has(tl.id) &&
+              !matchedLogsInSchedule.has(tl.id)
+          );
+          if (!exactLog) continue;
+          exactMatchedLogIds.add(exactLog.id);
+          matchedOccurrences.add(occ.index);
+          matchedLogsInSchedule.add(exactLog.id);
+          occ.matchedLog = exactLog;
+          usedLogIds.add(exactLog.id);
+        }
+
+        // Remaining logs fall through to the nearest-occurrence heuristic below.
         const candidatePairs: Array<{ occIndex: number; log: any; diffMinutes: number }> = [];
         for (const occ of occurrenceEntries) {
           for (const log of availableLogs) {
@@ -227,8 +252,6 @@ export async function GET(request: NextRequest) {
           }
         }
         candidatePairs.sort((a, b) => a.diffMinutes - b.diffMinutes);
-        const matchedOccurrences = new Set<number>();
-        const matchedLogsInSchedule = new Set<string>();
         for (const pair of candidatePairs) {
           if (matchedOccurrences.has(pair.occIndex) || matchedLogsInSchedule.has(pair.log.id)) {
             continue;

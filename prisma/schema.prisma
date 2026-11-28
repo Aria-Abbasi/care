@@ -126,6 +126,11 @@ model TaskLog {
   notes       String?
   medicationId String?  // medication whose stock was deducted by this completion
   templateId   String?  // recurring activity (AdhocSuggestion) used for this completion
+  // HH:mm of the tapped occurrence (e.g. "20:00"). Only set for NON-medication
+  // completions: it binds the log to the exact slot the nurse tapped even when
+  // the tap happens far from the scheduled time. Medication completions never
+  // set it, so their nearest-slot / floating-card behaviour is unchanged.
+  occurrenceTime String?
   createdAt   DateTime  @default(now())
 
   @@index([completedAt])

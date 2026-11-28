@@ -23,11 +23,23 @@ export async function POST(request: NextRequest) {
       category,
       medicationId,
       templateId,
+      occurrenceTime,
     } = await request.json();
     const rawTitle = (taskTitle || adhocTitle || "").trim();
 
     if (!rawTitle) {
       return NextResponse.json({ error: "عنوان اقدام الزامی است" }, { status: 400 });
+    }
+
+    // Optional "HH:mm" of the occurrence the nurse actually tapped. Validated up
+    // front so a malformed value never reaches the database.
+    const rawOccurrenceTime =
+      typeof occurrenceTime === "string" ? occurrenceTime.trim() : "";
+    if (rawOccurrenceTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawOccurrenceTime)) {
+      return NextResponse.json(
+        { error: "ساعت خونه انتخاب‌شده نامعتبر است — قالب درست HH:mm است" },
+        { status: 400 }
+      );
     }
 
     const finalTitle = isAdHoc ? `[موردی] ${rawTitle}` : rawTitle;
@@ -45,6 +57,15 @@ export async function POST(request: NextRequest) {
     const explicitMedicationId =
       typeof medicationId === "string" && medicationId.trim() ? medicationId.trim() : null;
     const targetMedicationId = explicitMedicationId || schedule?.medicationId || null;
+
+    // occurrenceTime is honored ONLY for non-medication completions. Medication
+    // completions ignore it deliberately: their timeline matching must stay on
+    // the nearest-slot window (and float when far), so recording a slot on the
+    // log would change dosing behaviour that is already certified.
+    const isMedicationCompletion = Boolean(explicitMedicationId || schedule?.medicationId);
+    const cleanOccurrenceTime =
+      rawOccurrenceTime && !isMedicationCompletion ? rawOccurrenceTime : null;
+
     const cleanTemplateId =
       typeof templateId === "string" && templateId.trim() ? templateId.trim() : null;
 
@@ -106,6 +127,7 @@ export async function POST(request: NextRequest) {
             completedAt: new Date(),
             medicationId: targetMedicationId,
             templateId: cleanTemplateId,
+            occurrenceTime: cleanOccurrenceTime,
           },
         });
       })

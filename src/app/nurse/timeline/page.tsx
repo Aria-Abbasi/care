@@ -344,6 +344,9 @@ export default function NurseTimelinePage() {
       item.vitalType === "dvt_care" ||
       item.vitalType === "dvt_timer" ||
       item.category === "dvt_care";
+    // Same predicate as the card renderer: medication slots are never
+    // slot-attached by design (floating behaviour is preserved for them).
+    const isMed = item.category === "medication" || item.itemType === "medication";
 
     if (isDvtItem) {
       // Timers are bound to the real schedule id, never to the composite
@@ -382,11 +385,12 @@ export default function NurseTimelinePage() {
         const pad = (v: number) => toPersianDigits(v.toString().padStart(2, "0"));
         const targetLabel = toPersianDigits(item.targetTime);
         const nowLabel = `${pad(nowH)}:${pad(nowM)}`;
-        if (
-          !confirm(
-            `این تسک برای ساعت ${targetLabel} تنظیم شده (الان ساعت ${nowLabel} است). مطمئنی می‌خواهی الان ثبت‌ش کنی؟`
-          )
-        ) {
+        // Medication taps get a stricter warning (dose-error risk); every other
+        // task now closes the tapped slot itself, so the wording says so.
+        const confirmText = isMed
+          ? `این دارو برای ساعت ${targetLabel} تجویز شده است. ثبت خارج از ساعت ممکن است باعث خطای دوز شود. مطمئنی می‌خواهی الان ثبت‌ش کنی؟`
+          : `این تسک برای ساعت ${targetLabel} تنظیم شده (الان ساعت ${nowLabel} است). تأیید می‌کنی همین خونه بسته بشه؟`;
+        if (!confirm(confirmText)) {
           return;
         }
       }
@@ -414,6 +418,9 @@ export default function NurseTimelinePage() {
   // Execute complete task
   async function executeCompleteTask(item: ScheduleItem, customNotes?: string) {
     if (item.isCompleted || completingId) return;
+    // Same predicate as handleTaskClick. Non-medication completions tell the
+    // server which slot was tapped, so it can close that exact occurrence.
+    const isMed = item.category === "medication" || item.itemType === "medication";
     setCompletingId(item.id);
 
     setSchedules((prev) =>
@@ -440,6 +447,12 @@ export default function NurseTimelinePage() {
           taskTitle: item.title,
           status: "DONE",
           notes: customNotes?.trim() || undefined,
+          // Legacy (dvh) clients and medication slots never send a slot; both
+          // must keep the floating behaviour they have today.
+          occurrenceTime:
+            !isMed && /^\d{2}:\d{2}$/.test(item.targetTime || "")
+              ? item.targetTime
+              : undefined,
         }),
       });
 
