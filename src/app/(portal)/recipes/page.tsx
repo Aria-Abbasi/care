@@ -30,6 +30,15 @@ export default function AdminRecipesPage() {
   const [formTitle, setFormTitle] = useState("");
   const [formType, setFormType] = useState<"LUNCH" | "DINNER" | "SMOOTHIE">("LUNCH");
   const [formIngredients, setFormIngredients] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastIsError, setToastIsError] = useState(false);
+
+  function showToast(message: string, isError = false) {
+    setToastMessage(message);
+    setToastIsError(isError);
+    setTimeout(() => setToastMessage(null), 4000);
+  }
 
   const fetchRecipes = useCallback(async () => {
     try {
@@ -46,6 +55,16 @@ export default function AdminRecipesPage() {
     }
   }, []);
 
+  // Close the dialog with Escape (a11y)
+  useEffect(() => {
+    if (!isModalOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setIsModalOpen(false);
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isModalOpen]);
+
   useEffect(() => {
     fetch("/api/auth/me")
       .then((res) => (res.ok ? res.json() : null))
@@ -58,37 +77,43 @@ export default function AdminRecipesPage() {
   }, [fetchRecipes]);
 
   async function handleCreateRecipe() {
-    if (!formTitle) return;
+    const title = formTitle.trim();
+    if (!title) {
+      showToast("لطفاً عنوان دستور غذا یا اسموتی را وارد کنید", true);
+      return;
+    }
+    if (isSubmitting) return;
 
+    setIsSubmitting(true);
     try {
-      if (formType === "SMOOTHIE") {
-        await fetch("/api/admin/recipes", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            type: "smoothie",
-            title: formTitle,
-            ingredients: formIngredients,
-          }),
-        });
-      } else {
-        await fetch("/api/admin/recipes", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            type: "diet",
-            title: formTitle,
-            mealType: formType,
-          }),
-        });
+      const payload =
+        formType === "SMOOTHIE"
+          ? { type: "smoothie", title, ingredients: formIngredients }
+          : { type: "diet", title, mealType: formType };
+
+      const res = await fetch("/api/admin/recipes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showToast(data?.error || "خطا در ذخیره دستور غذا", true);
+        return;
       }
 
       setIsModalOpen(false);
       setFormTitle("");
       setFormIngredients("");
+      setFormType("LUNCH");
+      showToast("دستور غذا با موفقیت ذخیره شد");
       fetchRecipes();
     } catch (err) {
       console.error("Failed to save recipe:", err);
+      showToast("خطا در ارتباط با سرور", true);
+    } finally {
+      setIsSubmitting(false);
     }
   }
 
@@ -97,6 +122,19 @@ export default function AdminRecipesPage() {
 
   return (
     <div className="space-y-6">
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div
+          className={`fixed top-20 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-2xl backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-center gap-2 border ${
+            toastIsError
+              ? "bg-rose-900/90 border-rose-500/40"
+              : "bg-emerald-900/90 border-emerald-500/40"
+          }`}
+        >
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div>
@@ -112,7 +150,7 @@ export default function AdminRecipesPage() {
         {userRole === "ADMIN" && (
           <button
             onClick={() => setIsModalOpen(true)}
-            className="px-4 py-2.5 rounded-2xl bg-care-600 hover:bg-care-700 text-white font-bold text-xs shadow-md shadow-care-600/30 flex items-center gap-1.5 transition active:scale-95"
+            className="min-h-11 px-4 py-2.5 rounded-2xl bg-care-600 hover:bg-care-700 text-white font-bold text-xs shadow-md shadow-care-600/30 flex items-center justify-center gap-1.5 transition active:scale-95"
           >
             <Plus className="w-4 h-4" />
             <span>افزودن دستور جدید</span>
@@ -121,10 +159,12 @@ export default function AdminRecipesPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
         <button
+          type="button"
           onClick={() => setActiveTab("diet")}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-black transition ${
+          aria-pressed={activeTab === "diet"}
+          className={`flex items-center justify-center sm:justify-start gap-2 min-h-11 px-4 py-2.5 rounded-2xl text-xs font-black transition shrink-0 ${
             activeTab === "diet"
               ? "bg-slate-900 dark:bg-slate-700 text-white shadow-sm"
               : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -135,8 +175,10 @@ export default function AdminRecipesPage() {
         </button>
 
         <button
+          type="button"
           onClick={() => setActiveTab("smoothie")}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-black transition ${
+          aria-pressed={activeTab === "smoothie"}
+          className={`flex items-center justify-center sm:justify-start gap-2 min-h-11 px-4 py-2.5 rounded-2xl text-xs font-black transition shrink-0 ${
             activeTab === "smoothie"
               ? "bg-slate-900 dark:bg-slate-700 text-white shadow-sm"
               : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -210,11 +252,25 @@ export default function AdminRecipesPage() {
 
       {/* Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-2xl p-6 border border-slate-100 dark:border-slate-800">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setIsModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-recipe-modal-title"
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 sm:p-6 border border-slate-100 dark:border-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
-              <h2 className="text-base font-black text-slate-900 dark:text-slate-100">افزودن دستور جدید</h2>
-              <button onClick={() => setIsModalOpen(false)} className="p-1 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300">
+              <h2 id="add-recipe-modal-title" className="text-base font-black text-slate-900 dark:text-slate-100">افزودن دستور جدید</h2>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                aria-label="بستن پنجره افزودن دستور"
+                className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-xl text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -261,15 +317,16 @@ export default function AdminRecipesPage() {
             <div className="mt-5 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
               <button
                 onClick={() => setIsModalOpen(false)}
-                className="px-4 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                className="min-h-11 px-4 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               >
                 انصراف
               </button>
               <button
                 onClick={handleCreateRecipe}
-                className="px-5 py-2.5 rounded-xl bg-care-600 hover:bg-care-700 text-white font-bold text-xs shadow-md shadow-care-600/30 transition active:scale-95"
+                disabled={isSubmitting}
+                className="min-h-11 px-5 py-2.5 rounded-xl bg-care-600 hover:bg-care-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-bold text-xs shadow-md shadow-care-600/30 transition active:scale-95"
               >
-                ذخیره دستور
+                {isSubmitting ? "در حال ذخیره..." : "ذخیره دستور"}
               </button>
             </div>
           </div>

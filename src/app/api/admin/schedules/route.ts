@@ -1,7 +1,43 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { getTehranTodayStart, getTehranTodayEnd, formatRecurrenceText, tehranMoment } from "@/lib/jalali";
+
+const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SCHEDULE_CATEGORIES = ["medication", "meal", "vital", "dvt_care", "routine"];
+const INTERVAL_UNITS = ["ONCE", "HOURS", "DAYS", "WEEKS"];
+const ITEM_TYPES = ["medication", "vital", "dvt_care", "routine_task", "meal"];
+const MAX_TITLE_LENGTH = 200;
+
+function badRequest(error: string) {
+  return NextResponse.json({ error }, { status: 400 });
+}
+
+function normalizeTargetTime(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return TIME_REGEX.test(trimmed) ? trimmed : null;
+}
+
+function parseOptionalDate(value: unknown, fieldLabel: string): { ok: true; date: Date | null } | { ok: false; error: string } {
+  if (value === undefined || value === null || value === "") return { ok: true, date: null };
+  const date = new Date(value as string | number | Date);
+  if (isNaN(date.getTime())) return { ok: false, error: `${fieldLabel} نامعتبر است` };
+  return { ok: true, date };
+}
+
+function prismaErrorResponse(error: unknown) {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === "P2025") {
+      return NextResponse.json({ error: "رکورد مورد نظر یافت نشد." }, { status: 404 });
+    }
+    if (error.code === "P2002") {
+      return NextResponse.json({ error: "رکورد تکراری است و امکان ذخیره وجود ندارد." }, { status: 400 });
+    }
+  }
+  return null;
+}
 
 // GET /api/admin/schedules
 export async function GET(request: NextRequest) {
@@ -27,7 +63,10 @@ export async function GET(request: NextRequest) {
           },
         },
         taskLogs: {
+          // Only real completions count as "completed today"; SKIPPED/REFUSED
+          // logs are deliberately excluded.
           where: {
+            status: "DONE",
             completedAt: {
               gte: todayStart,
               lte: todayEnd,
@@ -104,7 +143,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await request.json();
+    let body: Record<string, any>;
+    try {
+      body = await request.json();
+    } catch {
+      return badRequest("بدنه درخواست نامعتبر است");
+    }
+
     const {
       title,
       category,
@@ -125,85 +170,132 @@ export async function POST(request: NextRequest) {
     } = body;
 
     if (!title || !targetTime || !category) {
-      return NextResponse.json(
-        { error: "عنوان، دسته‌بندی و ساعت انجام الزامی هستند." },
-        { status: 400 }
-      );
+      return badRequest("عنوان، دسته‌بندی و ساعت انجام الزامی هستند.");
+    }
+    if (typeof title !== "string" || !title.trim()) {
+      return badRequest("عنوان فعالیت الزامی است.");
+    }
+    if (title.trim().length > MAX_TITLE_LENGTH) {
+      return badRequest("عنوان فعالیت بیش از حد طولانی است.");
+    }
+    if (!SCHEDULE_CATEGORIES.includes(category)) {
+      return badRequest("دسته‌بندی فعالیت نامعتبر است.");
+    }
+    const cleanTargetTime = normalizeTargetTime(targetTime);
+    if (!cleanTargetTime) {
+      return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
+    }
+    if (!INTERVAL_UNITS.includes(String(intervalUnit))) {
+      return badRequest("بازه تکرار فعالیت نامعتبر است.");
+    }
+    const parsedIntervalValue = Number(intervalValue);
+    if (!Number.isFinite(parsedIntervalValue) || parsedIntervalValue < 1 || parsedIntervalValue > 1000) {
+      return badRequest("تعداد تکرار باید عددی بین ۱ تا ۱۰۰۰ باشد.");
+    }
+    if (itemType !== undefined && itemType !== null && !ITEM_TYPES.includes(String(itemType))) {
+      return badRequest("نوع فعالیت نامعتبر است.");
+    }
+
+    const startParsed = parseOptionalDate(startDate, "تاریخ شروع");
+    if (!startParsed.ok) return badRequest(startParsed.error);
+    const parsedStartDate = startParsed.date || new Date();
+
+    const endParsed = parseOptionalDate(endDate, "تاریخ پایان");
+    if (!endParsed.ok) return badRequest(endParsed.error);
+    const parsedEndDate = endParsed.date;
+
+    if (parsedEndDate && parsedEndDate.getTime() <= parsedStartDate.getTime()) {
+      return badRequest("تاریخ پایان باید بعد از تاریخ شروع باشد.");
+    }
+
+    let cleanRulesJson: string | null = null;
+    if (rulesJson !== undefined && rulesJson !== null && String(rulesJson).trim()) {
+      const rawRules = typeof rulesJson === "string" ? rulesJson : JSON.stringify(rulesJson);
+      try {
+        JSON.parse(rawRules);
+        cleanRulesJson = rawRules;
+      } catch {
+        return badRequest("تنظیمات زمان‌بندی فعالیت نامعتبر است.");
+      }
     }
 
     // Verify linked medication is active
     if (medicationId) {
       const linkedMed = await prisma.medication.findUnique({ where: { id: medicationId } });
       if (!linkedMed) {
-        return NextResponse.json({ error: "داروی انتخابی یافت نشد." }, { status: 400 });
+        return badRequest("داروی انتخابی یافت نشد.");
       }
       if (!linkedMed.isActive) {
-        return NextResponse.json(
-          { error: "امکان ثبت یا فعال‌سازی فعالیت برای داروی غیرفعال وجود ندارد. ابتدا وضعیت دارو را به فعال تغییر دهید." },
-          { status: 400 }
+        return badRequest(
+          "امکان ثبت یا فعال‌سازی فعالیت برای داروی غیرفعال وجود ندارد. ابتدا وضعیت دارو را به فعال تغییر دهید."
         );
       }
     }
 
-    // Determine start date
-    let parsedStartDate = startDate ? new Date(startDate) : new Date();
-    if (isNaN(parsedStartDate.getTime())) {
-      parsedStartDate = new Date();
-    }
+    // Self-id guard: never discontinue the very medication this schedule links
+    // to, and de-duplicate the replacement list.
+    const selfMedicationId = medicationId ? String(medicationId) : null;
+    const cleanDiscontinueIds = Array.isArray(discontinueMedIds)
+      ? Array.from(
+          new Set(
+            discontinueMedIds
+              .map((id: unknown) => String(id))
+              .filter((id: string) => Boolean(id) && id !== selfMedicationId)
+          )
+        )
+      : [];
 
-    // Determine end date
-    let parsedEndDate: Date | null = null;
-    if (endDate) {
-      const d = new Date(endDate);
-      if (!isNaN(d.getTime())) {
-        parsedEndDate = d;
-      }
-    }
+    // Schedule creation + medication discontinuation are one atomic unit.
+    const schedule = await prisma.$transaction(async (tx) => {
+      const created = await tx.schedule.create({
+        data: {
+          title: title.trim(),
+          category,
+          itemType: itemType || (category === "medication" ? "medication" : "routine_task"),
+          targetTime: cleanTargetTime,
+          startDate: parsedStartDate,
+          intervalUnit,
+          intervalValue: Math.round(parsedIntervalValue),
+          endDate: parsedEndDate,
+          requiresNote: Boolean(requiresNote),
+          vitalType: vitalType || null,
+          mealRelation: mealRelation || null,
+          daysOfWeek: typeof daysOfWeek === "string" && daysOfWeek.trim() ? daysOfWeek.trim() : "ALL",
+          medicationId: medicationId || null,
+          rulesJson: cleanRulesJson,
+          isActive: true,
+        },
+        include: {
+          medication: true,
+        },
+      });
 
-    const schedule = await prisma.schedule.create({
-      data: {
-        title: title.trim(),
-        category,
-        itemType: itemType || (category === "medication" ? "medication" : "routine_task"),
-        targetTime: targetTime.trim(),
-        startDate: parsedStartDate,
-        intervalUnit,
-        intervalValue: parseInt(String(intervalValue), 10) || 1,
-        endDate: parsedEndDate,
-        requiresNote: Boolean(requiresNote),
-        vitalType: vitalType || null,
-        mealRelation: mealRelation || null,
-        daysOfWeek: daysOfWeek || "ALL",
-        medicationId: medicationId || null,
-        rulesJson: rulesJson || null,
-        isActive: true,
-      },
-      include: {
-        medication: true,
-      },
-    });
+      if (cleanDiscontinueIds.length > 0) {
+        const reasonText =
+          typeof discontinueReason === "string" && discontinueReason.trim()
+            ? discontinueReason.trim()
+            : `توقف و جایگزینی با تسک دارویی ${title.trim()}`;
 
-    // Handle discontinuation of replaced medications
-    if (Array.isArray(discontinueMedIds) && discontinueMedIds.length > 0) {
-      const reasonText = discontinueReason || `توقف و جایگزینی با تسک دارویی ${title.trim()}`;
-      for (const discontinuedId of discontinueMedIds) {
-        const prevMed = await prisma.medication.findUnique({ where: { id: discontinuedId } });
-        if (prevMed) {
-          await prisma.medication.update({
+        for (const discontinuedId of cleanDiscontinueIds) {
+          const prevMed = await tx.medication.findUnique({ where: { id: discontinuedId } });
+          // Already discontinued -> idempotent skip (no duplicate history rows).
+          if (!prevMed || !prevMed.isActive) continue;
+
+          await tx.medication.update({
             where: { id: discontinuedId },
             data: {
               isActive: false,
               discontinuedAt: new Date(),
               discontinuedReason: reasonText,
               discontinuedBy: user.fullName || "سرپرست پرونده",
-              replacedById: medicationId || null,
+              replacedById: selfMedicationId,
             },
           });
-          await prisma.schedule.updateMany({
+          await tx.schedule.updateMany({
             where: { medicationId: discontinuedId, isActive: true },
             data: { isActive: false },
           });
-          await prisma.medicationHistory.create({
+          await tx.medicationHistory.create({
             data: {
               medicationId: discontinuedId,
               medicationName: prevMed.nameFa,
@@ -216,16 +308,39 @@ export async function POST(request: NextRequest) {
           });
         }
       }
-    }
+
+      return created;
+    });
 
     return NextResponse.json({ success: true, schedule });
   } catch (error) {
     console.error("POST schedule error:", error);
+    const mapped = prismaErrorResponse(error);
+    if (mapped) return mapped;
     return NextResponse.json({ error: "Failed to create schedule" }, { status: 500 });
   }
 }
 
 // PATCH /api/admin/schedules
+// Explicit field whitelist: never mass-assign the request body onto the row.
+const PATCHABLE_FIELDS = [
+  "title",
+  "category",
+  "itemType",
+  "targetTime",
+  "startDate",
+  "intervalUnit",
+  "intervalValue",
+  "endDate",
+  "requiresNote",
+  "vitalType",
+  "mealRelation",
+  "daysOfWeek",
+  "medicationId",
+  "rulesJson",
+  "isActive",
+];
+
 export async function PATCH(request: NextRequest) {
   try {
     const user = await getUserFromRequest(request);
@@ -233,11 +348,16 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await request.json();
-    const { id, ...updateData } = body;
+    let body: Record<string, any>;
+    try {
+      body = await request.json();
+    } catch {
+      return badRequest("بدنه درخواست نامعتبر است");
+    }
 
-    if (!id) {
-      return NextResponse.json({ error: "شناسه تسک الزامی است." }, { status: 400 });
+    const { id } = body;
+    if (typeof id !== "string" || !id.trim()) {
+      return badRequest("شناسه تسک الزامی است.");
     }
 
     const existingSchedule = await prisma.schedule.findUnique({ where: { id } });
@@ -245,42 +365,148 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "تسک یافت نشد." }, { status: 404 });
     }
 
-    const targetMedId = updateData.medicationId !== undefined ? updateData.medicationId : existingSchedule.medicationId;
-    const targetIsActive = updateData.isActive !== undefined ? updateData.isActive : existingSchedule.isActive;
+    const data: Record<string, any> = {};
+
+    if ("title" in body) {
+      if (typeof body.title !== "string" || !body.title.trim()) {
+        return badRequest("عنوان فعالیت الزامی است.");
+      }
+      if (body.title.trim().length > MAX_TITLE_LENGTH) {
+        return badRequest("عنوان فعالیت بیش از حد طولانی است.");
+      }
+      data.title = body.title.trim();
+    }
+
+    if ("category" in body) {
+      if (!SCHEDULE_CATEGORIES.includes(body.category)) {
+        return badRequest("دسته‌بندی فعالیت نامعتبر است.");
+      }
+      data.category = body.category;
+    }
+
+    if ("itemType" in body) {
+      if (!ITEM_TYPES.includes(String(body.itemType))) {
+        return badRequest("نوع فعالیت نامعتبر است.");
+      }
+      data.itemType = body.itemType;
+    }
+
+    if ("targetTime" in body) {
+      const cleanTargetTime = normalizeTargetTime(body.targetTime);
+      if (!cleanTargetTime) {
+        return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
+      }
+      data.targetTime = cleanTargetTime;
+    }
+
+    if ("intervalUnit" in body) {
+      if (!INTERVAL_UNITS.includes(String(body.intervalUnit))) {
+        return badRequest("بازه تکرار فعالیت نامعتبر است.");
+      }
+      data.intervalUnit = body.intervalUnit;
+    }
+
+    if ("intervalValue" in body) {
+      const parsedIntervalValue = Number(body.intervalValue);
+      if (!Number.isFinite(parsedIntervalValue) || parsedIntervalValue < 1 || parsedIntervalValue > 1000) {
+        return badRequest("تعداد تکرار باید عددی بین ۱ تا ۱۰۰۰ باشد.");
+      }
+      data.intervalValue = Math.round(parsedIntervalValue);
+    }
+
+    if ("startDate" in body) {
+      const startParsed = parseOptionalDate(body.startDate, "تاریخ شروع");
+      if (!startParsed.ok) return badRequest(startParsed.error);
+      if (!startParsed.date) return badRequest("تاریخ شروع الزامی است.");
+      data.startDate = startParsed.date;
+    }
+
+    if ("endDate" in body) {
+      const endParsed = parseOptionalDate(body.endDate, "تاریخ پایان");
+      if (!endParsed.ok) return badRequest(endParsed.error);
+      data.endDate = endParsed.date;
+    }
+
+    // Cross-field guard on the *effective* dates (updated value or stored one).
+    const effectiveStart: Date | null = data.startDate ?? existingSchedule.startDate;
+    const effectiveEnd: Date | null = "endDate" in data ? data.endDate : existingSchedule.endDate;
+    if (effectiveStart && effectiveEnd && effectiveEnd.getTime() <= effectiveStart.getTime()) {
+      return badRequest("تاریخ پایان باید بعد از تاریخ شروع باشد.");
+    }
+
+    if ("requiresNote" in body) {
+      data.requiresNote = Boolean(body.requiresNote);
+    }
+    if ("isActive" in body) {
+      if (typeof body.isActive !== "boolean") {
+        return badRequest("وضعیت فعالیت نامعتبر است.");
+      }
+      data.isActive = body.isActive;
+    }
+    if ("vitalType" in body) {
+      data.vitalType = body.vitalType ? String(body.vitalType) : null;
+    }
+    if ("mealRelation" in body) {
+      data.mealRelation = body.mealRelation ? String(body.mealRelation) : null;
+    }
+    if ("daysOfWeek" in body) {
+      data.daysOfWeek =
+        typeof body.daysOfWeek === "string" && body.daysOfWeek.trim() ? body.daysOfWeek.trim() : "ALL";
+    }
+    if ("medicationId" in body) {
+      data.medicationId = body.medicationId ? String(body.medicationId) : null;
+    }
+    if ("rulesJson" in body) {
+      if (body.rulesJson === null || body.rulesJson === undefined || !String(body.rulesJson).trim()) {
+        data.rulesJson = null;
+      } else {
+        const rawRules =
+          typeof body.rulesJson === "string" ? body.rulesJson : JSON.stringify(body.rulesJson);
+        try {
+          JSON.parse(rawRules);
+          data.rulesJson = rawRules;
+        } catch {
+          return badRequest("تنظیمات زمان‌بندی فعالیت نامعتبر است.");
+        }
+      }
+    }
+
+    // No mass assignment: anything outside the whitelist is rejected outright.
+    const unsupportedKeys = Object.keys(body).filter(
+      (key) => key !== "id" && !PATCHABLE_FIELDS.includes(key)
+    );
+    if (unsupportedKeys.length > 0) {
+      return badRequest(`فیلد غیرمجاز در درخواست: ${unsupportedKeys.join("، ")}`);
+    }
+    if (Object.keys(data).length === 0) {
+      return badRequest("هیچ فیلد قابل ویرایشی ارسال نشده است.");
+    }
+
+    const targetMedId =
+      "medicationId" in data ? data.medicationId : existingSchedule.medicationId;
+    const targetIsActive =
+      "isActive" in data ? data.isActive : existingSchedule.isActive;
 
     if (targetMedId && targetIsActive) {
       const linkedMed = await prisma.medication.findUnique({ where: { id: targetMedId } });
       if (linkedMed && !linkedMed.isActive) {
-        return NextResponse.json(
-          { error: "فعالیت مربوط به این دارو نمی‌تواند فعال باشد زیرا خود دارو متوقف یا غیرفعال است." },
-          { status: 400 }
+        return badRequest(
+          "فعالیت مربوط به این دارو نمی‌تواند فعال باشد زیرا خود دارو متوقف یا غیرفعال است."
         );
       }
     }
 
-    // If startDate/endDate passed, parse safely
-    if ("startDate" in updateData && updateData.startDate) {
-      updateData.startDate = new Date(updateData.startDate);
-    }
-    if ("endDate" in updateData) {
-      updateData.endDate = updateData.endDate ? new Date(updateData.endDate) : null;
-    }
-    if ("intervalValue" in updateData && updateData.intervalValue) {
-      updateData.intervalValue = parseInt(String(updateData.intervalValue), 10) || 1;
-    }
-    if ("requiresNote" in updateData) {
-      updateData.requiresNote = Boolean(updateData.requiresNote);
-    }
-
     const updated = await prisma.schedule.update({
       where: { id },
-      data: updateData,
+      data,
       include: { medication: true },
     });
 
     return NextResponse.json({ success: true, schedule: updated });
   } catch (error) {
     console.error("PATCH schedule error:", error);
+    const mapped = prismaErrorResponse(error);
+    if (mapped) return mapped;
     return NextResponse.json({ error: "Failed to update schedule" }, { status: 500 });
   }
 }

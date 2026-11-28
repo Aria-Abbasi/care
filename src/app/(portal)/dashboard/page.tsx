@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line,
   XAxis, YAxis, Tooltip, CartesianGrid, ReferenceArea, ReferenceLine, Legend
@@ -15,8 +15,8 @@ import { toPersianDigits, formatJalaliDateTime } from "@/lib/jalali";
 interface AnalyticsData {
   range: string;
   kpi: {
-    hoursSinceLastBowel: number;
-    lastBowelDate?: string;
+    hoursSinceLastBowel: number | null;
+    lastBowelDate?: string | null;
     lastBowelGrade?: string;
     bowelAlert: boolean;
     todayIntake: number;
@@ -86,7 +86,14 @@ export default function AdminDashboardPage() {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [range, setRange] = useState<"today" | "7d" | "30d" | "all">("7d");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [isMounted, setIsMounted] = useState(false);
+
+  // Abort + request-id guards so a fast chip change can never commit a stale response.
+  const analyticsAbortRef = useRef<AbortController | null>(null);
+  const analyticsReqIdRef = useRef(0);
+  const archiveAbortRef = useRef<AbortController | null>(null);
+  const archiveReqIdRef = useRef(0);
   const [selectedPhoto, setSelectedPhoto] = useState<{
     url: string;
     category?: string;
@@ -100,6 +107,7 @@ export default function AdminDashboardPage() {
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [archiveCategory, setArchiveCategory] = useState("all");
   const [archivePage, setArchivePage] = useState(1);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
   const [archiveData, setArchiveData] = useState<{
     photos: Array<{
       id: string;
@@ -117,8 +125,21 @@ export default function AdminDashboardPage() {
     };
   } | null>(null);
 
+  // Broken-image guard: a 404/expired photo URL must render a labeled fallback,
+  // never a broken <img> icon in the gallery or the lightbox.
+  const [failedPhotoUrls, setFailedPhotoUrls] = useState<Record<string, boolean>>({});
+  const markPhotoFailed = useCallback((url: string) => {
+    setFailedPhotoUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  }, []);
+
   const fetchArchivePhotos = useCallback(async (page: number, category: string) => {
+    archiveAbortRef.current?.abort();
+    const controller = new AbortController();
+    archiveAbortRef.current = controller;
+    const reqId = ++archiveReqIdRef.current;
+
     setArchiveLoading(true);
+    setArchiveError(null);
     try {
       const params = new URLSearchParams({
         page: String(page),
@@ -127,16 +148,27 @@ export default function AdminDashboardPage() {
       if (category && category !== "all") {
         params.set("category", category);
       }
-      const res = await fetch(`/api/admin/clinical-photos?${params.toString()}`);
-      if (res.ok) {
-        const json = await res.json();
-        setArchiveData(json);
-        setArchivePage(json.pagination.page);
+      const res = await fetch(`/api/admin/clinical-photos?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      // Non-2xx must not be treated as a valid archive payload.
+      if (!res.ok) {
+        if (reqId === archiveReqIdRef.current) {
+          setArchiveError("دریافت آرشیو تصاویر با خطا مواجه شد.");
+        }
+        return;
       }
+      const json = await res.json();
+      if (reqId !== archiveReqIdRef.current) return;
+      setArchiveData(json);
+      setArchivePage(json.pagination.page);
     } catch (err) {
+      if (reqId !== archiveReqIdRef.current) return;
+      if ((err as { name?: string })?.name === "AbortError") return;
       console.error("Failed to fetch archive photos:", err);
+      setArchiveError("دریافت آرشیو تصاویر با خطا مواجه شد.");
     } finally {
-      setArchiveLoading(false);
+      if (reqId === archiveReqIdRef.current) setArchiveLoading(false);
     }
   }, []);
 
@@ -144,24 +176,92 @@ export default function AdminDashboardPage() {
     setIsMounted(true);
   }, []);
 
-  const fetchAnalytics = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/admin/analytics?range=${range}`);
-      if (res.ok) {
-        const json = await res.json();
-        setData(json);
+  // Modal UX: Esc closes the topmost overlay (lightbox before archive) and the
+  // page behind the overlay must not scroll.
+  const isAnyModalOpen = isArchiveOpen || !!selectedPhoto;
+  useEffect(() => {
+    if (!isAnyModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (selectedPhoto) {
+        setSelectedPhoto(null);
+      } else {
+        setIsArchiveOpen(false);
       }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [isAnyModalOpen, selectedPhoto]);
+
+  useEffect(() => {
+    if (!isAnyModalOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [isAnyModalOpen]);
+
+  const fetchAnalytics = useCallback(async () => {
+    analyticsAbortRef.current?.abort();
+    const controller = new AbortController();
+    analyticsAbortRef.current = controller;
+    const reqId = ++analyticsReqIdRef.current;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/analytics?range=${range}`, {
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Analytics request failed with status ${res.status}`);
+      }
+      const json = await res.json();
+      if (reqId !== analyticsReqIdRef.current) return;
+      setData(json);
     } catch (err) {
+      // Ignore aborted/superseded requests: only the newest one may touch state.
+      if (reqId !== analyticsReqIdRef.current) return;
+      if ((err as { name?: string })?.name === "AbortError") return;
       console.error("Failed to fetch analytics:", err);
+      setError("دریافت داده‌های بالینی از سرور ناموفق بود.");
     } finally {
-      setLoading(false);
+      if (reqId === analyticsReqIdRef.current) setLoading(false);
     }
   }, [range]);
 
   useEffect(() => {
     fetchAnalytics();
+    return () => {
+      analyticsAbortRef.current?.abort();
+    };
   }, [fetchAnalytics]);
+
+  const bowelHours = data?.kpi?.hoursSinceLastBowel ?? null;
+  // Defensive: null/0 hours without any bowel record means "not recorded", never "0 hours ago".
+  const hasBowelData =
+    !!data && bowelHours !== null && !(bowelHours === 0 && !data.kpi.lastBowelDate);
+  const hasGlucoseData =
+    !!data && ((data.glucoseChart?.length ?? 0) > 0 || (data.kpi.glucoseAvg ?? 0) > 0);
+  // Fluid cards need real volumes: for "today" the API returns padded zero slots,
+  // so chart length alone would wrongly render "۰ cc" instead of "—".
+  const hasFluidData =
+    !!data &&
+    (data.fluidBalanceChart?.some(
+      (d) => Number(d?.intake) > 0 || Number(d?.output) > 0
+    ) ??
+      false);
+  const hasDvtData =
+    !!data && ((data.dvtChart?.length ?? 0) > 0 || (data.kpi.totalDvtMinutes ?? 0) > 0);
+
+  // «...» only while a request is in flight; after a failure cards must not stay at «...».
+  const pendingText = error ? "—" : "...";
+  const chartEmptyText = error
+    ? "داده‌ای برای نمایش موجود نیست."
+    : data
+    ? "در این بازه داده‌ای ثبت نشده است."
+    : "در حال بارگذاری...";
 
   return (
     <div className="space-y-6">
@@ -189,7 +289,7 @@ export default function AdminDashboardPage() {
         </div>
 
         {/* Timeframe Chips */}
-        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl w-fit">
+        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl max-w-full overflow-x-auto scrollbar-none">
           {[
             { id: "today", label: "امروز" },
             { id: "7d", label: "۷ روز گذشته" },
@@ -199,7 +299,7 @@ export default function AdminDashboardPage() {
             <button
               key={t.id}
               onClick={() => setRange(t.id as any)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+              className={`shrink-0 min-h-11 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-bold transition ${
                 range === t.id
                   ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm font-black"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
@@ -210,6 +310,30 @@ export default function AdminDashboardPage() {
           ))}
         </div>
       </div>
+
+      {/* Error state (separate from loading) with retry */}
+      {error && (
+        <div className="p-4 sm:p-5 rounded-3xl bg-rose-50 dark:bg-rose-950/40 border-2 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-6 h-6 text-rose-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <h2 className="font-black text-sm">خطا در دریافت داده‌های بالینی</h2>
+              <p className="text-xs mt-1 leading-relaxed text-rose-800 dark:text-rose-300">
+                دریافت داده‌ها از سرور ناموفق بود. مقادیر ناموجود با «—» نمایش داده می‌شوند و ممکن است آخرین داده‌های موفق نمایش داده شود.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={fetchAnalytics}
+            disabled={loading}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-black text-rose-700 dark:text-rose-200 bg-white dark:bg-rose-900/40 rounded-xl border border-rose-300 dark:border-rose-800 disabled:opacity-50 transition active:scale-95 flex-shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>تلاش مجدد</span>
+          </button>
+        </div>
+      )}
 
       {/* Critical Alert Banners (if any) */}
       {data?.kpi?.bowelAlert && (
@@ -250,15 +374,17 @@ export default function AdminDashboardPage() {
             <span className="text-xs font-bold text-slate-500 dark:text-slate-400">فاصله از آخرین دفع مثبت</span>
             <div className="mt-2 flex items-baseline gap-2">
               <span className={`text-3xl font-black font-mono ${data?.kpi?.bowelAlert ? "text-rose-600 dark:text-rose-400" : "text-emerald-700 dark:text-emerald-400"}`}>
-                {data ? toPersianDigits(data.kpi.hoursSinceLastBowel) : "..."}
+                {hasBowelData && data ? toPersianDigits(data.kpi.hoursSinceLastBowel) : data ? "ثبت نشده" : pendingText}
               </span>
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-400">ساعت پیش</span>
+              {hasBowelData && (
+                <span className="text-xs font-bold text-slate-600 dark:text-slate-400">ساعت پیش</span>
+              )}
             </div>
           </div>
           <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
             <span className="text-slate-500 dark:text-slate-400">وضعیت دفع:</span>
-            <span className={`font-bold ${data?.kpi?.bowelAlert ? "text-rose-700 dark:text-rose-400" : "text-emerald-700 dark:text-emerald-400"}`}>
-              {data?.kpi?.bowelAlert ? "⚠️ هشدار یبوست" : "✓ وضعیت طبیعی"}
+            <span className={`font-bold ${!data || !hasBowelData ? "text-slate-500 dark:text-slate-400" : data.kpi.bowelAlert ? "text-rose-700 dark:text-rose-400" : "text-emerald-700 dark:text-emerald-400"}`}>
+              {!data ? "—" : !hasBowelData ? "بدون داده ثبت‌شده" : data.kpi.bowelAlert ? "⚠️ هشدار یبوست" : "✓ وضعیت طبیعی"}
             </span>
           </div>
         </div>
@@ -271,11 +397,11 @@ export default function AdminDashboardPage() {
             </span>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-2xl font-black text-sky-700 dark:text-sky-400 font-mono">
-                {data ? toPersianDigits(data.kpi.todayIntake) : "..."}
+                {hasFluidData && data ? toPersianDigits(data.kpi.todayIntake) : data ? "—" : pendingText}
               </span>
               <span className="text-xs text-slate-400">/</span>
               <span className="text-2xl font-black text-amber-700 dark:text-amber-400 font-mono">
-                {data ? toPersianDigits(data.kpi.todayOutput) : "..."}
+                {hasFluidData && data ? toPersianDigits(data.kpi.todayOutput) : data ? "—" : pendingText}
               </span>
               <span className="text-xs font-bold text-slate-500 dark:text-slate-400">cc</span>
             </div>
@@ -283,7 +409,7 @@ export default function AdminDashboardPage() {
           <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
             <span className="text-slate-500 dark:text-slate-400">اختلاف در این دوره:</span>
             <span className="font-bold text-slate-800 dark:text-slate-200">
-              {data ? toPersianDigits(data.kpi.todayIntake - data.kpi.todayOutput) : "..."} cc
+              {hasFluidData && data ? toPersianDigits(data.kpi.todayIntake - data.kpi.todayOutput) : data ? "—" : pendingText} cc
             </span>
           </div>
         </div>
@@ -296,7 +422,7 @@ export default function AdminDashboardPage() {
             </span>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-3xl font-black text-slate-900 dark:text-slate-100 font-mono">
-                {data ? toPersianDigits(data.kpi.glucoseAvg) : "..."}
+                {hasGlucoseData && data ? toPersianDigits(data.kpi.glucoseAvg) : data ? "—" : pendingText}
               </span>
               <span className="text-xs font-bold text-slate-500 dark:text-slate-400">mg/dL</span>
             </div>
@@ -304,7 +430,7 @@ export default function AdminDashboardPage() {
           <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
             <span className="text-slate-500 dark:text-slate-400">اسپایک بالای ۱۸۰:</span>
             <span className="font-bold text-rose-600 dark:text-rose-400">
-              {data ? toPersianDigits(data.kpi.glucoseSpikesCount) : "۰"} مورد
+              {hasGlucoseData && data ? toPersianDigits(data.kpi.glucoseSpikesCount) : data ? "—" : pendingText} مورد
             </span>
           </div>
         </div>
@@ -317,7 +443,7 @@ export default function AdminDashboardPage() {
             </span>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-3xl font-black text-teal-700 dark:text-teal-400 font-mono">
-                {data ? toPersianDigits(Math.round(data.kpi.totalDvtMinutes / 60)) : "..."}
+                {hasDvtData && data ? toPersianDigits(Math.round(data.kpi.totalDvtMinutes / 60)) : data ? "—" : pendingText}
               </span>
               <span className="text-xs font-bold text-slate-600 dark:text-slate-400">ساعت در این دوره</span>
             </div>
@@ -356,7 +482,7 @@ export default function AdminDashboardPage() {
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data.fluidBalanceChart} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" strokeOpacity={0.4} />
-                <XAxis dataKey="jalaliDate" stroke="#94a3b8" fontSize={11} tickLine={false} />
+                <XAxis dataKey="jalaliDate" stroke="#94a3b8" fontSize={11} tickLine={false} minTickGap={16} interval="preserveStartEnd" />
                 <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} />
                 <Tooltip
                   formatter={(value: any, name: any) => [
@@ -371,7 +497,7 @@ export default function AdminDashboardPage() {
             </ResponsiveContainer>
           ) : (
             <div className="h-full flex items-center justify-center text-slate-400 text-sm">
-              در حال بارگذاری داده‌های بالانس مایعات...
+              {chartEmptyText}
             </div>
           )}
         </div>
@@ -408,7 +534,7 @@ export default function AdminDashboardPage() {
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={data.glucoseChart} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" strokeOpacity={0.4} />
-                <XAxis dataKey="jalaliTime" stroke="#94a3b8" fontSize={10} tickLine={false} />
+                <XAxis dataKey="jalaliTime" stroke="#94a3b8" fontSize={10} tickLine={false} minTickGap={28} interval="preserveStartEnd" />
                 <YAxis stroke="#94a3b8" fontSize={11} domain={[50, 260]} tickLine={false} />
                 <ReferenceArea y1={80} y2={140} fill="#22c55e" fillOpacity={0.12} />
                 <ReferenceLine y={180} stroke="#ef4444" strokeDasharray="4 4" label={{ value: "اسپایک 180", fill: "#ef4444", fontSize: 10 }} />
@@ -429,7 +555,7 @@ export default function AdminDashboardPage() {
             </ResponsiveContainer>
           ) : (
             <div className="h-full flex items-center justify-center text-slate-400 text-sm">
-              در حال بارگذاری داده‌های قند خون...
+              {chartEmptyText}
             </div>
           )}
         </div>
@@ -490,7 +616,7 @@ export default function AdminDashboardPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={data.dvtChart} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#334155" strokeOpacity={0.4} />
-                  <XAxis dataKey="jalaliDate" stroke="#94a3b8" fontSize={11} tickLine={false} />
+                  <XAxis dataKey="jalaliDate" stroke="#94a3b8" fontSize={11} tickLine={false} minTickGap={16} interval="preserveStartEnd" />
                   <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} />
                   <Tooltip
                     formatter={(value: any) => [`${toPersianDigits(value)} دقیقه`, "مدت بالا بودن پا"]}
@@ -501,7 +627,7 @@ export default function AdminDashboardPage() {
               </ResponsiveContainer>
             ) : (
               <div className="h-full flex items-center justify-center text-slate-400 text-sm">
-                در حال بارگذاری داده‌های DVT...
+                {chartEmptyText}
               </div>
             )}
           </div>
@@ -599,13 +725,21 @@ export default function AdminDashboardPage() {
                 }
                 className="group relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 cursor-pointer hover:shadow-lg transition"
               >
-                <img
-                  src={photo.photoUrl}
-                  alt={photo.noteText || "عکس بالینی"}
-                  loading="lazy"
-                  decoding="async"
-                  className="w-full h-36 object-cover group-hover:scale-105 transition duration-300"
-                />
+                {failedPhotoUrls[photo.photoUrl] ? (
+                  <div className="w-full h-36 flex flex-col items-center justify-center gap-1 bg-slate-200 dark:bg-slate-700 text-slate-400">
+                    <ImageIcon className="w-5 h-5" />
+                    <span className="text-[10px] font-bold">تصویر در دسترس نیست</span>
+                  </div>
+                ) : (
+                  <img
+                    src={photo.photoUrl}
+                    alt={photo.noteText || "عکس بالینی"}
+                    loading="lazy"
+                    decoding="async"
+                    onError={() => markPhotoFailed(photo.photoUrl)}
+                    className="w-full h-36 object-cover group-hover:scale-105 transition duration-300"
+                  />
+                )}
                 <div className="p-2.5 bg-white dark:bg-slate-800">
                   <div className="text-[11px] font-black text-slate-900 dark:text-slate-100 truncate">
                     {photo.category === "dvt_leg"
@@ -651,9 +785,14 @@ export default function AdminDashboardPage() {
       {/* Clinical Photos Archive Modal */}
       {isArchiveOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="آرشیو جامع تصاویر و یادداشت‌های بالینی"
+          onClick={() => setIsArchiveOpen(false)}
           className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5"
         >
           <div
+            onClick={(e) => e.stopPropagation()}
             className="max-w-4xl w-full max-h-[90vh] bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-2xl"
           >
             {/* Modal Header */}
@@ -669,15 +808,19 @@ export default function AdminDashboardPage() {
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
                     {archiveData?.pagination ? (
                       <>مجموع {toPersianDigits(archiveData.pagination.totalCount)} تصویر ثبت‌شده با امکان تفکیک موضوعی</>
-                    ) : (
+                    ) : archiveLoading ? (
                       "در حال دریافت فهرست تصاویر..."
+                    ) : (
+                      "—"
                     )}
                   </p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setIsArchiveOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 flex items-center justify-center transition"
+                aria-label="بستن آرشیو تصاویر"
+                className="w-11 h-11 shrink-0 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 flex items-center justify-center transition"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -703,7 +846,7 @@ export default function AdminDashboardPage() {
                     setArchiveCategory(cat.id);
                     fetchArchivePhotos(1, cat.id);
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition active:scale-95 ${
+                  className={`shrink-0 min-h-11 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition active:scale-95 ${
                     archiveCategory === cat.id
                       ? "bg-emerald-600 text-white shadow-sm"
                       : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-emerald-400"
@@ -716,6 +859,19 @@ export default function AdminDashboardPage() {
 
             {/* Modal Body: Photo Grid */}
             <div className="p-4 sm:p-5 overflow-y-auto flex-1 min-h-[320px]">
+              {archiveError && !archiveLoading && (
+                <div className="mb-3 p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 flex items-center justify-between gap-3 text-xs">
+                  <span className="font-bold text-rose-800 dark:text-rose-300">{archiveError}</span>
+                  <button
+                    type="button"
+                    onClick={() => fetchArchivePhotos(archivePage, archiveCategory)}
+                    className="inline-flex items-center gap-1 min-h-11 px-3 py-1.5 rounded-xl font-black text-rose-700 dark:text-rose-200 bg-white dark:bg-rose-900/40 border border-rose-300 dark:border-rose-800 transition active:scale-95 flex-shrink-0"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>تلاش مجدد</span>
+                  </button>
+                </div>
+              )}
               {archiveLoading ? (
                 <div className="h-64 flex flex-col items-center justify-center text-slate-400 gap-2">
                   <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
@@ -738,13 +894,21 @@ export default function AdminDashboardPage() {
                       className="group relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 cursor-pointer hover:shadow-lg transition flex flex-col"
                     >
                       <div className="relative h-32 w-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                        <img
-                          src={photo.photoUrl}
-                          alt={photo.noteText || "عکس بالینی"}
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                        />
+                        {failedPhotoUrls[photo.photoUrl] ? (
+                          <div className="w-full h-full min-h-32 flex flex-col items-center justify-center gap-1 bg-slate-200 dark:bg-slate-700 text-slate-400">
+                            <ImageIcon className="w-5 h-5" />
+                            <span className="text-[10px] font-bold">تصویر در دسترس نیست</span>
+                          </div>
+                        ) : (
+                          <img
+                            src={photo.photoUrl}
+                            alt={photo.noteText || "عکس بالینی"}
+                            loading="lazy"
+                            decoding="async"
+                            onError={() => markPhotoFailed(photo.photoUrl)}
+                            className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                          />
+                        )}
                         <span className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded-lg text-[10px] font-black bg-slate-950/75 backdrop-blur-sm text-white">
                           {photo.category === "dvt_leg"
                             ? "DVT پای راست"
@@ -775,7 +939,7 @@ export default function AdminDashboardPage() {
                 </div>
               ) : (
                 <div className="h-64 flex flex-col items-center justify-center text-slate-400 text-xs">
-                  تصویری در این دسته‌بندی یافت نشد.
+                  {archiveError ? "بازیابی تصاویر آرشیو ناموفق بود." : "تصویری در این دسته‌بندی یافت نشد."}
                 </div>
               )}
             </div>
@@ -787,7 +951,7 @@ export default function AdminDashboardPage() {
                   type="button"
                   disabled={archivePage <= 1 || archiveLoading}
                   onClick={() => fetchArchivePhotos(archivePage - 1, archiveCategory)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-slate-750 transition"
+                  className="inline-flex items-center gap-1 min-h-11 px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-slate-750 transition"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                   <span>صفحه قبلی</span>
@@ -801,7 +965,7 @@ export default function AdminDashboardPage() {
                   type="button"
                   disabled={archivePage >= archiveData.pagination.totalPages || archiveLoading}
                   onClick={() => fetchArchivePhotos(archivePage + 1, archiveCategory)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-slate-750 transition"
+                  className="inline-flex items-center gap-1 min-h-11 px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-50 dark:hover:bg-slate-750 transition"
                 >
                   <span>صفحه بعدی</span>
                   <ChevronLeft className="w-3.5 h-3.5" />
@@ -815,6 +979,9 @@ export default function AdminDashboardPage() {
       {/* Photo Full Modal (Enhanced Lightbox) */}
       {selectedPhoto && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="نمایش بزرگ تصویر بالینی"
           onClick={() => setSelectedPhoto(null)}
           className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5"
         >
@@ -823,14 +990,24 @@ export default function AdminDashboardPage() {
             className="max-w-3xl w-full bg-white dark:bg-slate-900 rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col max-h-[90vh]"
           >
             <div className="relative bg-black flex items-center justify-center p-2 min-h-[300px] max-h-[70vh] overflow-hidden">
-              <img
-                src={selectedPhoto.url}
-                alt={selectedPhoto.note || "بزرگنمایی تصویر بالینی"}
-                className="w-full h-auto max-h-[68vh] object-contain"
-              />
+              {failedPhotoUrls[selectedPhoto.url] ? (
+                <div className="h-64 w-full flex flex-col items-center justify-center gap-2 text-slate-400">
+                  <ImageIcon className="w-8 h-8" />
+                  <span className="text-xs font-bold">تصویر در دسترس نیست</span>
+                </div>
+              ) : (
+                <img
+                  src={selectedPhoto.url}
+                  alt={selectedPhoto.note || "بزرگنمایی تصویر بالینی"}
+                  onError={() => markPhotoFailed(selectedPhoto.url)}
+                  className="w-full h-auto max-h-[68vh] object-contain"
+                />
+              )}
               <button
+                type="button"
                 onClick={() => setSelectedPhoto(null)}
-                className="absolute top-3 left-3 bg-black/60 hover:bg-black text-white p-2 rounded-full transition"
+                aria-label="بستن تصویر"
+                className="absolute top-3 left-3 w-11 h-11 flex items-center justify-center bg-black/60 hover:bg-black text-white rounded-full transition"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -861,8 +1038,10 @@ export default function AdminDashboardPage() {
                 )}
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedPhoto(null)}
-                className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold transition flex-shrink-0"
+                aria-label="بستن نمایش تصویر"
+                className="min-h-11 px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold transition flex-shrink-0"
               >
                 بستن
               </button>

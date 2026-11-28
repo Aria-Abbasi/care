@@ -1,40 +1,54 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { jwtVerify } from "jose";
+import type { AuthUser } from "@/lib/auth";
 
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET || "prod-super-secret-care-key-2026-yazdani"
-);
+const JWT_SECRET_VALUE = process.env.JWT_SECRET;
+if (!JWT_SECRET_VALUE) {
+  throw new Error("JWT_SECRET environment variable is required");
+}
+const JWT_SECRET = new TextEncoder().encode(JWT_SECRET_VALUE);
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Static assets, public resources, sw.js, and health check
+  // Static assets, public resources, sw.js, and the health probe. Use exact
+  // matches or prefix+slash so "/api/healthz" and "/uploads-evil" stay protected.
   if (
-    pathname.startsWith("/_next") ||
-    pathname.startsWith("/uploads") ||
-    pathname.startsWith("/api/health") ||
+    pathname === "/_next" ||
+    pathname.startsWith("/_next/") ||
+    pathname === "/uploads" ||
+    pathname.startsWith("/uploads/") ||
+    pathname === "/api/health" ||
+    pathname.startsWith("/api/health/") ||
     pathname === "/sw.js" ||
-    pathname.includes("favicon") ||
-    pathname.includes("icon") ||
-    pathname.includes("manifest")
+    pathname === "/favicon.ico" ||
+    pathname === "/manifest.json" ||
+    pathname === "/manifest.webmanifest" ||
+    pathname === "/apple-touch-icon.png" ||
+    /^\/(?:icon(?:-\d+)?|icon-maskable-\d+)\.png$/.test(pathname)
   ) {
     return NextResponse.next();
   }
 
-  // Allow login API route without authentication
-  if (pathname.startsWith("/api/auth/login")) {
+  // Allow login/logout API routes without authentication
+  if (
+    pathname === "/api/auth/login" ||
+    pathname.startsWith("/api/auth/login/") ||
+    pathname === "/api/auth/logout" ||
+    pathname.startsWith("/api/auth/logout/")
+  ) {
     return NextResponse.next();
   }
 
   const token = request.cookies.get("care_token")?.value;
 
   // If user is accessing /login while already authenticated, redirect to their role home
-  if (pathname.startsWith("/login")) {
+  if (pathname === "/login" || pathname.startsWith("/login/")) {
     if (token) {
       try {
         const { payload } = await jwtVerify(token, JWT_SECRET);
-        const role = payload.role as string;
+        const role = payload.role as AuthUser["role"];
         const from = request.nextUrl.searchParams.get("from");
 
         // If a redirect destination was passed and user has access
@@ -73,7 +87,7 @@ export async function middleware(request: NextRequest) {
 
   try {
     const { payload } = await jwtVerify(token, JWT_SECRET);
-    const role = payload.role as string;
+    const role = payload.role as AuthUser["role"];
 
     // Root path redirects to appropriate role home
     if (pathname === "/") {
@@ -85,7 +99,7 @@ export async function middleware(request: NextRequest) {
     }
 
     // Protect users management route (ADMIN only)
-    if (pathname.startsWith("/users") && role !== "ADMIN") {
+    if ((pathname === "/users" || pathname.startsWith("/users/")) && role !== "ADMIN") {
       return NextResponse.redirect(new URL("/dashboard", request.url));
     }
 
@@ -111,6 +125,10 @@ export async function middleware(request: NextRequest) {
       },
     });
   } catch {
+    // API clients must get a JSON 401, not an HTML redirect
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const loginUrl = new URL("/login", request.url);
     return NextResponse.redirect(loginUrl);
   }

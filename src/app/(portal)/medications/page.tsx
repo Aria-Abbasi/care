@@ -379,7 +379,7 @@ interface MedicationHistoryItem {
   id: string;
   medicationId?: string | null;
   medicationName: string;
-  actionType: "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED";
+  actionType: "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED";
   description: string;
   reason?: string | null;
   doctorName?: string | null;
@@ -544,6 +544,35 @@ export default function AdminMedicationsPage() {
     fetchMeds();
     fetchMealSlots();
   }, [fetchMeds, fetchMealSlots]);
+
+  // Modal a11y: Escape to close + body scroll lock (presentation only)
+  const anyModalOpen =
+    isModalOpen || isStopModalOpen || isRestockModalOpen || isActivityModalOpen;
+
+  useEffect(() => {
+    if (!anyModalOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (isRestockModalOpen) {
+        setIsRestockModalOpen(false);
+        setRestockMed(null);
+      } else if (isActivityModalOpen) {
+        setIsActivityModalOpen(false);
+        setActivityMed(null);
+      } else if (isStopModalOpen) {
+        setIsStopModalOpen(false);
+      } else if (isModalOpen) {
+        setIsModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [anyModalOpen, isRestockModalOpen, isActivityModalOpen, isStopModalOpen, isModalOpen]);
 
   function updateActivityScheduleItem(index: number, updates: Partial<EditableMedSchedule>) {
     setActivityMedSchedules((prev) =>
@@ -819,9 +848,13 @@ export default function AdminMedicationsPage() {
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
       {/* Toast */}
       {toastMessage && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-2xl bg-emerald-900/90 backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-center gap-2 border border-emerald-500/40 animate-bounce">
-          <Check className="w-4 h-4 text-emerald-400" />
-          <span>{toastMessage}</span>
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] sm:max-w-md px-5 py-3 rounded-2xl bg-emerald-900/90 backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-start sm:items-center gap-2 border border-emerald-500/40 animate-bounce"
+        >
+          <Check className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+          <span className="min-w-0 break-words">{toastMessage}</span>
         </div>
       )}
 
@@ -870,10 +903,10 @@ export default function AdminMedicationsPage() {
       {/* Navigation Tabs & Search */}
       <div className="flex flex-col sm:flex-row items-center gap-3">
         {/* Tabs */}
-        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-2xl border border-slate-200 dark:border-slate-800 w-full sm:w-auto overflow-x-auto">
+        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-2xl border border-slate-200 dark:border-slate-800 w-full sm:w-auto min-w-0 max-w-full overflow-x-auto">
           <button
             onClick={() => setActiveTab("active")}
-            className={`flex-1 sm:flex-initial px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
               activeTab === "active"
                 ? "bg-slate-900 dark:bg-slate-700 text-white shadow-xs"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
@@ -888,7 +921,7 @@ export default function AdminMedicationsPage() {
 
           <button
             onClick={() => setActiveTab("discontinued")}
-            className={`flex-1 sm:flex-initial px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
               activeTab === "discontinued"
                 ? "bg-slate-900 dark:bg-slate-700 text-white shadow-xs"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
@@ -903,7 +936,7 @@ export default function AdminMedicationsPage() {
 
           <button
             onClick={() => setActiveTab("history")}
-            className={`flex-1 sm:flex-initial px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
+            className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
               activeTab === "history"
                 ? "bg-care-700 dark:bg-emerald-800 text-white shadow-xs"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
@@ -918,7 +951,7 @@ export default function AdminMedicationsPage() {
 
           <button
             onClick={() => setActiveTab("all")}
-            className={`px-3 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+            className={`shrink-0 px-3 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap ${
               activeTab === "all"
                 ? "bg-slate-900 dark:bg-slate-700 text-white shadow-xs"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
@@ -1076,7 +1109,7 @@ export default function AdminMedicationsPage() {
                           )}
                           <h2 className="text-sm font-black text-slate-900 dark:text-slate-100">{med.nameFa}</h2>
                           {isDiscontinued && (
-                            <span className="px-2 py-0.5 rounded-lg bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 text-[10px] font-black">
+                            <span className="px-2 py-0.5 rounded-lg bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 text-xs font-black">
                               متوقف‌شده
                             </span>
                           )}
@@ -1087,16 +1120,29 @@ export default function AdminMedicationsPage() {
                             {med.isActive && (
                               <button
                                 onClick={() => openStopModal(med)}
-                                className="px-2 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1 transition"
+                                aria-label={`توقف مصرف ${med.nameFa}`}
+                                className="min-h-10 min-w-10 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1 transition active:scale-95"
                                 title="توقف مصرف این دارو"
                               >
                                 <Ban className="w-3.5 h-3.5" />
                                 <span>توقف</span>
                               </button>
                             )}
+                            {/* A stopped medication cannot get a new prescription: hide the activity action. */}
+                            {med.isActive && (
+                              <button
+                                onClick={() => openActivityModal(med)}
+                                className="px-2 py-1 rounded-xl bg-care-50 hover:bg-care-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/60 text-care-800 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 transition"
+                                title="ثبت فعالیت دارو (نسخه و زمان‌بندی)"
+                              >
+                                <CalendarClock className="w-3.5 h-3.5" />
+                                <span>فعالیت</span>
+                              </button>
+                            )}
                             <button
                               onClick={() => openEditModal(med)}
-                              className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition"
+                              aria-label={`ویرایش مشخصات ${med.nameFa}`}
+                              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition"
                               title="ویرایش مشخصات ثابت دارو"
                             >
                               <Edit3 className="w-4 h-4" />
@@ -1138,7 +1184,7 @@ export default function AdminMedicationsPage() {
                           <p className="font-semibold leading-relaxed">
                             {med.discontinuedReason || "طبق دستور پزشک متوقف شد."}
                           </p>
-                          <div className="pt-1 text-[10px] text-rose-700 dark:text-rose-400 flex items-center justify-between">
+                          <div className="pt-1 text-xs text-rose-700 dark:text-rose-400 flex items-center justify-between flex-wrap gap-1">
                             <span>دستوردهنده: {med.discontinuedBy || "پزشک معالج"}</span>
                             {med.discontinuedAt && (
                               <span>تاریخ قطع: {formatJalaliDate(med.discontinuedAt)}</span>
@@ -1157,7 +1203,7 @@ export default function AdminMedicationsPage() {
                         )}
 
                         {med.timeConstraints && (
-                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-[10px] font-bold">
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs font-bold">
                             <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400 flex-shrink-0" />
                             <span>تداخل دارویی: {med.timeConstraints}</span>
                           </div>
@@ -1165,16 +1211,16 @@ export default function AdminMedicationsPage() {
 
                         {med.schedules && med.schedules.length > 0 && (
                           <div className="flex items-center gap-1.5 flex-wrap pt-1">
-                            <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">زمان‌بندی:</span>
+                            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">زمان‌بندی:</span>
                             {med.schedules.map((sc) => (
                               <span
                                 key={sc.id}
-                                className="px-2 py-0.5 rounded-lg bg-care-50 dark:bg-emerald-950/40 text-care-800 dark:text-emerald-300 border border-care-200 dark:border-emerald-800 text-[10px] font-bold flex items-center gap-1"
+                                className="px-2 py-0.5 rounded-lg bg-care-50 dark:bg-emerald-950/40 text-care-800 dark:text-emerald-300 border border-care-200 dark:border-emerald-800 text-xs font-bold flex items-center gap-1"
                               >
                                 <CalendarClock className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                                 <span>ساعت {toPersianDigits(sc.targetTime)}</span>
                                 {sc.intervalUnit && (
-                                  <span className="text-[9px] opacity-75">
+                                  <span className="text-xs opacity-75">
                                     ({sc.intervalUnit === "HOURS" ? `هر ${toPersianDigits(sc.intervalValue)}س` : "روزانه"})
                                   </span>
                                 )}
@@ -1198,7 +1244,7 @@ export default function AdminMedicationsPage() {
                           {toPersianDigits(med.stockCount)} عدد
                         </span>
                         {isLowStock && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 text-[10px] font-bold">
+                          <span className="px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 text-xs font-bold">
                             رو به اتمام
                           </span>
                         )}
@@ -1227,8 +1273,20 @@ export default function AdminMedicationsPage() {
 
       {/* Restock / Medicine Purchase Modal */}
       {isRestockModalOpen && restockMed && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-md flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden"
+          onClick={() => {
+            setIsRestockModalOpen(false);
+            setRestockMed(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="restock-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 w-full max-w-md max-h-[92dvh] flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+          >
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-emerald-50/70 dark:bg-emerald-950/40 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -1236,7 +1294,7 @@ export default function AdminMedicationsPage() {
                   <Package className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
+                  <h3 id="restock-modal-title" className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
                     افزودن موجودی (فرم خرید دارو)
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1250,14 +1308,15 @@ export default function AdminMedicationsPage() {
                   setIsRestockModalOpen(false);
                   setRestockMed(null);
                 }}
-                className="p-2 rounded-xl text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                aria-label="بستن پنجره افزودن موجودی"
+                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl p-2 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <form onSubmit={handleRestockSubmit} className="p-5 space-y-4">
+            <form onSubmit={handleRestockSubmit} className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               {/* Current Stock Banner */}
               <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs font-bold">
                 <span className="text-slate-600 dark:text-slate-400">موجودی فعلی در منزل:</span>
@@ -1293,7 +1352,7 @@ export default function AdminMedicationsPage() {
                       key={num}
                       type="button"
                       onClick={() => setRestockAmount(String(num))}
-                      className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-slate-700 dark:text-slate-300 text-[11px] font-mono font-bold transition active:scale-95"
+                      className="min-h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-slate-700 dark:text-slate-300 text-xs font-mono font-bold transition active:scale-95"
                     >
                       +{toPersianDigits(num)}
                     </button>
@@ -1355,7 +1414,7 @@ export default function AdminMedicationsPage() {
               </div>
 
               {/* Actions Footer */}
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+              <div className="sticky bottom-0 z-10 bg-white dark:bg-slate-900 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => {
@@ -1382,16 +1441,25 @@ export default function AdminMedicationsPage() {
 
       {/* Stop Medication Modal */}
       {isStopModalOpen && stoppingMed && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-3xl shadow-2xl border border-rose-200 dark:border-rose-900/60 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden"
+          onClick={() => setIsStopModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="stop-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 w-full max-w-lg max-h-[92dvh] flex flex-col rounded-3xl shadow-2xl border border-rose-200 dark:border-rose-900/60 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+          >
             {/* Modal Header */}
-            <div className="p-4 sm:p-5 border-b border-rose-100 dark:border-rose-900/50 flex items-center justify-between bg-rose-50/70 dark:bg-rose-950/50">
+            <div className="p-4 sm:p-5 border-b border-rose-100 dark:border-rose-900/50 flex items-center justify-between gap-2 bg-rose-50/70 dark:bg-rose-950/50 flex-shrink-0">
               <div className="flex items-center gap-2">
                 <div className="p-2 rounded-xl bg-rose-100 dark:bg-rose-900 text-rose-700 dark:text-rose-200">
                   <Ban className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="text-base font-black text-rose-950 dark:text-rose-100">
+                  <h2 id="stop-modal-title" className="text-base font-black text-rose-950 dark:text-rose-100">
                     توقف مصرف {stoppingMed.nameFa}
                   </h2>
                   <p className="text-[11px] text-rose-700 dark:text-rose-300">
@@ -1401,14 +1469,15 @@ export default function AdminMedicationsPage() {
               </div>
               <button
                 onClick={() => setIsStopModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                aria-label="بستن"
+                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               {/* Presets */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -1492,7 +1561,7 @@ export default function AdminMedicationsPage() {
             </div>
 
             {/* Modal Footer */}
-            <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/80 dark:bg-slate-800/80">
+            <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
               <button
                 type="button"
                 onClick={() => setIsStopModalOpen(false)}
@@ -1516,8 +1585,17 @@ export default function AdminMedicationsPage() {
 
       {/* Form 1: Modal معرفی / ثبت داروی جدید */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-lg flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden"
+          onClick={() => setIsModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="med-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 w-full max-w-lg max-h-[92dvh] flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+          >
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
               <div className="flex items-center gap-2">
@@ -1525,7 +1603,7 @@ export default function AdminMedicationsPage() {
                   <Pill className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="text-base font-black text-slate-900 dark:text-slate-100">
+                  <h2 id="med-modal-title" className="text-base font-black text-slate-900 dark:text-slate-100">
                     {editingMed ? "ویرایش مشخصات دارو" : "ثبت داروی جدید"}
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1535,14 +1613,15 @@ export default function AdminMedicationsPage() {
               </div>
               <button
                 onClick={() => setIsModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                aria-label="بستن"
+                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <div className="p-5 space-y-4 overflow-y-auto">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               <div>
                 <label className="block text-xs font-black text-slate-700 dark:text-slate-300 mb-1">
                   نام کامل دارو و دوز: <span className="text-rose-500">*</span>
@@ -1569,7 +1648,7 @@ export default function AdminMedicationsPage() {
                   placeholder="15"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
-                <p className="text-[10px] text-slate-400 mt-1">حداقل موجودی مجاز در منزل جهت نمایش هشدار کمبود موجودی</p>
+                <p className="text-xs text-slate-400 mt-1">حداقل موجودی مجاز در منزل جهت نمایش هشدار کمبود موجودی</p>
               </div>
 
               <div>
@@ -1623,8 +1702,20 @@ export default function AdminMedicationsPage() {
 
       {/* Form 2: Modal ثبت فعالیت دارو (نسخه و زمان‌بندی) */}
       {isActivityModalOpen && activityMed && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden"
+          onClick={() => {
+            setIsActivityModalOpen(false);
+            setActivityMed(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="activity-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+          >
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-indigo-50/70 dark:bg-indigo-950/40 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -1632,7 +1723,7 @@ export default function AdminMedicationsPage() {
                   <CalendarClock className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="text-base font-black text-slate-900 dark:text-slate-100">
+                  <h2 id="activity-modal-title" className="text-base font-black text-slate-900 dark:text-slate-100">
                     ثبت فعالیت دارو (نسخه و زمان‌بندی)
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1645,14 +1736,15 @@ export default function AdminMedicationsPage() {
                   setIsActivityModalOpen(false);
                   setActivityMed(null);
                 }}
-                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                aria-label="بستن"
+                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <div className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1">
+            <div className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
               {/* Doctor and Date */}
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
                 <h3 className="text-xs font-black text-slate-900 dark:text-slate-100 flex items-center gap-1.5 pb-1 border-b border-slate-200 dark:border-slate-700">
@@ -1724,7 +1816,7 @@ export default function AdminMedicationsPage() {
                   <button
                     type="button"
                     onClick={addActivityScheduleItem}
-                    className="px-3 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 shadow-xs transition"
+                    className="min-h-10 min-w-10 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1 shadow-xs transition active:scale-95"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>افزودن نوبت</span>
@@ -1765,7 +1857,8 @@ export default function AdminMedicationsPage() {
                             <button
                               type="button"
                               onClick={() => removeActivityScheduleItem(sIdx)}
-                              className="text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 p-1 rounded-lg transition text-xs flex items-center gap-1 font-bold"
+                              aria-label={`حذف نوبت ${toPersianDigits(sIdx + 1)}`}
+                              className="min-h-10 min-w-10 px-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition text-xs flex items-center justify-center gap-1 font-bold"
                               title="حذف این نوبت"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -1906,7 +1999,7 @@ export default function AdminMedicationsPage() {
                                       key={t}
                                       type="button"
                                       onClick={() => updateActivityScheduleItem(sIdx, { targetTime: t })}
-                                      className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold transition ${
+                                      className={`px-2 py-1 rounded-lg text-xs font-mono font-bold transition ${
                                         s.targetTime === t
                                           ? "bg-indigo-600 text-white"
                                           : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200"
@@ -2076,7 +2169,7 @@ export default function AdminMedicationsPage() {
                                   <span>{m.nameFa}</span>
                                 </div>
                                 {m.boxNumber && (
-                                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  <span className="text-xs text-slate-500 dark:text-slate-400">
                                     کد {toPersianDigits(m.boxNumber)}
                                   </span>
                                 )}

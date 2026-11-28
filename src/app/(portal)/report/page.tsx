@@ -13,15 +13,13 @@ interface ReportData {
   };
   metrics: {
     period: string;
-    glucoseAvg: number;
-    glucoseMin: number;
-    glucoseMax: number;
-    glucoseSpikes: number;
-    bpAvgSys: number;
-    bpAvgDia: number;
-    dailyAvgIntake: number;
-    dailyAvgOutput: number;
-    dvtAvgDailyMinutes: number;
+    glucoseAvg: number | null;
+    glucoseMin: number | null;
+    glucoseMax: number | null;
+    glucoseSpikes: number | null;
+    dailyAvgIntake: number | null;
+    dailyAvgOutput: number | null;
+    dvtAvgDailyMinutes: number | null;
   };
   activeMedications: Array<{
     boxNumber?: string | null;
@@ -52,6 +50,66 @@ interface ReportData {
   }>;
 }
 
+const REPORT_RANGE = "30d";
+const REPORT_DAYS = 30;
+const REPORT_PERIOD = "۳۰ روز اخیر";
+
+const REPORT_PATIENT = {
+  fullName: "آقای جواد یزدانی",
+  age: 78,
+  bloodType: "A+",
+  notes:
+    "سابقه DVT پای راست، دیابت ملیتوس نوع ۲، تحت درمان آنتی‌کواگولان (آپیکسابان)، انسولین و رژیم هیدراتاسیون",
+};
+
+const EMPTY_METRICS: ReportData["metrics"] = {
+  period: REPORT_PERIOD,
+  glucoseAvg: null,
+  glucoseMin: null,
+  glucoseMax: null,
+  glucoseSpikes: null,
+  dailyAvgIntake: null,
+  dailyAvgOutput: null,
+  dvtAvgDailyMinutes: null,
+};
+
+// When the API has no data we render «—» instead of any fabricated clinical number.
+function dash(v: number | null | undefined): string {
+  return v === null || v === undefined || !Number.isFinite(v) ? "—" : toPersianDigits(v);
+}
+
+function buildMetrics(analytics: any): ReportData["metrics"] {
+  const kpi = analytics?.kpi ?? {};
+  const sugars: number[] = (Array.isArray(analytics?.glucoseChart) ? analytics.glucoseChart : [])
+    .map((g: any) => Number(g?.value))
+    .filter((v: number) => Number.isFinite(v));
+  const fluidChart: any[] = Array.isArray(analytics?.fluidBalanceChart)
+    ? analytics.fluidBalanceChart
+    : [];
+
+  const totalIntake = Number(kpi.todayIntake) || 0;
+  const totalOutput = Number(kpi.todayOutput) || 0;
+  const totalDvtMinutes = Number(kpi.totalDvtMinutes) || 0;
+  const glucoseAvg = Number(kpi.glucoseAvg) || 0;
+
+  return {
+    period: REPORT_PERIOD,
+    glucoseAvg: sugars.length > 0 && glucoseAvg > 0 ? glucoseAvg : null,
+    glucoseMin: sugars.length > 0 ? Math.min(...sugars) : null,
+    glucoseMax: sugars.length > 0 ? Math.max(...sugars) : null,
+    glucoseSpikes: sugars.length > 0 ? Number(kpi.glucoseSpikesCount) || 0 : null,
+    // Daily average = 30-day period sum / 30 days (not the raw period sum).
+    dailyAvgIntake: fluidChart.some((d) => Number(d?.intake) > 0)
+      ? Math.round(totalIntake / REPORT_DAYS)
+      : null,
+    dailyAvgOutput: fluidChart.some((d) => Number(d?.output) > 0)
+      ? Math.round(totalOutput / REPORT_DAYS)
+      : null,
+    // DVT daily average = period total / 30 days (was wrongly divided by 14).
+    dvtAvgDailyMinutes: totalDvtMinutes > 0 ? Math.round(totalDvtMinutes / REPORT_DAYS) : null,
+  };
+}
+
 export default function DoctorReportPage() {
   const [data, setData] = useState<ReportData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -59,51 +117,43 @@ export default function DoctorReportPage() {
   useEffect(() => {
     async function loadReport() {
       try {
-        const res = await fetch("/api/admin/analytics?range=30d");
-        const medsRes = await fetch("/api/admin/medications");
-        if (res.ok && medsRes.ok) {
-          const analytics = await res.json();
-          const medsJson = await medsRes.json();
+        const [res, medsRes] = await Promise.all([
+          fetch(`/api/admin/analytics?range=${REPORT_RANGE}`),
+          fetch("/api/admin/medications"),
+        ]);
+        const analytics = res.ok ? await res.json().catch(() => null) : null;
+        const medsJson = medsRes.ok ? await medsRes.json().catch(() => null) : null;
 
-          const sugars = (analytics?.glucoseChart || []).map((g: any) => g.value);
-          const minG = sugars.length > 0 ? Math.min(...sugars) : 0;
-          const maxG = sugars.length > 0 ? Math.max(...sugars) : 0;
+        const allMeds = Array.isArray(medsJson?.medications) ? medsJson.medications : [];
+        const activeMeds = allMeds.filter((m: any) => m.isActive);
+        const discontinuedMeds = allMeds.filter((m: any) => !m.isActive || m.discontinuedAt);
+        const clinicalPhotos = Array.isArray(analytics?.clinicalPhotos)
+          ? analytics.clinicalPhotos
+          : [];
 
-          const allMeds = medsJson?.medications || [];
-          const activeMeds = allMeds.filter((m: any) => m.isActive);
-          const discontinuedMeds = allMeds.filter((m: any) => !m.isActive || m.discontinuedAt);
-
-          setData({
-            patient: {
-              fullName: "آقای جواد یزدانی",
-              age: 78,
-              bloodType: "A+",
-              notes: "سابقه DVT پای راست، دیابت ملیتوس نوع ۲، تحت درمان آنتی‌کواگولان (آپیکسابان)، انسولین و رژیم هیدراتاسیون",
-            },
-            metrics: {
-              period: "۳۰ روز اخیر",
-              glucoseAvg: analytics?.kpi?.glucoseAvg || 110,
-              glucoseMin: minG,
-              glucoseMax: maxG,
-              glucoseSpikes: analytics?.kpi?.glucoseSpikesCount || 0,
-              bpAvgSys: 125,
-              bpAvgDia: 75,
-              dailyAvgIntake: analytics?.kpi?.todayIntake || 1600,
-              dailyAvgOutput: analytics?.kpi?.todayOutput || 1450,
-              dvtAvgDailyMinutes: Math.round((analytics?.kpi?.totalDvtMinutes || 0) / 14) || 90,
-            },
-            activeMedications: activeMeds,
-            discontinuedMedications: discontinuedMeds,
-            medicationHistory: medsJson?.history || [],
-            recentIncidents: (analytics?.clinicalPhotos || []).map((p: any) => ({
-              date: p.createdAt,
-              category: p.category,
-              noteText: p.noteText,
-            })),
-          });
-        }
+        setData({
+          patient: REPORT_PATIENT,
+          metrics: buildMetrics(analytics),
+          activeMedications: activeMeds,
+          discontinuedMedications: discontinuedMeds,
+          medicationHistory: Array.isArray(medsJson?.history) ? medsJson.history : [],
+          recentIncidents: clinicalPhotos.map((p: any) => ({
+            date: p.createdAt,
+            category: p.category,
+            noteText: p.noteText,
+          })),
+        });
       } catch (err) {
         console.error("Report load error:", err);
+        // Never leave the report stuck on the loading screen: render «—» for every metric.
+        setData({
+          patient: REPORT_PATIENT,
+          metrics: EMPTY_METRICS,
+          activeMedications: [],
+          discontinuedMedications: [],
+          medicationHistory: [],
+          recentIncidents: [],
+        });
       } finally {
         setLoading(false);
       }
@@ -126,7 +176,7 @@ export default function DoctorReportPage() {
   return (
     <div className="space-y-6">
       {/* Action Bar (Hidden in Print) */}
-      <div className="no-print flex items-center justify-between bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
+      <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 flex-wrap bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div>
           <h1 className="text-xl font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <FileText className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
@@ -139,7 +189,7 @@ export default function DoctorReportPage() {
 
         <button
           onClick={handlePrint}
-          className="px-5 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-black text-xs shadow-lg flex items-center gap-2 transition active:scale-95"
+          className="w-full sm:w-auto px-5 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-black text-xs shadow-lg flex items-center justify-center gap-2 transition active:scale-95"
         >
           <Printer className="w-4 h-4" />
           <span>چاپ / ذخیره به عنوان PDF</span>
@@ -149,7 +199,7 @@ export default function DoctorReportPage() {
       {/* Printable Report Document */}
       <div className="bg-white dark:bg-slate-900 p-8 sm:p-12 rounded-3xl border border-slate-300 dark:border-slate-800 shadow-sm print:bg-white print:text-slate-900 print:border-none print:shadow-none print:p-0">
         {/* Document Header */}
-        <div className="flex items-center justify-between pb-6 border-b-2 border-slate-900 dark:border-slate-700">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 flex-wrap pb-6 border-b-2 border-slate-900 dark:border-slate-700">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-emerald-700 text-white flex items-center justify-center font-black">
               <HeartPulse className="w-7 h-7" />
@@ -162,7 +212,7 @@ export default function DoctorReportPage() {
             </div>
           </div>
 
-          <div className="text-left text-xs font-bold text-slate-500 dark:text-slate-400">
+          <div className="text-right sm:text-left text-xs font-bold text-slate-500 dark:text-slate-400">
             <div>تاریخ تنظیم: {formatJalaliLong(new Date())}</div>
             <div className="mt-1">بازه گزارش: {data.metrics.period}</div>
           </div>
@@ -199,17 +249,17 @@ export default function DoctorReportPage() {
             <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80">
               <span className="text-xs text-slate-500 dark:text-slate-400 block">میانگین قند خون:</span>
               <span className="text-xl font-black text-slate-900 dark:text-slate-100 font-mono">
-                {toPersianDigits(data.metrics.glucoseAvg)} <span className="text-xs">mg/dL</span>
+                {dash(data.metrics.glucoseAvg)} <span className="text-xs">mg/dL</span>
               </span>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
-                حداقل: {toPersianDigits(data.metrics.glucoseMin)} | حداکثر: {toPersianDigits(data.metrics.glucoseMax)}
+                حداقل: {dash(data.metrics.glucoseMin)} | حداکثر: {dash(data.metrics.glucoseMax)}
               </div>
             </div>
 
             <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80">
               <span className="text-xs text-slate-500 dark:text-slate-400 block">اسپایک قند (&gt;۱۸۰):</span>
               <span className="text-xl font-black text-rose-600 dark:text-rose-400 font-mono">
-                {toPersianDigits(data.metrics.glucoseSpikes)} <span className="text-xs">مورد</span>
+                {dash(data.metrics.glucoseSpikes)} <span className="text-xs">مورد</span>
               </span>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">نیاز به تطبیق دوز انسولین</div>
             </div>
@@ -217,17 +267,17 @@ export default function DoctorReportPage() {
             <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80">
               <span className="text-xs text-slate-500 dark:text-slate-400 block">میانگین بالانس مایعات روزانه:</span>
               <span className="text-base font-black text-slate-900 dark:text-slate-100 font-mono">
-                ورودی: {toPersianDigits(data.metrics.dailyAvgIntake)} cc
+                ورودی: {dash(data.metrics.dailyAvgIntake)} cc
               </span>
               <div className="text-[10px] text-amber-700 dark:text-amber-400 font-bold mt-1">
-                تخلیه ادرار: {toPersianDigits(data.metrics.dailyAvgOutput)} cc
+                تخلیه ادرار: {dash(data.metrics.dailyAvgOutput)} cc
               </div>
             </div>
 
             <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80">
               <span className="text-xs text-slate-500 dark:text-slate-400 block">بالا بردن پای راست (DVT):</span>
               <span className="text-xl font-black text-teal-700 dark:text-teal-400 font-mono">
-                {toPersianDigits(data.metrics.dvtAvgDailyMinutes)} <span className="text-xs">دقیقه/روز</span>
+                {dash(data.metrics.dvtAvgDailyMinutes)} <span className="text-xs">دقیقه/روز</span>
               </span>
               <div className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold mt-1">همراه با ماساژ و هیدراتاسیون</div>
             </div>

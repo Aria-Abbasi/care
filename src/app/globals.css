@@ -26,7 +26,21 @@ body {
   background-color: var(--background);
   color: var(--foreground);
   -webkit-tap-highlight-color: transparent;
+}
+
+/* Selection is only blocked on interactive chrome, never on clinical text. */
+button,
+nav,
+[role="navigation"],
+.select-none-ui {
+  -webkit-user-select: none;
   user-select: none;
+}
+
+@layer utilities {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
 }
 
 /* Custom scrollbars */
@@ -66,11 +80,45 @@ body {
 }
 
 @media print {
+  :root,
+  .dark {
+    --background: #ffffff;
+    --foreground: #000000;
+    color-scheme: light;
+  }
+  html,
   body {
     background-color: white !important;
     color: black !important;
   }
   .no-print {
     display: none !important;
+  }
+  /* The report is styled with dark: variants; force them back to paper colours. */
+  .dark [class*="dark:bg-"] {
+    background-color: #ffffff !important;
+  }
+  .dark [class*="dark:text-"] {
+    color: #111827 !important;
+  }
+  .dark [class*="dark:border-"] {
+    border-color: #d1d5db !important;
+  }
+  .dark [class*="dark:shadow-"] {
+    box-shadow: none !important;
+  }
+  /* Keep rows/tables together across printed pages. */
+  table {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  tr,
+  td,
+  th {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  thead {
+    display: table-header-group;
   }
 }

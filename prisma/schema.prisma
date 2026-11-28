@@ -13,7 +13,7 @@ model User {
   username     String         @unique
   passwordHash String
   fullName     String
-  role         String         // ADMIN, NURSE
+  role         String         // ADMIN, NURSE, VIEWER
   isActive     Boolean        @default(true)
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
@@ -29,7 +29,7 @@ model Medication {
   nameEn            String?
   dosage            String?
   unit              String?
-  boxNumber         String?    // کد دارو — auto-generated, written on the box, shown before the name everywhere
+  boxNumber         String?    @unique // کد دارو — auto-generated (Latin digits), written on the box, shown before the name everywhere
   instructions      String?    // legacy: per-prescription instructions now live on Prescription.notes
   doctorName        String?    // legacy: prescribing doctor now lives on Prescription.doctorName
   stockCount        Int        @default(0) // only increased through the purchase (restock) form
@@ -110,6 +110,8 @@ model Schedule {
   updatedAt     DateTime    @updatedAt
 
   taskLogs TaskLog[]
+
+  @@index([medicationId, isActive])
 }
 
 model TaskLog {
@@ -124,10 +126,16 @@ model TaskLog {
   notes       String?
   medicationId String?  // medication whose stock was deducted by this completion
   templateId   String?  // recurring activity (AdhocSuggestion) used for this completion
+  // HH:mm of the tapped occurrence (e.g. "20:00"). Only set for NON-medication
+  // completions: it binds the log to the exact slot the nurse tapped even when
+  // the tap happens far from the scheduled time. Medication completions never
+  // set it, so their nearest-slot / floating-card behaviour is unchanged.
+  occurrenceTime String?
   createdAt   DateTime  @default(now())
 
   @@index([completedAt])
   @@index([nurseId])
+  @@index([scheduleId])
 }
 
 model VitalLog {
@@ -147,7 +155,7 @@ model VitalLog {
   createdAt     DateTime @default(now())
 
   @@index([recordedAt])
-  @@index([type])
+  @@index([type, recordedAt])
   @@index([nurseId])
 }
 

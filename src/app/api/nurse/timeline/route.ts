@@ -3,6 +3,12 @@ import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { getTehranTodayStart, getTehranTodayEnd, tehranMoment, isScheduleActiveOnDay } from "@/lib/jalali";
 
+// A completion log may only be attached to an occurrence within this window.
+const MAX_MATCH_MINUTES = 90;
+// A leg-elevation timer older than this is stale and must not keep running.
+const MAX_DVT_SECONDS = 4 * 60 * 60;
+const DVT_TIMER_TYPES = ["dvt_care", "dvt_timer"];
+
 export async function GET(request: NextRequest) {
   try {
     const user = await getUserFromRequest(request);
@@ -69,6 +75,7 @@ export async function GET(request: NextRequest) {
 
     // Compute today's scheduled occurrences based on interval and date range
     const mappedSchedules: any[] = [];
+    const skippedSchedules: any[] = [];
     const usedLogIds = new Set<string>();
 
     for (const s of schedules) {
@@ -142,13 +149,19 @@ export async function GET(request: NextRequest) {
           occurrencesToday.push(targetTime);
         }
       } else if (unit === "HOURS") {
-        // Sub-daily intervals (e.g. every 4, 6, 8, 12 hours)
+        // Sub-daily intervals (e.g. every 4, 6, 8, 12 hours). Occurrences are
+        // anchored to the schedule's own targetTime (08:00 + 6h ->
+        // 02:00/08:00/14:00/20:00) instead of restarting at midnight and
+        // dropping the target minutes.
         const [baseH, baseM] = targetTime.split(":").map(Number);
-        const intervalHours = Math.max(1, val);
-        let currH = (baseH || 0) % intervalHours;
-        while (currH < 24) {
-          occurrencesToday.push(`${String(currH).padStart(2, "0")}:${String(baseM || 0).padStart(2, "0")}`);
-          currH += intervalHours;
+        const intervalHours = Math.max(1, Math.round(Number(val) || 1));
+        const stepMinutes = intervalHours * 60;
+        const baseMinutes = (baseH || 0) * 60 + (baseM || 0);
+        const firstMinutes = ((baseMinutes % stepMinutes) + stepMinutes) % stepMinutes;
+        for (let mins = firstMinutes; mins < 1440; mins += stepMinutes) {
+          occurrencesToday.push(
+            `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`
+          );
         }
       } else if (unit === "DAYS") {
         if (val === 1) {
@@ -185,20 +198,80 @@ export async function GET(request: NextRequest) {
         return true;
       });
 
-      // Add each occurrence and match against taskLogs
-      for (const timeStr of validOccurrences) {
-        const scheduleLogs = taskLogs.filter((tl) => tl.scheduleId === s.id && !usedLogIds.has(tl.id));
-        let matchedLog: any = null;
-        if (scheduleLogs.length > 0) {
-          matchedLog = scheduleLogs[0];
-          usedLogIds.add(matchedLog.id);
+      // Match each log to the *nearest* occurrence (max 90 minutes apart)
+      // instead of first-log-to-first-occurrence, so out-of-order completions
+      // on 6/8/12-hour schedules line up with the right slot.
+      const occurrenceEntries = validOccurrences.map((timeStr, index) => {
+        const [occH, occM] = timeStr.split(":").map(Number);
+        const occurrenceDate = tehranMoment()
+          .hour(occH || 0)
+          .minute(occM || 0)
+          .second(0)
+          .millisecond(0)
+          .toDate();
+        return { timeStr, index, dateMs: occurrenceDate.getTime(), matchedLog: null as any };
+      });
+
+      if (occurrenceEntries.length > 0) {
+        const availableLogs = taskLogs.filter(
+          (tl) => tl.scheduleId === s.id && !usedLogIds.has(tl.id)
+        );
+        const matchedOccurrences = new Set<number>();
+        const matchedLogsInSchedule = new Set<string>();
+
+        // Exact-slot pass (runs BEFORE the proximity pairs): a log that names the
+        // occurrence it belongs to closes exactly that slot, no matter how far
+        // from its scheduled time the nurse tapped it. Only non-medication
+        // completions carry occurrenceTime, so medication matching is untouched.
+        const exactMatchedLogIds = new Set<string>();
+        for (const occ of occurrenceEntries) {
+          if (matchedOccurrences.has(occ.index)) continue;
+          const exactLog = availableLogs.find(
+            (tl) =>
+              tl.occurrenceTime === occ.timeStr &&
+              !exactMatchedLogIds.has(tl.id) &&
+              !matchedLogsInSchedule.has(tl.id)
+          );
+          if (!exactLog) continue;
+          exactMatchedLogIds.add(exactLog.id);
+          matchedOccurrences.add(occ.index);
+          matchedLogsInSchedule.add(exactLog.id);
+          occ.matchedLog = exactLog;
+          usedLogIds.add(exactLog.id);
         }
 
-        mappedSchedules.push({
-          id: occurrencesToday.length > 1 ? `${s.id}_${timeStr.replace(":", "")}` : s.id,
+        // Remaining logs fall through to the nearest-occurrence heuristic below.
+        const candidatePairs: Array<{ occIndex: number; log: any; diffMinutes: number }> = [];
+        for (const occ of occurrenceEntries) {
+          for (const log of availableLogs) {
+            const diffMinutes =
+              Math.abs(new Date(log.completedAt).getTime() - occ.dateMs) / 60000;
+            if (diffMinutes <= MAX_MATCH_MINUTES) {
+              candidatePairs.push({ occIndex: occ.index, log, diffMinutes });
+            }
+          }
+        }
+        candidatePairs.sort((a, b) => a.diffMinutes - b.diffMinutes);
+        for (const pair of candidatePairs) {
+          if (matchedOccurrences.has(pair.occIndex) || matchedLogsInSchedule.has(pair.log.id)) {
+            continue;
+          }
+          matchedOccurrences.add(pair.occIndex);
+          matchedLogsInSchedule.add(pair.log.id);
+          occurrenceEntries[pair.occIndex].matchedLog = pair.log;
+          usedLogIds.add(pair.log.id);
+        }
+      }
+
+      // Add each occurrence. SKIPPED/REFUSED logs are surfaced in a separate
+      // list and never counted as completed work.
+      for (const occ of occurrenceEntries) {
+        const matchedLog: any = occ.matchedLog;
+        const baseItem = {
+          id: occurrenceEntries.length > 1 ? `${s.id}_${occ.timeStr.replace(":", "")}` : s.id,
           scheduleId: s.id,
           title: s.title,
-          targetTime: timeStr,
+          targetTime: occ.timeStr,
           category: s.category,
           itemType: s.itemType,
           mealRelation: s.mealRelation,
@@ -208,12 +281,21 @@ export async function GET(request: NextRequest) {
           vitalType: s.vitalType || null,
           rulesJson: s.rulesJson || null,
           mealRelativeLabel: mealRelativeLabel || null,
-          isCompleted: !!matchedLog,
           completedAt: matchedLog?.completedAt || null,
           completedBy: matchedLog?.nurse?.fullName || null,
-          status: matchedLog?.status || "PENDING",
           notes: matchedLog?.notes || null,
           taskLogId: matchedLog?.id || null,
+        };
+
+        if (matchedLog && (matchedLog.status === "SKIPPED" || matchedLog.status === "REFUSED")) {
+          skippedSchedules.push({ ...baseItem, status: matchedLog.status });
+          continue;
+        }
+
+        mappedSchedules.push({
+          ...baseItem,
+          isCompleted: matchedLog?.status === "DONE",
+          status: matchedLog?.status || "PENDING",
         });
       }
     }
@@ -251,7 +333,7 @@ export async function GET(request: NextRequest) {
         detectedVitalType = "laxative";
       }
 
-      mappedSchedules.push({
+      const unusedLogItem = {
         id: `adhoc_${tl.id}`,
         scheduleId: tl.scheduleId || null,
         title: tl.taskTitle.replace("[موردی] ", ""),
@@ -259,21 +341,32 @@ export async function GET(request: NextRequest) {
         category: detectedVitalType ? "vital" : "routine",
         itemType: "routine_task",
         vitalType: detectedVitalType,
-        isCompleted: true,
+        isCompleted: tl.status === "DONE",
         completedAt: tl.completedAt.toISOString(),
         completedBy: tl.nurse?.fullName || "پرستار",
         status: tl.status || "DONE",
         notes: tl.notes || null,
         taskLogId: tl.id,
-      });
+      };
+
+      // Skipped/refused bedside logs must not inflate completion counts.
+      if (tl.status === "SKIPPED" || tl.status === "REFUSED") {
+        skippedSchedules.push(unusedLogItem);
+      } else {
+        mappedSchedules.push(unusedLogItem);
+      }
     }
 
     // Sort all occurrences chronologically
     mappedSchedules.sort((a, b) => a.targetTime.localeCompare(b.targetTime));
+    skippedSchedules.sort((a, b) => String(a.targetTime).localeCompare(String(b.targetTime)));
 
     // Ad-hoc tasks logged today (tasks registered via ad-hoc quick action)
     const adhocTasks = taskLogs
-      .filter((tl) => tl.taskTitle.startsWith("[موردی]") || !tl.scheduleId)
+      .filter(
+        (tl) =>
+          (tl.taskTitle.startsWith("[موردی]") || !tl.scheduleId) && tl.status === "DONE"
+      )
       .map((tl) => ({
         id: tl.id,
         title: tl.taskTitle.replace("[موردی] ", ""),
@@ -318,30 +411,38 @@ export async function GET(request: NextRequest) {
       select: { recordedAt: true, bowelGrade: true, laxativeGiven: true },
     });
 
+    // Only this nurse's own timer is shown, and a timer older than the 4h cap
+    // is dropped instead of being reported as still running.
     const activeDvt = await prisma.activeTimer.findFirst({
-      where: { timerType: "dvt_care" },
+      where: { nurseId: user.id, timerType: { in: DVT_TIMER_TYPES } },
       orderBy: { createdAt: "desc" },
     });
 
     let activeTimer = null;
     if (activeDvt) {
-      const elapsedSeconds = Math.max(
-        0,
-        Math.floor((Date.now() - new Date(activeDvt.startTime).getTime()) / 1000)
+      const rawElapsed = Math.floor(
+        (Date.now() - new Date(activeDvt.startTime).getTime()) / 1000
       );
-      activeTimer = {
-        id: activeDvt.id,
-        timerType: activeDvt.timerType,
-        startTime: activeDvt.startTime.toISOString(),
-        scheduleId: activeDvt.scheduleId,
-        taskTitle: activeDvt.taskTitle,
-        nurseId: activeDvt.nurseId,
-        elapsedSeconds,
-      };
+      if (rawElapsed > MAX_DVT_SECONDS) {
+        await prisma.activeTimer.deleteMany({
+          where: { id: activeDvt.id, nurseId: user.id },
+        });
+      } else {
+        activeTimer = {
+          id: activeDvt.id,
+          timerType: activeDvt.timerType,
+          startTime: activeDvt.startTime.toISOString(),
+          scheduleId: activeDvt.scheduleId,
+          taskTitle: activeDvt.taskTitle,
+          nurseId: activeDvt.nurseId,
+          elapsedSeconds: Math.max(0, rawElapsed),
+        };
+      }
     }
 
     return NextResponse.json({
       schedules: mappedSchedules,
+      skippedTasks: skippedSchedules,
       adhocTasks,
       activeTimer,
       stats: {
@@ -349,6 +450,7 @@ export async function GET(request: NextRequest) {
         urineToday: Math.round(urineToday),
         lastSugar,
         lastBowel,
+        skippedToday: skippedSchedules.length,
       },
     });
   } catch (error) {

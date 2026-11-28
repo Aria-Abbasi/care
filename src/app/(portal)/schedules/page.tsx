@@ -77,6 +77,39 @@ interface ScheduleItem {
   createdAt: string;
 }
 
+// Build a "YYYY-MM-DD" input value from a Tehran calendar date, never from
+// the UTC ISO string (which can be a day off around midnight).
+function tehranDateInput(date?: Date | string | number | null): string {
+  return tehranMoment(date).format("YYYY-MM-DD");
+}
+
+// Pad/normalize "H:M" to a comparable "HH:mm" clock string.
+function normalizeClockTime(value: string | null | undefined): string {
+  const [rawH, rawM] = String(value || "").split(":");
+  const h = Math.min(23, Math.max(0, parseInt(rawH, 10) || 0));
+  const m = Math.min(59, Math.max(0, parseInt(rawM, 10) || 0));
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+// Combine a date input with a time in the Tehran timezone (not browser/UTC).
+function buildTehranDateTime(dateStr: string, timeStr: string): Date {
+  const [y, mo, d] = dateStr.split("-").map(Number);
+  const [h, min] = normalizeClockTime(timeStr).split(":").map(Number);
+  // Object-style set applies the fields atomically, avoiding end-of-month
+  // overflow (e.g. setting February while "today" is the 31st).
+  return tehranMoment()
+    .set({
+      year: y,
+      month: (mo || 1) - 1,
+      date: d || 1,
+      hour: h || 0,
+      minute: min || 0,
+      second: 0,
+      millisecond: 0,
+    })
+    .toDate();
+}
+
 export default function AdminSchedulesPage() {
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   const [medications, setMedications] = useState<MedicationOption[]>([]);
@@ -145,7 +178,7 @@ export default function AdminSchedulesPage() {
   // Recurrence states
   const [formStartDateMode, setFormStartDateMode] = useState<"PRESET" | "CUSTOM">("PRESET");
   const [formStartDateOffset, setFormStartDateOffset] = useState<number>(0); // 0 = today, 1 = tomorrow, etc.
-  const [formCustomStartDate, setFormCustomStartDate] = useState<string>(() => new Date().toISOString().split("T")[0]);
+  const [formCustomStartDate, setFormCustomStartDate] = useState<string>(() => tehranDateInput());
   const [formIntervalPreset, setFormIntervalPreset] = useState<string>("DAYS_1");
   const [formCustomUnit, setFormCustomUnit] = useState<"HOURS" | "DAYS" | "WEEKS">("HOURS");
   const [formCustomValue, setFormCustomValue] = useState<number>(8);
@@ -154,17 +187,25 @@ export default function AdminSchedulesPage() {
   const [formHasEndDate, setFormHasEndDate] = useState<boolean>(false);
   const [formEndDateMode, setFormEndDateMode] = useState<"DURATION" | "CUSTOM">("DURATION");
   const [formDurationDays, setFormDurationDays] = useState<number>(5); // 3, 5, 7, 14, 30
-  const [formCustomEndDate, setFormCustomEndDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 5);
-    return d.toISOString().split("T")[0];
-  });
+  const [formCustomEndDate, setFormCustomEndDate] = useState<string>(() =>
+    tehranMoment().add(5, "day").format("YYYY-MM-DD")
+  );
   const [formCustomEndTime, setFormCustomEndTime] = useState<string>("23:59");
 
   // Notification Toast
   function showToast(msg: string) {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 4000);
+  }
+
+  // Surface the API's real Persian error text instead of a generic message.
+  async function readServerError(res: Response, fallback: string): Promise<string> {
+    try {
+      const data = await res.json();
+      return data?.error || data?.message || fallback;
+    } catch {
+      return fallback;
+    }
   }
 
   // Fetch Schedules
@@ -313,6 +354,20 @@ export default function AdminSchedulesPage() {
     }
   }, [formTimingMode, formMealSlot, formMealOffsetRelation, formMealOffsetHours, formMealOffsetMinutes, mealSlots]);
 
+  // Close any open dialog with Escape (a11y)
+  useEffect(() => {
+    if (!isModalOpen && !isAdhocModalOpen && !isMealSlotsModalOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setIsModalOpen(false);
+        setIsAdhocModalOpen(false);
+        setIsMealSlotsModalOpen(false);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isModalOpen, isAdhocModalOpen, isMealSlotsModalOpen]);
+
   // Save Meal Slots
   async function handleSaveMealSlots() {
     for (const slot of editingMealSlots) {
@@ -336,15 +391,23 @@ export default function AdminSchedulesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ slots: editingMealSlots }),
       });
+      const payload = await res.json().catch(() => ({} as any));
+      // Bulk saves answer 207 with a per-item errors[] array: show the first
+      // real validation error instead of pretending everything was saved.
+      const bulkErrors: any[] = Array.isArray(payload?.errors) ? payload.errors : [];
 
-      if (res.ok) {
+      if (res.ok && bulkErrors.length === 0) {
         showToast("ساعات مرجع وعده‌ها با موفقیت ذخیره شد");
         setDeletedMealSlotIds([]);
         setIsMealSlotsModalOpen(false);
         fetchMealSlots();
         fetchSchedules();
+      } else if (res.ok && bulkErrors.length > 0) {
+        showToast(bulkErrors[0]?.error || "ذخیره بخشی از ساعات وعده‌ها ناموفق بود");
+        fetchMealSlots();
+        fetchSchedules();
       } else {
-        showToast("خطا در ذخیره ساعات وعده‌ها");
+        showToast(payload?.error || "خطا در ذخیره ساعات وعده‌ها");
       }
     } catch {
       showToast("خطا در برقراری ارتباط با سرور");
@@ -512,16 +575,14 @@ export default function AdminSchedulesPage() {
     setFormRequiresNote(false);
     setFormStartDateMode("PRESET");
     setFormStartDateOffset(0);
-    setFormCustomStartDate(new Date().toISOString().split("T")[0]);
+    setFormCustomStartDate(tehranDateInput());
     setFormIntervalPreset("DAYS_1");
     setFormCustomUnit("HOURS");
     setFormCustomValue(8);
     setFormHasEndDate(false);
     setFormEndDateMode("DURATION");
     setFormDurationDays(5);
-    const defEnd = new Date();
-    defEnd.setDate(defEnd.getDate() + 5);
-    setFormCustomEndDate(defEnd.toISOString().split("T")[0]);
+    setFormCustomEndDate(tehranMoment().add(5, "day").format("YYYY-MM-DD"));
     setFormCustomEndTime("23:59");
     setFormTimingMode("FIXED");
     setFormMealSlot("LUNCH");
@@ -582,13 +643,12 @@ export default function AdminSchedulesPage() {
     setFormDiscontinueReason("");
 
     if (s.startDate) {
-      const startD = new Date(s.startDate);
       setFormStartDateMode("CUSTOM");
-      setFormCustomStartDate(startD.toISOString().split("T")[0]);
+      setFormCustomStartDate(tehranDateInput(s.startDate));
     } else {
       setFormStartDateMode("PRESET");
       setFormStartDateOffset(0);
-      setFormCustomStartDate(new Date().toISOString().split("T")[0]);
+      setFormCustomStartDate(tehranDateInput());
     }
 
     // Set interval preset
@@ -616,10 +676,8 @@ export default function AdminSchedulesPage() {
       setFormHasEndDate(true);
       setFormEndDateMode("CUSTOM");
       const endD = new Date(s.endDate);
-      setFormCustomEndDate(endD.toISOString().split("T")[0]);
-      const endH = String(endD.getHours()).padStart(2, "0");
-      const endM = String(endD.getMinutes()).padStart(2, "0");
-      setFormCustomEndTime(`${endH}:${endM}`);
+      setFormCustomEndDate(tehranDateInput(s.endDate));
+      setFormCustomEndTime(tehranMoment(s.endDate).format("HH:mm"));
       const diffMs = endD.getTime() - new Date().getTime();
       const diffDays = Math.max(1, Math.round(diffMs / 86400000));
       setFormDurationDays(diffDays);
@@ -627,9 +685,7 @@ export default function AdminSchedulesPage() {
       setFormHasEndDate(false);
       setFormEndDateMode("DURATION");
       setFormDurationDays(5);
-      const defEnd = new Date();
-      defEnd.setDate(defEnd.getDate() + 5);
-      setFormCustomEndDate(defEnd.toISOString().split("T")[0]);
+      setFormCustomEndDate(tehranMoment().add(5, "day").format("YYYY-MM-DD"));
       setFormCustomEndTime("23:59");
     }
 
@@ -650,24 +706,21 @@ export default function AdminSchedulesPage() {
     }
   }
 
-  // Calculate Start and End Date objects
+  // Calculate Start and End Date objects in the Tehran timezone. Using the
+  // browser's local setHours()/UTC ISO date could shift the day by ±1.
   function getComputedStartDate(): Date {
-    const [h, min] = (formTargetTime || "08:00").split(":").map(Number);
+    const time = normalizeClockTime(formTargetTime || "08:00");
     if (formStartDateMode === "CUSTOM" && formCustomStartDate) {
-      const [y, m, d] = formCustomStartDate.split("-").map(Number);
-      return new Date(y, m - 1, d, h || 0, min || 0, 0);
+      return buildTehranDateTime(formCustomStartDate, time);
     }
-    const d = new Date(Date.now() + formStartDateOffset * 86400000);
-    d.setHours(h || 0, min || 0, 0, 0);
-    return d;
+    const day = tehranMoment().add(formStartDateOffset, "day").format("YYYY-MM-DD");
+    return buildTehranDateTime(day, time);
   }
 
   function getComputedEndDate(): Date | null {
     if (!formHasEndDate) return null;
     if (formEndDateMode === "CUSTOM" && formCustomEndDate) {
-      const [y, m, d] = formCustomEndDate.split("-").map(Number);
-      const [h, min] = (formCustomEndTime || "23:59").split(":").map(Number);
-      return new Date(y, m - 1, d, h || 0, min || 0, 0);
+      return buildTehranDateTime(formCustomEndDate, formCustomEndTime || "23:59");
     }
     const start = getComputedStartDate();
     return new Date(start.getTime() + formDurationDays * 86400000);
@@ -777,7 +830,7 @@ export default function AdminSchedulesPage() {
           setIsModalOpen(false);
           fetchSchedules();
         } else {
-          showToast("خطا در به‌روزرسانی تسک");
+          showToast(await readServerError(res, "خطا در به‌روزرسانی تسک"));
         }
       } else {
         // Create Schedule
@@ -810,7 +863,7 @@ export default function AdminSchedulesPage() {
           fetchSchedules();
           fetchMedications();
         } else {
-          showToast("خطا در ایجاد تسک");
+          showToast(await readServerError(res, "خطا در ایجاد تسک"));
         }
       }
     } catch {
@@ -834,6 +887,8 @@ export default function AdminSchedulesPage() {
       if (res.ok) {
         showToast(s.isActive ? "تسک غیرفعال شد" : "تسک مجدداً فعال شد");
         fetchSchedules();
+      } else {
+        showToast(await readServerError(res, "خطا در تغییر وضعیت تسک"));
       }
     } catch {
       showToast("خطا در تغییر وضعیت تسک");
@@ -851,13 +906,15 @@ export default function AdminSchedulesPage() {
       if (res.ok) {
         showToast("تسک حذف شد");
         fetchSchedules();
+      } else {
+        showToast(await readServerError(res, "خطا در حذف تسک"));
       }
     } catch {
       showToast("خطا در حذف تسک");
     }
   }
 
-  const tehranCurrentTime = (() => {
+  const tehranCurrentTime = normalizeClockTime((() => {
     try {
       const parts = new Intl.DateTimeFormat("en-US", {
         timeZone: "Asia/Tehran",
@@ -871,12 +928,16 @@ export default function AdminSchedulesPage() {
     } catch {
       return "00:00";
     }
-  })();
+  })());
 
   function isScheduleOverdue(s: ScheduleItem): boolean {
     if (s.status !== "ACTIVE" || s.isCompletedToday) return false;
     if (!isScheduleActiveOnDay(s.daysOfWeek)) return false;
-    return s.targetTime < tehranCurrentTime;
+    // A schedule that only starts later today (or in the future) is not overdue.
+    if (s.startDate && new Date(s.startDate).getTime() > Date.now()) return false;
+    // Compare zero-padded HH:mm strings consistently ("9:00" must not sort
+    // after "10:00").
+    return normalizeClockTime(s.targetTime) < normalizeClockTime(tehranCurrentTime);
   }
 
   // Filtered schedules list
@@ -1019,9 +1080,11 @@ export default function AdminSchedulesPage() {
               </div>
 
               <button
+                type="button"
                 onClick={fetchSchedules}
-                className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 flex items-center gap-1 flex-shrink-0 pt-1 transition active:scale-95"
+                className="min-h-11 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 flex items-center justify-center gap-1 flex-shrink-0 px-1 transition active:scale-95"
                 title="بروزرسانی فعالیت‌ها"
+                aria-label="بروزرسانی فعالیت‌ها"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
                 <span>بروزرسانی</span>
@@ -1082,22 +1145,22 @@ export default function AdminSchedulesPage() {
           <span>کل فعالیت‌ها:</span>
           <span className="font-mono font-black text-slate-900 dark:text-slate-100">{toPersianDigits(totalCount)}</span>
         </div>
-        <span className="text-slate-300 dark:text-slate-700">|</span>
+        <span className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
         <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
           <span>فعال:</span>
           <span className="font-mono font-black">{toPersianDigits(activeCount)}</span>
         </div>
-        <span className="text-slate-300 dark:text-slate-700">|</span>
+        <span className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
         <div className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
           <span>معوقه امروز:</span>
           <span className="font-mono font-black">{toPersianDigits(overdueCount)}</span>
         </div>
-        <span className="text-slate-300 dark:text-slate-700">|</span>
+        <span className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
         <div className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400">
           <span>پایان‌یافته:</span>
           <span className="font-mono font-black">{toPersianDigits(expiredCount)}</span>
         </div>
-        <span className="text-slate-300 dark:text-slate-700">|</span>
+        <span className="hidden sm:inline text-slate-300 dark:text-slate-700">|</span>
         <div className="flex items-center gap-1.5 text-slate-500">
           <span>غیرفعال:</span>
           <span className="font-mono font-black">{toPersianDigits(inactiveCount)}</span>
@@ -1310,8 +1373,11 @@ export default function AdminSchedulesPage() {
                     <div className="flex items-center gap-2 self-end sm:self-center">
                       {/* Toggle Active Button */}
                       <button
+                        type="button"
                         onClick={() => toggleActive(s)}
-                        className={`p-2.5 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition ${
+                        aria-pressed={s.isActive}
+                        aria-label={s.isActive ? "غیرفعال کردن موقت فعالیت" : "فعال‌سازی مجدد فعالیت"}
+                        className={`min-h-11 p-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 transition ${
                           s.isActive
                             ? "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                             : "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
@@ -1324,8 +1390,10 @@ export default function AdminSchedulesPage() {
 
                       {/* Edit Button */}
                       <button
+                        type="button"
                         onClick={() => openEditModal(s)}
-                        className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition"
+                        aria-label="ویرایش زمان‌بندی"
+                        className="inline-flex items-center justify-center min-w-11 min-h-11 p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition"
                         title="ویرایش زمان‌بندی"
                       >
                         <Edit3 className="w-4 h-4" />
@@ -1333,8 +1401,10 @@ export default function AdminSchedulesPage() {
 
                       {/* Delete Button */}
                       <button
+                        type="button"
                         onClick={() => handleDelete(s)}
-                        className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 transition"
+                        aria-label="حذف کامل تسک"
+                        className="inline-flex items-center justify-center min-w-11 min-h-11 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 transition"
                         title="حذف کامل تسک"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -1532,7 +1602,9 @@ export default function AdminSchedulesPage() {
                           <button
                             type="button"
                             onClick={() => handleToggleSuggestionActive(sug)}
-                            className={"p-2.5 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition " + (sug.isActive ? "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700" : "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50")}
+                            aria-pressed={sug.isActive}
+                            aria-label={sug.isActive ? "غیرفعال کردن موقت فعالیت پرتکرار" : "فعال‌سازی مجدد فعالیت پرتکرار"}
+                            className={"min-h-11 p-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 transition " + (sug.isActive ? "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700" : "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50")}
                             title={sug.isActive ? "غیرفعال کردن موقت" : "فعال‌سازی مجدد"}
                           >
                             <Power className="w-4 h-4" />
@@ -1542,7 +1614,8 @@ export default function AdminSchedulesPage() {
                           <button
                             type="button"
                             onClick={() => openEditSuggestionModal(sug)}
-                            className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition"
+                            aria-label="ویرایش فعالیت پرتکرار"
+                            className="inline-flex items-center justify-center min-w-11 min-h-11 p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition"
                             title="ویرایش فعالیت پرتکرار"
                           >
                             <Edit3 className="w-4 h-4" />
@@ -1551,7 +1624,8 @@ export default function AdminSchedulesPage() {
                           <button
                             type="button"
                             onClick={() => handleDeleteSuggestion(sug)}
-                            className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 transition"
+                            aria-label="حذف فعالیت پرتکرار"
+                            className="inline-flex items-center justify-center min-w-11 min-h-11 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 transition"
                             title="حذف فعالیت پرتکرار"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -1569,8 +1643,17 @@ export default function AdminSchedulesPage() {
 
       {/* Recurring Activity Modal (create/edit — same shell as nurse + modal, no scheduling fields) */}
       {isAdhocModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-xl max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setIsAdhocModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="adhoc-modal-title"
+            className="bg-white dark:bg-slate-900 w-full max-w-xl max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -1578,7 +1661,7 @@ export default function AdminSchedulesPage() {
                   <ClipboardPlus className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
+                  <h3 id="adhoc-modal-title" className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
                     {editingSuggestion ? "ویرایش فعالیت پرتکرار" : "تعریف فعالیت پرتکرار جدید"}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1589,7 +1672,8 @@ export default function AdminSchedulesPage() {
               <button
                 type="button"
                 onClick={() => setIsAdhocModalOpen(false)}
-                className="p-2 rounded-xl text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-300 transition"
+                aria-label="بستن پنجره فعالیت پرتکرار"
+                className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-xl text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-300 transition"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1763,14 +1847,14 @@ export default function AdminSchedulesPage() {
                 <button
                   type="button"
                   onClick={() => setIsAdhocModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+                  className="min-h-11 px-4 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-700 transition"
                 >
                   انصراف
                 </button>
                 <button
                   type="submit"
                   disabled={adhocSaving}
-                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-black text-xs shadow-lg shadow-indigo-600/30 active:scale-95 transition flex items-center gap-1.5"
+                  className="min-h-11 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-black text-xs shadow-lg shadow-indigo-600/30 active:scale-95 transition flex items-center justify-center gap-1.5"
                 >
                   {adhocSaving && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                   <Check className="w-4 h-4 stroke-[3]" />
@@ -1784,8 +1868,17 @@ export default function AdminSchedulesPage() {
 
       {/* Modern Task Modal (Add / Edit) */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setIsModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="task-modal-title"
+            className="bg-white dark:bg-slate-900 w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Modal Header (Fixed at top) */}
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
               <div className="flex items-center gap-2">
@@ -1793,7 +1886,7 @@ export default function AdminSchedulesPage() {
                   <CalendarClock className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
+                  <h3 id="task-modal-title" className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
                     {editingSchedule ? "ویرایش زمان‌بندی تسک" : "تعریف تسک مراقبتی جدید"}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1804,7 +1897,8 @@ export default function AdminSchedulesPage() {
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="p-2 rounded-xl text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-300 transition"
+                aria-label="بستن پنجره تسک"
+                className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-xl text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-300 transition"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2401,7 +2495,7 @@ export default function AdminSchedulesPage() {
                   </div>
 
                   {formDaysOfWeekMode === "CUSTOM" && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
+                    <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 pt-1">
                       {[
                         { id: "شنبه", label: "شنبه" },
                         { id: "یکشنبه", label: "۱‌شنبه" },
@@ -2423,7 +2517,9 @@ export default function AdminSchedulesPage() {
                                 setFormSelectedDays([...formSelectedDays, day.id]);
                               }
                             }}
-                            className={`flex-1 min-w-[42px] py-1.5 rounded-xl text-xs font-bold border transition ${
+                            aria-pressed={isSelected}
+                            aria-label={`روز ${day.label}`}
+                            className={`inline-flex items-center justify-center min-h-11 py-1.5 rounded-xl text-xs font-bold border transition ${
                               isSelected
                                 ? "bg-care-700 text-white border-care-700 shadow-xs"
                                 : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100"
@@ -2582,7 +2678,7 @@ export default function AdminSchedulesPage() {
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+                  className="min-h-11 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition"
                 >
                   انصراف
                 </button>
@@ -2590,7 +2686,7 @@ export default function AdminSchedulesPage() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-6 py-2.5 rounded-xl bg-care-600 hover:bg-care-700 text-white text-xs font-black shadow-md shadow-care-600/30 transition active:scale-95 disabled:opacity-50 flex items-center gap-1.5"
+                  className="min-h-11 px-6 py-2.5 rounded-xl bg-care-600 hover:bg-care-700 text-white text-xs font-black shadow-md shadow-care-600/30 transition active:scale-95 disabled:opacity-50 flex items-center justify-center gap-1.5"
                 >
                   {submitting && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                   <span>{editingSchedule ? "ذخیره تغییرات" : "افزودن و فعال‌سازی"}</span>
@@ -2605,8 +2701,17 @@ export default function AdminSchedulesPage() {
 
       {/* Meal Reference Slots Modal */}
       {isMealSlotsModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden">
-          <div className="bg-white dark:bg-slate-900 w-full max-w-lg flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setIsMealSlotsModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="meal-slots-modal-title"
+            className="bg-white dark:bg-slate-900 w-full max-w-lg max-h-[90dvh] flex flex-col rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-amber-50/70 dark:bg-amber-950/40 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -2614,7 +2719,7 @@ export default function AdminSchedulesPage() {
                   <Clock className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
+                  <h3 id="meal-slots-modal-title" className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
                     تنظیم ساعات مرجع وعده‌های غذایی
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -2625,14 +2730,15 @@ export default function AdminSchedulesPage() {
               <button
                 type="button"
                 onClick={() => setIsMealSlotsModalOpen(false)}
-                className="p-2 rounded-xl text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-300 transition"
+                aria-label="بستن پنجره ساعات وعده‌ها"
+                className="inline-flex items-center justify-center min-w-11 min-h-11 rounded-xl text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-300 transition"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <div className="p-4 sm:p-6 space-y-3 overflow-y-auto max-h-[60vh]">
+            <div className="flex-1 min-h-0 p-4 sm:p-6 space-y-3 overflow-y-auto">
               {editingMealSlots.length === 0 ? (
                 <div className="text-center py-6 text-slate-400 text-xs">
                   هیچ وعده‌ای تعریف نشده است. می‌توانید با دکمه زیر وعده جدید اضافه کنید.
@@ -2679,7 +2785,8 @@ export default function AdminSchedulesPage() {
                           }
                           setEditingMealSlots((prev) => prev.filter((_, i) => i !== idx));
                         }}
-                        className="p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                        aria-label="حذف این وعده"
+                        className="inline-flex items-center justify-center min-w-11 min-h-11 p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
                         title="حذف این وعده"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -2717,7 +2824,7 @@ export default function AdminSchedulesPage() {
               <button
                 type="button"
                 onClick={() => setIsMealSlotsModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 transition"
+                className="min-h-11 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 transition"
               >
                 انصراف
               </button>
@@ -2725,7 +2832,7 @@ export default function AdminSchedulesPage() {
                 type="button"
                 disabled={savingMealSlots}
                 onClick={handleSaveMealSlots}
-                className="px-6 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md shadow-amber-600/30 transition flex items-center gap-1.5 disabled:opacity-50"
+                className="min-h-11 px-6 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md shadow-amber-600/30 transition flex items-center justify-center gap-1.5 disabled:opacity-50"
               >
                 {savingMealSlots && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                 <span>ذخیره تغییرات</span>

@@ -4,6 +4,29 @@ import { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { HeartPulse, AlertCircle, ArrowLeft, Lock, User } from "lucide-react";
 import ThemeToggle from "@/components/ThemeToggle";
+import type { AuthUser } from "@/lib/auth";
+
+// Must match the middleware rule: internal path, not protocol-relative, not /login
+function safeRedirectPath(from: string | null): string | null {
+  if (!from) return null;
+  if (!from.startsWith("/") || from.startsWith("//") || from.startsWith("/login")) {
+    return null;
+  }
+  return from;
+}
+
+// ADMIN and VIEWER land on /dashboard, NURSE on the timeline
+function roleHome(role: AuthUser["role"]): string {
+  return role === "ADMIN" || role === "VIEWER" ? "/dashboard" : "/nurse/timeline";
+}
+
+// Mirrors the middleware role guard so the post-login redirect never bounces.
+function canRoleAccessPath(role: AuthUser["role"], target: string): boolean {
+  if (target.startsWith("/users") || target.startsWith("/admin")) {
+    return role === "ADMIN";
+  }
+  return true;
+}
 
 function LoginForm() {
   const searchParams = useSearchParams();
@@ -20,17 +43,13 @@ function LoginForm() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.user) {
-          if (from && from.startsWith("/") && !from.startsWith("//") && !from.startsWith("/login")) {
-            if (data.user.role === "ADMIN" || !from.startsWith("/admin")) {
-              window.location.href = from;
-              return;
-            }
+          const role = data.user.role as AuthUser["role"];
+          const target = safeRedirectPath(from);
+          if (target && canRoleAccessPath(role, target)) {
+            window.location.href = target;
+            return;
           }
-          if (data.user.role === "ADMIN") {
-            window.location.href = "/dashboard";
-          } else {
-            window.location.href = "/nurse/timeline";
-          }
+          window.location.href = roleHome(role);
         }
       })
       .catch(() => {});
@@ -55,13 +74,14 @@ function LoginForm() {
         return;
       }
 
-      // Automatically route according to role
-      if (from) {
-        window.location.href = from;
-      } else if (data.user.role === "ADMIN") {
-        window.location.href = "/dashboard";
+      // Automatically route according to role, using the same guard as the
+      // already-authenticated useEffect above.
+      const role = data.user.role as AuthUser["role"];
+      const target = safeRedirectPath(from);
+      if (target && canRoleAccessPath(role, target)) {
+        window.location.href = target;
       } else {
-        window.location.href = "/nurse/timeline";
+        window.location.href = roleHome(role);
       }
     } catch {
       setError("خطا در برقراری ارتباط با سرور");

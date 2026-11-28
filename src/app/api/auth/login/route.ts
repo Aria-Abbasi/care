@@ -4,9 +4,27 @@ import { comparePassword, signToken } from "@/lib/auth";
 
 export async function POST(request: NextRequest) {
   try {
-    const { username, password } = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "درخواست نامعتبر است" },
+        { status: 400 }
+      );
+    }
 
-    if (!username || !password) {
+    const { username, password } = (body ?? {}) as {
+      username?: unknown;
+      password?: unknown;
+    };
+
+    if (
+      typeof username !== "string" ||
+      typeof password !== "string" ||
+      !username ||
+      !password
+    ) {
       return NextResponse.json(
         { error: "نام کاربری و رمز عبور الزامی است" },
         { status: 400 }
