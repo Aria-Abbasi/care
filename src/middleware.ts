@@ -2,9 +2,11 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { jwtVerify } from "jose";
 
-const JWT_SECRET = new TextEncoder().encode(
-  process.env.JWT_SECRET || "prod-super-secret-care-key-2026-yazdani"
-);
+const JWT_SECRET_VALUE = process.env.JWT_SECRET;
+if (!JWT_SECRET_VALUE) {
+  throw new Error("JWT_SECRET environment variable is required");
+}
+const JWT_SECRET = new TextEncoder().encode(JWT_SECRET_VALUE);
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -22,8 +24,8 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Allow login API route without authentication
-  if (pathname.startsWith("/api/auth/login")) {
+  // Allow login/logout API routes without authentication
+  if (pathname.startsWith("/api/auth/login") || pathname.startsWith("/api/auth/logout")) {
     return NextResponse.next();
   }
 
@@ -111,6 +113,10 @@ export async function middleware(request: NextRequest) {
       },
     });
   } catch {
+    // API clients must get a JSON 401, not an HTML redirect
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const loginUrl = new URL("/login", request.url);
     return NextResponse.redirect(loginUrl);
   }

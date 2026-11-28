@@ -158,34 +158,74 @@ export async function PUT(request: NextRequest) {
           { status: 400 }
         );
       }
-      const updated = await prisma.medication.update({
-        where: { id },
-        data: { stockCount: { increment: deltaNum } },
-      });
 
       const details = body.restockDetails;
-      if (details) {
-        const descParts = [`خرید و شارژ موجودی دارو به میزان ${deltaNum} عدد`];
-        if (details.doctorName) descParts.push(`پزشک: ${details.doctorName}`);
-        if (details.pharmacy) descParts.push(`داروخانه: ${details.pharmacy}`);
-        if (details.date) descParts.push(`تاریخ: ${details.date}`);
-        if (details.notes) descParts.push(`یادداشت: ${details.notes}`);
+      const descParts = [`خرید و شارژ موجودی دارو به میزان ${deltaNum} عدد`];
+      if (details?.doctorName) descParts.push(`پزشک: ${details.doctorName}`);
+      if (details?.pharmacy) descParts.push(`داروخانه: ${details.pharmacy}`);
+      if (details?.date) descParts.push(`تاریخ: ${details.date}`);
+      if (details?.notes) descParts.push(`یادداشت: ${details.notes}`);
 
-        await prisma.medicationHistory.create({
+      // Any stock change must be auditable, and stock may never go negative.
+      // The stock write and its RESTOCKED history entry commit together.
+      const result = await prisma.$transaction(async (tx) => {
+        const current = await tx.medication.findUnique({ where: { id } });
+        if (!current) {
+          return { kind: "not_found" as const };
+        }
+        if (current.stockCount + deltaNum < 0) {
+          return { kind: "insufficient" as const, stockCount: current.stockCount };
+        }
+
+        if (deltaNum < 0) {
+          // Guarded write: a concurrent deduction cannot drive stock below zero.
+          const guarded = await tx.medication.updateMany({
+            where: { id, stockCount: { gte: -deltaNum } },
+            data: { stockCount: { increment: deltaNum } },
+          });
+          if (guarded.count === 0) {
+            return { kind: "insufficient" as const, stockCount: current.stockCount };
+          }
+        } else {
+          await tx.medication.update({
+            where: { id },
+            data: { stockCount: { increment: deltaNum } },
+          });
+        }
+
+        const updated = await tx.medication.findUniqueOrThrow({ where: { id } });
+
+        await tx.medicationHistory.create({
           data: {
             medicationId: updated.id,
             medicationName: formatMedName(updated),
             actionType: "RESTOCKED",
             description: descParts.join(" - "),
-            doctorName: details.doctorName ? String(details.doctorName).trim() : null,
+            doctorName: details?.doctorName ? String(details.doctorName).trim() : null,
             performedBy: user.fullName || "سرپرست پرونده",
-            detailsJson: JSON.stringify(details),
+            detailsJson: JSON.stringify(details ?? { amount: deltaNum }),
             createdAt: new Date(),
           },
         });
+
+        return { kind: "ok" as const, medication: updated };
+      });
+
+      if (result.kind === "not_found") {
+        return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
+      }
+      if (result.kind === "insufficient") {
+        return NextResponse.json(
+          {
+            error: `موجودی کافی نیست: موجودی فعلی ${result.stockCount} عدد است و کاهش ${Math.abs(
+              deltaNum
+            )} عدد امکان‌پذیر نیست`,
+          },
+          { status: 400 }
+        );
       }
 
-      return NextResponse.json({ success: true, medication: updated });
+      return NextResponse.json({ success: true, medication: result.medication });
     }
 
     const existing = await prisma.medication.findUnique({ where: { id } });
@@ -196,35 +236,44 @@ export async function PUT(request: NextRequest) {
     // Legacy rows without a code get one the first time they are edited
     const code = existing.boxNumber?.trim() ? undefined : await nextMedicationCode(prisma);
 
-    const updated = await prisma.medication.update({
-      where: { id },
-      data: {
-        nameFa: data.nameFa !== undefined ? String(data.nameFa).trim() : undefined,
-        nameEn: data.nameEn,
-        dosage: data.dosage,
-        unit: data.unit,
-        boxNumber: code,
-        lowStockThreshold: data.lowStockThreshold !== undefined ? Number(data.lowStockThreshold) : undefined,
-        timeConstraints: data.timeConstraints !== undefined ? data.timeConstraints || null : undefined,
-        doctorOrderNotes: data.doctorOrderNotes !== undefined ? data.doctorOrderNotes || null : undefined,
-        isActive: data.isActive !== undefined ? Boolean(data.isActive) : undefined,
-        discontinuedReason: data.discontinuedReason,
-        discontinuedBy: data.discontinuedBy,
-        discontinuedAt: data.discontinuedAt ? new Date(data.discontinuedAt) : undefined,
-      },
-    });
+    // Master data update and (when deactivating) the cascade stop of schedules and
+    // prescriptions commit atomically, so a medication is never left half-stopped.
+    const updated = await prisma.$transaction(async (tx) => {
+      const med = await tx.medication.update({
+        where: { id },
+        data: {
+          nameFa: data.nameFa !== undefined ? String(data.nameFa).trim() : undefined,
+          nameEn: data.nameEn,
+          dosage: data.dosage,
+          unit: data.unit,
+          boxNumber: code,
+          lowStockThreshold: data.lowStockThreshold !== undefined ? Number(data.lowStockThreshold) : undefined,
+          timeConstraints: data.timeConstraints !== undefined ? data.timeConstraints || null : undefined,
+          doctorOrderNotes: data.doctorOrderNotes !== undefined ? data.doctorOrderNotes || null : undefined,
+          isActive: data.isActive !== undefined ? Boolean(data.isActive) : undefined,
+          discontinuedReason: data.discontinuedReason,
+          discontinuedBy: data.discontinuedBy,
+          discontinuedAt: data.discontinuedAt ? new Date(data.discontinuedAt) : undefined,
+        },
+      });
 
-    // If medication is deactivated, cascade deactivate all associated schedules and prescriptions
-    if (data.isActive === false) {
-      await prisma.schedule.updateMany({
-        where: { medicationId: id, isActive: true },
-        data: { isActive: false },
-      });
-      await prisma.prescription.updateMany({
-        where: { medicationId: id, isActive: true },
-        data: { isActive: false, endedAt: new Date(), endedReason: data.discontinuedReason || "توقف دارو" },
-      });
-    }
+      if (data.isActive === false) {
+        await tx.schedule.updateMany({
+          where: { medicationId: id, isActive: true },
+          data: { isActive: false },
+        });
+        await tx.prescription.updateMany({
+          where: { medicationId: id, isActive: true },
+          data: {
+            isActive: false,
+            endedAt: new Date(),
+            endedReason: data.discontinuedReason || "توقف دارو",
+          },
+        });
+      }
+
+      return med;
+    });
 
     // Keep the code-first title of auto-titled schedules in sync when the name changes
     if (updated.nameFa !== existing.nameFa || code) {

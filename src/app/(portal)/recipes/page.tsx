@@ -30,6 +30,15 @@ export default function AdminRecipesPage() {
   const [formTitle, setFormTitle] = useState("");
   const [formType, setFormType] = useState<"LUNCH" | "DINNER" | "SMOOTHIE">("LUNCH");
   const [formIngredients, setFormIngredients] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastIsError, setToastIsError] = useState(false);
+
+  function showToast(message: string, isError = false) {
+    setToastMessage(message);
+    setToastIsError(isError);
+    setTimeout(() => setToastMessage(null), 4000);
+  }
 
   const fetchRecipes = useCallback(async () => {
     try {
@@ -58,37 +67,43 @@ export default function AdminRecipesPage() {
   }, [fetchRecipes]);
 
   async function handleCreateRecipe() {
-    if (!formTitle) return;
+    const title = formTitle.trim();
+    if (!title) {
+      showToast("لطفاً عنوان دستور غذا یا اسموتی را وارد کنید", true);
+      return;
+    }
+    if (isSubmitting) return;
 
+    setIsSubmitting(true);
     try {
-      if (formType === "SMOOTHIE") {
-        await fetch("/api/admin/recipes", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            type: "smoothie",
-            title: formTitle,
-            ingredients: formIngredients,
-          }),
-        });
-      } else {
-        await fetch("/api/admin/recipes", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            type: "diet",
-            title: formTitle,
-            mealType: formType,
-          }),
-        });
+      const payload =
+        formType === "SMOOTHIE"
+          ? { type: "smoothie", title, ingredients: formIngredients }
+          : { type: "diet", title, mealType: formType };
+
+      const res = await fetch("/api/admin/recipes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        showToast(data?.error || "خطا در ذخیره دستور غذا", true);
+        return;
       }
 
       setIsModalOpen(false);
       setFormTitle("");
       setFormIngredients("");
+      setFormType("LUNCH");
+      showToast("دستور غذا با موفقیت ذخیره شد");
       fetchRecipes();
     } catch (err) {
       console.error("Failed to save recipe:", err);
+      showToast("خطا در ارتباط با سرور", true);
+    } finally {
+      setIsSubmitting(false);
     }
   }
 
@@ -97,6 +112,19 @@ export default function AdminRecipesPage() {
 
   return (
     <div className="space-y-6">
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div
+          className={`fixed top-20 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-2xl backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-center gap-2 border ${
+            toastIsError
+              ? "bg-rose-900/90 border-rose-500/40"
+              : "bg-emerald-900/90 border-emerald-500/40"
+          }`}
+        >
+          <span>{toastMessage}</span>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div>
@@ -267,9 +295,10 @@ export default function AdminRecipesPage() {
               </button>
               <button
                 onClick={handleCreateRecipe}
-                className="px-5 py-2.5 rounded-xl bg-care-600 hover:bg-care-700 text-white font-bold text-xs shadow-md shadow-care-600/30 transition active:scale-95"
+                disabled={isSubmitting}
+                className="px-5 py-2.5 rounded-xl bg-care-600 hover:bg-care-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-bold text-xs shadow-md shadow-care-600/30 transition active:scale-95"
               >
-                ذخیره دستور
+                {isSubmitting ? "در حال ذخیره..." : "ذخیره دستور"}
               </button>
             </div>
           </div>

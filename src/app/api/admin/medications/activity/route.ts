@@ -99,170 +99,175 @@ export async function POST(request: NextRequest) {
     const docName = doctorName ? String(doctorName).trim() : null;
     const notesText = notes ? String(notes).trim() : null;
 
-    // 1. If replacing previous prescription of THIS medication:
-    // Deactivate previous active prescriptions and their active schedules
-    if (replacePreviousPrescription) {
-      const activeRxList = await prisma.prescription.findMany({
-        where: { medicationId, isActive: true },
-        select: { id: true },
-      });
-
-      if (activeRxList.length > 0) {
-        const rxIds = activeRxList.map((r) => r.id);
-        await prisma.prescription.updateMany({
-          where: { id: { in: rxIds } },
-          data: {
-            isActive: false,
-            endedAt: rxDate,
-            endedReason: "جایگزینی با نسخه جدید",
-          },
+    // Every write of this registration commits together: a failure must not
+    // leave a prescription without its schedules, or a stop without its history.
+    const { prescription, createdSchedules } = await prisma.$transaction(async (tx) => {
+      // 1. If replacing previous prescription of THIS medication:
+      // Deactivate previous active prescriptions and their active schedules
+      if (replacePreviousPrescription) {
+        const activeRxList = await tx.prescription.findMany({
+          where: { medicationId, isActive: true },
+          select: { id: true },
         });
 
-        await prisma.schedule.updateMany({
+        if (activeRxList.length > 0) {
+          const rxIds = activeRxList.map((r) => r.id);
+          await tx.prescription.updateMany({
+            where: { id: { in: rxIds } },
+            data: {
+              isActive: false,
+              endedAt: rxDate,
+              endedReason: "جایگزینی با نسخه جدید",
+            },
+          });
+
+          await tx.schedule.updateMany({
+            where: {
+              prescriptionId: { in: rxIds },
+              isActive: true,
+            },
+            data: { isActive: false },
+          });
+        }
+
+        // Also deactivate any legacy active schedules for this med that weren't assigned a prescription
+        await tx.schedule.updateMany({
           where: {
-            prescriptionId: { in: rxIds },
+            medicationId,
             isActive: true,
+            prescriptionId: null,
           },
           data: { isActive: false },
         });
       }
 
-      // Also deactivate any legacy active schedules for this med that weren't assigned a prescription
-      await prisma.schedule.updateMany({
-        where: {
+      // 2. Create the new Prescription record
+      const prescription = await tx.prescription.create({
+        data: {
           medicationId,
+          doctorName: docName,
+          prescribedAt: rxDate,
+          notes: notesText,
           isActive: true,
-          prescriptionId: null,
+          createdBy: user.fullName || "سرپرست پرونده",
         },
-        data: { isActive: false },
       });
-    }
 
-    // 2. Create the new Prescription record
-    const prescription = await prisma.prescription.create({
-      data: {
-        medicationId,
-        doctorName: docName,
-        prescribedAt: rxDate,
-        notes: notesText,
-        isActive: true,
-        createdBy: user.fullName || "سرپرست پرونده",
-      },
-    });
+      // 3. Create active schedules for this prescription
+      const createdSchedules: any[] = [];
+      const baseScheduleTitle = formatMedName(medication, { withDosage: true });
 
-    // 3. Create active schedules for this prescription
-    const createdSchedules: any[] = [];
-    const baseScheduleTitle = formatMedName(medication, { withDosage: true });
+      if (Array.isArray(schedules) && schedules.length > 0) {
+        for (const s of schedules) {
+          if (!s.targetTime) continue;
+          const cr = await tx.schedule.create({
+            data: {
+              itemType: "medication",
+              category: "medication",
+              title: s.title ? String(s.title).trim() : baseScheduleTitle,
+              targetTime: String(s.targetTime).trim(),
+              mealRelation: s.mealRelation === "NONE" ? null : (s.mealRelation || null),
+              startDate: s.startDate ? new Date(s.startDate) : rxDate,
+              endDate: s.endDate ? new Date(s.endDate) : null,
+              intervalUnit: s.intervalUnit || "DAYS",
+              intervalValue: Number(s.intervalValue) || 1,
+              daysOfWeek: s.daysOfWeek || "ALL",
+              rulesJson: s.rulesJson || null,
+              requiresNote: Boolean(s.requiresNote),
+              medicationId: medication.id,
+              prescriptionId: prescription.id,
+              isActive: true,
+            },
+          });
+          createdSchedules.push(cr);
+        }
+      }
 
-    if (Array.isArray(schedules) && schedules.length > 0) {
-      for (const s of schedules) {
-        if (!s.targetTime) continue;
-        const cr = await prisma.schedule.create({
+      // 4. Handle discontinuation of other medications if requested
+      if (Array.isArray(discontinueMedIds) && discontinueMedIds.length > 0) {
+        const reasonText =
+          discontinueReason || `به دستور پزشک متوقف و داروی ${formatMedName(medication)} جایگزین شد`;
+
+        const discMeds = await tx.medication.findMany({
+          where: { id: { in: discontinueMedIds } },
+        });
+
+        await tx.medication.updateMany({
+          where: { id: { in: discontinueMedIds } },
           data: {
-            itemType: "medication",
-            category: "medication",
-            title: s.title ? String(s.title).trim() : baseScheduleTitle,
-            targetTime: String(s.targetTime).trim(),
-            mealRelation: s.mealRelation === "NONE" ? null : (s.mealRelation || null),
-            startDate: s.startDate ? new Date(s.startDate) : rxDate,
-            endDate: s.endDate ? new Date(s.endDate) : null,
-            intervalUnit: s.intervalUnit || "DAYS",
-            intervalValue: Number(s.intervalValue) || 1,
-            daysOfWeek: s.daysOfWeek || "ALL",
-            rulesJson: s.rulesJson || null,
-            requiresNote: Boolean(s.requiresNote),
-            medicationId: medication.id,
-            prescriptionId: prescription.id,
+            isActive: false,
+            discontinuedAt: rxDate,
+            discontinuedReason: reasonText,
+            discontinuedBy: docName || user.fullName,
+            replacedById: medication.id,
+          },
+        });
+
+        await tx.prescription.updateMany({
+          where: {
+            medicationId: { in: discontinueMedIds },
             isActive: true,
           },
-        });
-        createdSchedules.push(cr);
-      }
-    }
-
-    // 4. Handle discontinuation of other medications if requested
-    if (Array.isArray(discontinueMedIds) && discontinueMedIds.length > 0) {
-      const reasonText =
-        discontinueReason || `به دستور پزشک متوقف و داروی ${formatMedName(medication)} جایگزین شد`;
-
-      const discMeds = await prisma.medication.findMany({
-        where: { id: { in: discontinueMedIds } },
-      });
-
-      await prisma.medication.updateMany({
-        where: { id: { in: discontinueMedIds } },
-        data: {
-          isActive: false,
-          discontinuedAt: rxDate,
-          discontinuedReason: reasonText,
-          discontinuedBy: docName || user.fullName,
-          replacedById: medication.id,
-        },
-      });
-
-      await prisma.prescription.updateMany({
-        where: {
-          medicationId: { in: discontinueMedIds },
-          isActive: true,
-        },
-        data: {
-          isActive: false,
-          endedAt: rxDate,
-          endedReason: reasonText,
-        },
-      });
-
-      await prisma.schedule.updateMany({
-        where: {
-          medicationId: { in: discontinueMedIds },
-          isActive: true,
-        },
-        data: { isActive: false },
-      });
-
-      for (const dm of discMeds) {
-        await prisma.medicationHistory.create({
           data: {
-            medicationId: dm.id,
-            medicationName: formatMedName(dm),
-            actionType: "STOPPED",
-            description: buildMedicationStoppedNarrative({
-              nameFa: formatMedName(dm),
-              reason: reasonText,
-            }),
-            reason: reasonText,
-            doctorName: docName || null,
-            performedBy: user.fullName || "سرپرست پرونده",
-            createdAt: rxDate,
+            isActive: false,
+            endedAt: rxDate,
+            endedReason: reasonText,
           },
         });
+
+        await tx.schedule.updateMany({
+          where: {
+            medicationId: { in: discontinueMedIds },
+            isActive: true,
+          },
+          data: { isActive: false },
+        });
+
+        for (const dm of discMeds) {
+          await tx.medicationHistory.create({
+            data: {
+              medicationId: dm.id,
+              medicationName: formatMedName(dm),
+              actionType: "STOPPED",
+              description: buildMedicationStoppedNarrative({
+                nameFa: formatMedName(dm),
+                reason: reasonText,
+              }),
+              reason: reasonText,
+              doctorName: docName || null,
+              performedBy: user.fullName || "سرپرست پرونده",
+              createdAt: rxDate,
+            },
+          });
+        }
       }
-    }
 
-    // 5. Create narrative in MedicationHistory for the new prescription
-    const narrative = buildPrescriptionNarrative({
-      nameFa: formatMedName(medication),
-      doctorName: docName,
-      prescribedAt: rxDate,
-      replacedPrevious: Boolean(replacePreviousPrescription),
-      schedules: createdSchedules,
-      notes: notesText,
-    });
+      // 5. Create narrative in MedicationHistory for the new prescription
+      const narrative = buildPrescriptionNarrative({
+        nameFa: formatMedName(medication),
+        doctorName: docName,
+        prescribedAt: rxDate,
+        replacedPrevious: Boolean(replacePreviousPrescription),
+        schedules: createdSchedules,
+        notes: notesText,
+      });
 
-    await prisma.medicationHistory.create({
-      data: {
-        medicationId: medication.id,
-        medicationName: formatMedName(medication),
-        actionType: "SCHEDULE_CHANGED",
-        description: narrative,
-        doctorName: docName || null,
-        performedBy: user.fullName || "سرپرست پرونده",
-        detailsJson: JSON.stringify({
-          prescriptionId: prescription.id,
-          schedulesCount: createdSchedules.length,
-        }),
-        createdAt: rxDate,
-      },
+      await tx.medicationHistory.create({
+        data: {
+          medicationId: medication.id,
+          medicationName: formatMedName(medication),
+          actionType: "SCHEDULE_CHANGED",
+          description: narrative,
+          doctorName: docName || null,
+          performedBy: user.fullName || "سرپرست پرونده",
+          detailsJson: JSON.stringify({
+            prescriptionId: prescription.id,
+            schedulesCount: createdSchedules.length,
+          }),
+          createdAt: rxDate,
+        },
+      });
+      return { prescription, createdSchedules };
     });
 
     return NextResponse.json({

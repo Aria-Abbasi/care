@@ -379,7 +379,7 @@ interface MedicationHistoryItem {
   id: string;
   medicationId?: string | null;
   medicationName: string;
-  actionType: "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED";
+  actionType: "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED";
   description: string;
   reason?: string | null;
   doctorName?: string | null;
@@ -1094,6 +1094,14 @@ export default function AdminMedicationsPage() {
                                 <span>توقف</span>
                               </button>
                             )}
+                            <button
+                              onClick={() => openActivityModal(med)}
+                              className="px-2 py-1 rounded-xl bg-care-50 hover:bg-care-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/60 text-care-800 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 transition"
+                              title="ثبت فعالیت دارو (نسخه و زمان‌بندی)"
+                            >
+                              <CalendarClock className="w-3.5 h-3.5" />
+                              <span>فعالیت</span>
+                            </button>
                             <button
                               onClick={() => openEditModal(med)}
                               className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition"

@@ -5,6 +5,20 @@ import { useSearchParams } from "next/navigation";
 import { HeartPulse, AlertCircle, ArrowLeft, Lock, User } from "lucide-react";
 import ThemeToggle from "@/components/ThemeToggle";
 
+// Must match the middleware rule: internal path, not protocol-relative, not /login
+function safeRedirectPath(from: string | null): string | null {
+  if (!from) return null;
+  if (!from.startsWith("/") || from.startsWith("//") || from.startsWith("/login")) {
+    return null;
+  }
+  return from;
+}
+
+// ADMIN and VIEWER land on /dashboard, NURSE on the timeline
+function roleHome(role: string): string {
+  return role === "ADMIN" || role === "VIEWER" ? "/dashboard" : "/nurse/timeline";
+}
+
 function LoginForm() {
   const searchParams = useSearchParams();
   const from = searchParams.get("from");
@@ -20,17 +34,12 @@ function LoginForm() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.user) {
-          if (from && from.startsWith("/") && !from.startsWith("//") && !from.startsWith("/login")) {
-            if (data.user.role === "ADMIN" || !from.startsWith("/admin")) {
-              window.location.href = from;
-              return;
-            }
+          const target = safeRedirectPath(from);
+          if (target && (data.user.role === "ADMIN" || !target.startsWith("/admin"))) {
+            window.location.href = target;
+            return;
           }
-          if (data.user.role === "ADMIN") {
-            window.location.href = "/dashboard";
-          } else {
-            window.location.href = "/nurse/timeline";
-          }
+          window.location.href = roleHome(data.user.role);
         }
       })
       .catch(() => {});
@@ -56,12 +65,11 @@ function LoginForm() {
       }
 
       // Automatically route according to role
-      if (from) {
-        window.location.href = from;
-      } else if (data.user.role === "ADMIN") {
-        window.location.href = "/dashboard";
+      const target = safeRedirectPath(from);
+      if (target) {
+        window.location.href = target;
       } else {
-        window.location.href = "/nurse/timeline";
+        window.location.href = roleHome(data.user.role);
       }
     } catch {
       setError("خطا در برقراری ارتباط با سرور");
