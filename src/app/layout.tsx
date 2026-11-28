@@ -25,8 +25,10 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
+  // Allow pinch-zoom again: maximumScale/userScalable blocked accessibility zoom.
+  viewportFit: "cover",
+  // Static light fallback; the inline script below / ThemeToggle swap it to
+  // #090d16 when the dark scheme is active.
   themeColor: "#15803d",
 };
 

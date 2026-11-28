@@ -8,31 +8,51 @@ interface ThemeToggleProps {
   showLabel?: boolean;
 }
 
+const THEME_META = { light: "#15803d", dark: "#090d16" } as const;
+
 export default function ThemeToggle({ className = "", showLabel = false }: ThemeToggleProps) {
   const [isDark, setIsDark] = useState<boolean>(false);
   const [mounted, setMounted] = useState<boolean>(false);
 
+  function applyTheme(nextDark: boolean) {
+    document.documentElement.classList.toggle("dark", nextDark);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute("content", nextDark ? THEME_META.dark : THEME_META.light);
+    }
+    setIsDark(nextDark);
+  }
+
   useEffect(() => {
     setMounted(true);
-    const hasDarkClass = document.documentElement.classList.contains("dark");
-    setIsDark(hasDarkClass);
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    applyTheme(document.documentElement.classList.contains("dark"));
+
+    // Keep every mounted toggle in sync across tabs (storage) and with the OS
+    // colour scheme when the user has not explicitly chosen a theme.
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== "care_theme") return;
+      const saved = event.newValue;
+      applyTheme(saved === "dark" || (saved === null && media.matches));
+    };
+    const handleMediaChange = () => {
+      if (!window.localStorage.getItem("care_theme")) {
+        applyTheme(media.matches);
+      }
+    };
+
+    window.addEventListener("storage", handleStorage);
+    media.addEventListener("change", handleMediaChange);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      media.removeEventListener("change", handleMediaChange);
+    };
   }, []);
 
   function toggleTheme() {
     const nextDark = !isDark;
-    setIsDark(nextDark);
-
-    if (nextDark) {
-      document.documentElement.classList.add("dark");
-      localStorage.setItem("care_theme", "dark");
-      const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", "#090d16");
-    } else {
-      document.documentElement.classList.remove("dark");
-      localStorage.setItem("care_theme", "light");
-      const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", "#15803d");
-    }
+    window.localStorage.setItem("care_theme", nextDark ? "dark" : "light");
+    applyTheme(nextDark);
   }
 
   // Prevent hydration mismatch
@@ -41,8 +61,9 @@ export default function ThemeToggle({ className = "", showLabel = false }: Theme
       <button
         type="button"
         disabled
-        className={`p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 opacity-60 transition ${className}`}
+        className={`min-w-11 min-h-11 p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 opacity-60 transition flex items-center justify-center ${className}`}
         aria-label="تغییر تم"
+        aria-pressed={false}
       >
         <Moon className="w-4 h-4" />
       </button>
@@ -53,7 +74,8 @@ export default function ThemeToggle({ className = "", showLabel = false }: Theme
     <button
       type="button"
       onClick={toggleTheme}
-      className={`p-2 rounded-xl transition flex items-center gap-1.5 active:scale-95 ${
+      aria-pressed={isDark}
+      className={`min-w-11 min-h-11 p-2 rounded-xl transition flex items-center justify-center gap-1.5 active:scale-95 ${
         isDark
           ? "bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 shadow-sm"
           : "bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 shadow-sm"

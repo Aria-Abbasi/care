@@ -2,26 +2,63 @@ import { prisma } from "../src/lib/prisma";
 import { hashPassword } from "../src/lib/auth";
 import { tehranMoment } from "../src/lib/jalali";
 
+/**
+ * Demo data seeder.
+ *
+ * Safety rules:
+ *  - Refuses to run with NODE_ENV=production unless the --demo flag is passed explicitly.
+ *  - Passwords come from SEED_ADMIN_PASSWORD / SEED_NURSE_PASSWORD; the demo
+ *    defaults below are local-only fallbacks and are never printed.
+ *  - The update path never overwrites stockCount, isActive or passwordHash, so
+ *    re-seeding cannot resurrect a stopped medication, reset real stock, or
+ *    change a caregiver's password.
+ *  - Demo schedules are removed logs-first inside one transaction: TaskLog.scheduleId
+ *    is ON DELETE SET NULL, so deleting schedules first would orphan their logs.
+ *
+ * Run order: seed_users.ts first (owns the staff accounts), then this script.
+ * Both target the same admin/nurse usernames; this script only refreshes their
+ * demo profile text and never resets credentials.
+ */
+
+const DEMO_FLAG = process.argv.includes("--demo");
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+
+function assertSeedingAllowed() {
+  if (IS_PRODUCTION && !DEMO_FLAG) {
+    console.error(
+      "✗ Refusing to seed demo data while NODE_ENV=production. Re-run with --demo only if this is intentional."
+    );
+    process.exit(1);
+  }
+  if (IS_PRODUCTION && DEMO_FLAG) {
+    console.warn("⚠ NODE_ENV=production + --demo: writing demonstration data into a production database.");
+  }
+}
+
 async function main() {
+  assertSeedingAllowed();
   console.log("🌱 Starting realistic demonstration data seeding...");
 
-  // 1. Users with simple and secure passwords
-  const adminPass = await hashPassword("admin123");
-  const nursePass = await hashPassword("nurse123");
+  // 1. Users. Demo passwords come from the environment (strong local defaults);
+  //    existing credentials are never overwritten on the update path.
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD || "Admin@Care2026!";
+  const nursePassword = process.env.SEED_NURSE_PASSWORD || "Nurse@Care2026!";
+  const adminPass = await hashPassword(adminPassword);
+  const nursePass = await hashPassword(nursePassword);
 
   const admin = await prisma.user.upsert({
     where: { username: "admin" },
-    update: { passwordHash: adminPass, fullName: "سرپرست خانواده و پزشک ناظر", role: "ADMIN", isActive: true },
+    update: { fullName: "سرپرست خانواده و پزشک ناظر" },
     create: { username: "admin", passwordHash: adminPass, fullName: "سرپرست خانواده و پزشک ناظر", role: "ADMIN", isActive: true },
   });
 
   const nurse = await prisma.user.upsert({
     where: { username: "nurse" },
-    update: { passwordHash: nursePass, fullName: "پرستار یزدانی", role: "NURSE", isActive: true },
+    update: { fullName: "پرستار یزدانی" },
     create: { username: "nurse", passwordHash: nursePass, fullName: "پرستار یزدانی", role: "NURSE", isActive: true },
   });
 
-  console.log("✓ Users seeded: admin / nurse (passwords: admin123 / nurse123)");
+  console.log("✓ Users seeded: admin / nurse (passwords from SEED_ADMIN_PASSWORD / SEED_NURSE_PASSWORD; existing accounts unchanged)");
 
   // 2. Meal Reference Slots
   const defaultMealSlots = [
@@ -36,7 +73,8 @@ async function main() {
   for (const slot of defaultMealSlots) {
     await prisma.mealTimeSlot.upsert({
       where: { name: slot.name },
-      update: { labelFa: slot.labelFa, defaultTime: slot.defaultTime, order: slot.order, isActive: true },
+      // isActive is intentionally not touched on update: seeding must not revive a deactivated slot.
+      update: { labelFa: slot.labelFa, defaultTime: slot.defaultTime, order: slot.order },
       create: { name: slot.name, labelFa: slot.labelFa, defaultTime: slot.defaultTime, order: slot.order, isActive: true },
     });
   }
@@ -60,17 +98,29 @@ async function main() {
   for (const m of medsData) {
     const med = await prisma.medication.upsert({
       where: { id: `med-${m.boxNumber}` },
-      update: { ...m, doctorName: "دکتر رضایی", isActive: true },
+      // stockCount / isActive are deliberately excluded: seeding must never reset
+      // real stock or reactivate a medication a caregiver has stopped.
+      update: {
+        nameFa: m.nameFa,
+        nameEn: m.nameEn,
+        dosage: m.dosage,
+        instructions: m.instructions,
+        doctorName: "دکتر رضایی",
+      },
       create: { id: `med-${m.boxNumber}`, ...m, doctorName: "دکتر رضایی", isActive: true },
     });
     medMap.set(m.boxNumber, med.id);
   }
-  console.log("✓ Core medications seeded and stock populated");
+  console.log("✓ Core medications seeded (existing stock/isActive left untouched)");
 
-  // 4. Clean out old test demo schedules with our prefix
-  await prisma.schedule.deleteMany({
-    where: { id: { startsWith: "demo-sched-" } }
-  });
+  // 4. Clean out old demo schedules with our prefix.
+  // Logs go FIRST: TaskLog.scheduleId is ON DELETE SET NULL, so deleting a
+  // schedule first would leave its completion logs behind as orphans.
+  const [removedDemoLogs, removedDemoSchedules] = await prisma.$transaction([
+    prisma.taskLog.deleteMany({ where: { scheduleId: { startsWith: "demo-sched-" } } }),
+    prisma.schedule.deleteMany({ where: { id: { startsWith: "demo-sched-" } } }),
+  ]);
+  console.log(`✓ Removed ${removedDemoLogs.count} demo logs and ${removedDemoSchedules.count} demo schedules`);
 
   const schedulesToCreate = [
     {
@@ -323,16 +373,6 @@ async function main() {
     },
   ];
 
-  // Remove existing today's task logs for demo-sched
-  const startOfDay = tehranMoment().startOf("day").toDate();
-  const endOfDay = tehranMoment().endOf("day").toDate();
-  await prisma.taskLog.deleteMany({
-    where: {
-      completedAt: { gte: startOfDay, lte: endOfDay },
-      scheduleId: { startsWith: "demo-sched-" }
-    }
-  });
-
   for (const s of schedulesToCreate) {
     const createdSched = await prisma.schedule.create({
       data: {
@@ -421,4 +461,11 @@ async function main() {
   console.log("\n🎉 Fake demonstration database is fully configured and ready!");
 }
 
-main().catch(console.error).finally(() => prisma.$disconnect());
+main()
+  .catch((error) => {
+    console.error("✗ Demo data seeding failed:", error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });

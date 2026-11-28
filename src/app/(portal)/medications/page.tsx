@@ -1128,14 +1128,17 @@ export default function AdminMedicationsPage() {
                                 <span>توقف</span>
                               </button>
                             )}
-                            <button
-                              onClick={() => openActivityModal(med)}
-                              className="px-2 py-1 rounded-xl bg-care-50 hover:bg-care-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/60 text-care-800 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 transition"
-                              title="ثبت فعالیت دارو (نسخه و زمان‌بندی)"
-                            >
-                              <CalendarClock className="w-3.5 h-3.5" />
-                              <span>فعالیت</span>
-                            </button>
+                            {/* A stopped medication cannot get a new prescription: hide the activity action. */}
+                            {med.isActive && (
+                              <button
+                                onClick={() => openActivityModal(med)}
+                                className="px-2 py-1 rounded-xl bg-care-50 hover:bg-care-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/60 text-care-800 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 transition"
+                                title="ثبت فعالیت دارو (نسخه و زمان‌بندی)"
+                              >
+                                <CalendarClock className="w-3.5 h-3.5" />
+                                <span>فعالیت</span>
+                              </button>
+                            )}
                             <button
                               onClick={() => openEditModal(med)}
                               aria-label={`ویرایش مشخصات ${med.nameFa}`}

@@ -4,6 +4,7 @@ import { useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { HeartPulse, AlertCircle, ArrowLeft, Lock, User } from "lucide-react";
 import ThemeToggle from "@/components/ThemeToggle";
+import type { AuthUser } from "@/lib/auth";
 
 // Must match the middleware rule: internal path, not protocol-relative, not /login
 function safeRedirectPath(from: string | null): string | null {
@@ -15,8 +16,16 @@ function safeRedirectPath(from: string | null): string | null {
 }
 
 // ADMIN and VIEWER land on /dashboard, NURSE on the timeline
-function roleHome(role: string): string {
+function roleHome(role: AuthUser["role"]): string {
   return role === "ADMIN" || role === "VIEWER" ? "/dashboard" : "/nurse/timeline";
+}
+
+// Mirrors the middleware role guard so the post-login redirect never bounces.
+function canRoleAccessPath(role: AuthUser["role"], target: string): boolean {
+  if (target.startsWith("/users") || target.startsWith("/admin")) {
+    return role === "ADMIN";
+  }
+  return true;
 }
 
 function LoginForm() {
@@ -34,12 +43,13 @@ function LoginForm() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.user) {
+          const role = data.user.role as AuthUser["role"];
           const target = safeRedirectPath(from);
-          if (target && (data.user.role === "ADMIN" || !target.startsWith("/admin"))) {
+          if (target && canRoleAccessPath(role, target)) {
             window.location.href = target;
             return;
           }
-          window.location.href = roleHome(data.user.role);
+          window.location.href = roleHome(role);
         }
       })
       .catch(() => {});
@@ -64,12 +74,14 @@ function LoginForm() {
         return;
       }
 
-      // Automatically route according to role
+      // Automatically route according to role, using the same guard as the
+      // already-authenticated useEffect above.
+      const role = data.user.role as AuthUser["role"];
       const target = safeRedirectPath(from);
-      if (target) {
+      if (target && canRoleAccessPath(role, target)) {
         window.location.href = target;
       } else {
-        window.location.href = roleHome(data.user.role);
+        window.location.href = roleHome(role);
       }
     } catch {
       setError("خطا در برقراری ارتباط با سرور");
