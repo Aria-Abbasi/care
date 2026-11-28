@@ -176,7 +176,7 @@ export default function DoctorReportPage() {
   return (
     <div className="space-y-6">
       {/* Action Bar (Hidden in Print) */}
-      <div className="no-print flex items-center justify-between bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
+      <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-3 flex-wrap bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div>
           <h1 className="text-xl font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <FileText className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
@@ -189,7 +189,7 @@ export default function DoctorReportPage() {
 
         <button
           onClick={handlePrint}
-          className="px-5 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-black text-xs shadow-lg flex items-center gap-2 transition active:scale-95"
+          className="w-full sm:w-auto px-5 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-black text-xs shadow-lg flex items-center justify-center gap-2 transition active:scale-95"
         >
           <Printer className="w-4 h-4" />
           <span>چاپ / ذخیره به عنوان PDF</span>
@@ -199,7 +199,7 @@ export default function DoctorReportPage() {
       {/* Printable Report Document */}
       <div className="bg-white dark:bg-slate-900 p-8 sm:p-12 rounded-3xl border border-slate-300 dark:border-slate-800 shadow-sm print:bg-white print:text-slate-900 print:border-none print:shadow-none print:p-0">
         {/* Document Header */}
-        <div className="flex items-center justify-between pb-6 border-b-2 border-slate-900 dark:border-slate-700">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 flex-wrap pb-6 border-b-2 border-slate-900 dark:border-slate-700">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-emerald-700 text-white flex items-center justify-center font-black">
               <HeartPulse className="w-7 h-7" />
@@ -212,7 +212,7 @@ export default function DoctorReportPage() {
             </div>
           </div>
 
-          <div className="text-left text-xs font-bold text-slate-500 dark:text-slate-400">
+          <div className="text-right sm:text-left text-xs font-bold text-slate-500 dark:text-slate-400">
             <div>تاریخ تنظیم: {formatJalaliLong(new Date())}</div>
             <div className="mt-1">بازه گزارش: {data.metrics.period}</div>
           </div>

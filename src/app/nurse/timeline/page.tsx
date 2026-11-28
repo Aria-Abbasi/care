@@ -605,7 +605,7 @@ export default function NurseTimelinePage() {
           </button>
         </div>
 
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
           {/* Water Balance */}
           <div className="p-2.5 rounded-2xl bg-sky-50/70 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900/50 flex flex-col">
             <span className="text-[11px] font-bold text-sky-800 dark:text-sky-300 flex items-center gap-1">
@@ -753,7 +753,7 @@ export default function NurseTimelinePage() {
                   (s.vitalType === "dvt_care" || s.category === "dvt_care")))
           ) &&
           activeFilter !== "done" && (
-            <div className="p-4 rounded-3xl border-2 border-teal-500/80 dark:border-teal-600 bg-teal-50/90 dark:bg-teal-950/60 shadow-md flex items-center justify-between gap-3 animate-in fade-in duration-200">
+            <div className="p-4 rounded-3xl border-2 border-teal-500/80 dark:border-teal-600 bg-teal-50/90 dark:bg-teal-950/60 shadow-md flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between animate-in fade-in duration-200">
               <div className="flex items-center gap-3 min-w-0 flex-1">
                 <div className="px-3.5 py-2.5 rounded-2xl bg-teal-600 text-white font-mono text-sm font-black flex items-center justify-center gap-1.5 flex-shrink-0 shadow-sm animate-pulse">
                   <Timer className="w-4 h-4 animate-spin" />
@@ -761,7 +761,7 @@ export default function NurseTimelinePage() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-sm font-black text-slate-900 dark:text-slate-100">
+                    <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 line-clamp-2 break-words">
                       {activeTimer.taskTitle || "مراقبت DVT پای راست"}
                     </h2>
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-200 dark:bg-teal-900 text-teal-900 dark:text-teal-200 border border-teal-300 dark:border-teal-700">
@@ -773,18 +773,18 @@ export default function NurseTimelinePage() {
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-2 flex-shrink-0">
+              <div className="flex w-full items-center gap-2 sm:w-auto">
                 <button
                   type="button"
                   onClick={handleCancelDvtTimer}
-                  className="px-3 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs transition"
+                  className="px-3 py-2 min-h-11 w-full sm:w-auto rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs transition flex items-center justify-center"
                 >
                   انصراف
                 </button>
                 <button
                   type="button"
                   onClick={handleStopDvtTimer}
-                  className="px-3.5 py-2 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-md shadow-teal-600/30 flex items-center gap-1.5 transition active:scale-95"
+                  className="px-3.5 py-2 min-h-11 w-full sm:w-auto rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-md shadow-teal-600/30 flex items-center justify-center gap-1.5 transition active:scale-95"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>پایان و ثبت DVT</span>
@@ -838,55 +838,55 @@ export default function NurseTimelinePage() {
               } catch {}
             }
 
-            // Calculate right accent strip color
-            let stripColor = "border-r-slate-400 dark:border-r-slate-600";
+            // Calculate inline-start (right in RTL) accent strip color
+            let stripColor = "border-s-slate-400 dark:border-s-slate-600";
             if (isCompleted) {
-              stripColor = "border-r-slate-400 dark:border-r-slate-600";
+              stripColor = "border-s-slate-400 dark:border-s-slate-600";
             } else if (isThisDvtRunning) {
-              stripColor = "border-r-teal-500";
+              stripColor = "border-s-teal-500";
             } else if (isOverdue) {
-              stripColor = "border-r-amber-500";
+              stripColor = "border-s-amber-500";
             } else if (item.vitalType) {
               switch (item.vitalType) {
                 case "blood_sugar":
-                  stripColor = "border-r-rose-500";
+                  stripColor = "border-s-rose-500";
                   break;
                 case "blood_pressure":
-                  stripColor = "border-r-purple-500";
+                  stripColor = "border-s-purple-500";
                   break;
                 case "urine_output":
-                  stripColor = "border-r-amber-500";
+                  stripColor = "border-s-amber-500";
                   break;
                 case "water_intake":
-                  stripColor = "border-r-sky-500";
+                  stripColor = "border-s-sky-500";
                   break;
                 case "dvt_care":
-                  stripColor = "border-r-teal-500";
+                  stripColor = "border-s-teal-500";
                   break;
                 case "bowel_movement":
-                  stripColor = "border-r-orange-500";
+                  stripColor = "border-s-orange-500";
                   break;
                 case "laxative":
-                  stripColor = "border-r-purple-500";
+                  stripColor = "border-s-purple-500";
                   break;
                 case "clinical_photo":
-                  stripColor = "border-r-emerald-500";
+                  stripColor = "border-s-emerald-500";
                   break;
                 default:
-                  stripColor = "border-r-emerald-500";
+                  stripColor = "border-s-emerald-500";
               }
             } else if (isMed) {
-              stripColor = "border-r-care-500 dark:border-r-care-400";
+              stripColor = "border-s-care-500 dark:border-s-care-400";
             } else if (isMeal) {
-              stripColor = "border-r-amber-500 dark:border-r-amber-400";
+              stripColor = "border-s-amber-500 dark:border-s-amber-400";
             }
 
             return (
               <div
                 key={item.id}
-                className={`p-3.5 sm:p-4 rounded-3xl border border-r-[5px] transition-all duration-200 ${
+                className={`p-3.5 sm:p-4 rounded-3xl border border-s-[5px] transition-all duration-200 ${
                   isCompleted
-                    ? "bg-slate-100/90 dark:bg-slate-800/80 border-slate-300 dark:border-slate-700 border-r-slate-500 text-slate-800 dark:text-slate-200 shadow-xs"
+                    ? "bg-slate-100/90 dark:bg-slate-800/80 border-slate-300 dark:border-slate-700 border-s-slate-500 text-slate-800 dark:text-slate-200 shadow-xs"
                     : isThisDvtRunning
                     ? `bg-teal-50/80 dark:bg-teal-950/40 border-teal-400 dark:border-teal-700 ${stripColor} shadow-md`
                     : isOverdue
@@ -908,7 +908,7 @@ export default function NurseTimelinePage() {
                   /* Completed Task Card (Page 17 specification) */
                   <div className="space-y-1.5">
                     {/* Header: ساعت انجام | نام پرستار | ساعت مقرر */}
-                    <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-slate-700/60 pb-2">
+                    <div className="flex flex-col items-start gap-2 border-b border-slate-200/80 dark:border-slate-700/60 pb-2 sm:flex-row sm:items-center sm:justify-between">
                       <div className="flex items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300 flex-wrap">
                         <span className="font-mono text-emerald-800 dark:text-emerald-300 font-black">
                           {item.completedAt ? formatJalaliTime(item.completedAt) : "انجام شد"}
@@ -922,11 +922,11 @@ export default function NurseTimelinePage() {
                       </div>
 
                       {/* Undo and Edit buttons */}
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex w-full items-center gap-1.5 sm:w-auto">
                         <button
                           type="button"
                           onClick={() => handleUndoTask(item)}
-                          className="px-2.5 py-1 rounded-xl bg-white hover:bg-rose-50 dark:bg-slate-900 dark:hover:bg-rose-950/50 text-slate-600 hover:text-rose-600 dark:text-slate-300 dark:hover:text-rose-300 border border-slate-300 dark:border-slate-700 transition active:scale-95 flex items-center gap-1 text-[11px] font-bold"
+                          className="min-h-11 px-2.5 py-1 rounded-xl bg-white hover:bg-rose-50 dark:bg-slate-900 dark:hover:bg-rose-950/50 text-slate-600 hover:text-rose-600 dark:text-slate-300 dark:hover:text-rose-300 border border-slate-300 dark:border-slate-700 transition active:scale-95 flex items-center justify-center gap-1 text-[11px] font-bold"
                           title="لغو انجام و بازگردانی به لیست کارهای امروز"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
@@ -935,7 +935,7 @@ export default function NurseTimelinePage() {
                         <button
                           type="button"
                           onClick={() => handleOpenEditModal(item)}
-                          className="px-2.5 py-1 rounded-xl bg-white hover:bg-amber-50 dark:bg-slate-900 dark:hover:bg-amber-950/50 text-slate-600 hover:text-amber-600 dark:text-slate-300 dark:hover:text-amber-300 border border-slate-300 dark:border-slate-700 transition active:scale-95 flex items-center gap-1 text-[11px] font-bold"
+                          className="min-h-11 px-2.5 py-1 rounded-xl bg-white hover:bg-amber-50 dark:bg-slate-900 dark:hover:bg-amber-950/50 text-slate-600 hover:text-amber-600 dark:text-slate-300 dark:hover:text-amber-300 border border-slate-300 dark:border-slate-700 transition active:scale-95 flex items-center justify-center gap-1 text-[11px] font-bold"
                           title="ویرایش عدد یا گزارش ثبت‌شده"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
@@ -945,7 +945,7 @@ export default function NurseTimelinePage() {
                     </div>
 
                     {/* Title */}
-                    <div className="font-black text-sm text-slate-900 dark:text-slate-100">
+                    <div className="font-black text-sm text-slate-900 dark:text-slate-100 line-clamp-2 break-words">
                       {item.title}
                     </div>
 
@@ -967,7 +967,7 @@ export default function NurseTimelinePage() {
                   </div>
                 ) : isThisDvtRunning ? (
                   /* Active DVT In-Progress Card */
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center gap-3 flex-1 min-w-0">
                       <div className="px-3.5 py-2.5 rounded-2xl bg-teal-600 text-white font-mono text-sm font-black flex items-center justify-center gap-1.5 flex-shrink-0 shadow-sm animate-pulse">
                         <Timer className="w-4 h-4 animate-spin" />
@@ -976,7 +976,7 @@ export default function NurseTimelinePage() {
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 leading-snug">
+                          <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 leading-snug line-clamp-2 break-words">
                             {item.title}
                           </h2>
                           <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-teal-100 dark:bg-teal-950 text-teal-900 dark:text-teal-200 border border-teal-300 dark:border-teal-700">
@@ -992,7 +992,7 @@ export default function NurseTimelinePage() {
                     <button
                       type="button"
                       onClick={handleStopDvtTimer}
-                      className="px-3.5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-md shadow-teal-600/30 flex items-center gap-1.5 transition active:scale-95 flex-shrink-0"
+                      className="min-h-11 px-3.5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-md shadow-teal-600/30 flex items-center justify-center gap-1.5 transition active:scale-95 w-full sm:w-auto"
                       title="پایین آوردن پا و ثبت انجام DVT"
                     >
                       <CheckCircle2 className="w-4 h-4" />
@@ -1001,12 +1001,12 @@ export default function NurseTimelinePage() {
                   </div>
                 ) : isDvt ? (
                   /* Pending DVT Card with Direct Start Button */
-                  <div className="flex items-center justify-between gap-3">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-center gap-3 flex-1 min-w-0">
                       <button
                         type="button"
                         onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title)}
-                        className="px-3.5 py-2.5 rounded-2xl font-mono text-sm font-black flex items-center justify-center flex-shrink-0 shadow-sm bg-teal-600 hover:bg-teal-700 text-white transition active:scale-90"
+                        className="min-h-11 px-3.5 py-2.5 rounded-2xl font-mono text-sm font-black flex items-center justify-center flex-shrink-0 shadow-sm bg-teal-600 hover:bg-teal-700 text-white transition active:scale-90"
                         title="شروع تایمر بالا بردن پا"
                       >
                         {toPersianDigits(item.targetTime)}
@@ -1014,7 +1014,7 @@ export default function NurseTimelinePage() {
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 leading-snug">
+                          <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 leading-snug line-clamp-2 break-words">
                             {item.title}
                           </h2>
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-100 dark:bg-teal-950 text-teal-900 dark:text-teal-200 border border-teal-300">
@@ -1035,7 +1035,7 @@ export default function NurseTimelinePage() {
                     <button
                       type="button"
                       onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title)}
-                      className="px-3 py-2 rounded-2xl bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 hover:bg-teal-600 hover:text-white border border-teal-200 dark:border-teal-800 text-xs font-bold transition flex items-center gap-1.5 flex-shrink-0"
+                      className="min-h-11 px-3 py-2 rounded-2xl bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 hover:bg-teal-600 hover:text-white border border-teal-200 dark:border-teal-800 text-xs font-bold transition flex items-center justify-center gap-1.5 w-full sm:w-auto"
                       title="شروع تایمر DVT"
                     >
                       <Timer className="w-4 h-4" />
@@ -1065,11 +1065,11 @@ export default function NurseTimelinePage() {
                         {/* Line 1: [کد دارو] نام دارو یا عنوان فعالیت */}
                         <div className="flex items-center gap-2 flex-wrap">
                           {item.medication?.boxNumber && !item.title.startsWith("کد ") && (
-                            <span className="text-xs font-black text-white bg-slate-900 dark:bg-slate-700 px-2 py-0.5 rounded-lg ml-1 font-mono">
+                            <span className="text-xs font-black text-white bg-slate-900 dark:bg-slate-700 px-2 py-0.5 rounded-lg ms-1 font-mono">
                               کد {toPersianDigits(item.medication.boxNumber)}
                             </span>
                           )}
-                          <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 leading-snug">
+                          <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 leading-snug line-clamp-2 break-words">
                             {item.title}
                           </h2>
 
@@ -1106,7 +1106,7 @@ export default function NurseTimelinePage() {
                       type="button"
                       onClick={() => handleTaskClick(item)}
                       disabled={completingId === item.id}
-                      className="p-2 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition active:scale-90"
+                      className="min-h-11 min-w-11 p-2 inline-flex items-center justify-center flex-shrink-0 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition active:scale-90"
                       title="ثبت انجام"
                     >
                       <Check className="w-5 h-5 stroke-[2.5]" />
@@ -1122,7 +1122,7 @@ export default function NurseTimelinePage() {
       {/* Edit Done Task Modal (Requirement 2) */}
       {editModalItem && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 border border-slate-100 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-150">
+          <div className="w-full max-w-md max-h-[85dvh] overflow-y-auto overscroll-contain bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border border-slate-100 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
               <div className="flex items-center gap-2">
                 <div className="w-9 h-9 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center">
@@ -1136,7 +1136,7 @@ export default function NurseTimelinePage() {
               <button
                 type="button"
                 onClick={() => setEditModalItem(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl"
+                className="min-h-11 min-w-11 p-1.5 inline-flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1244,7 +1244,7 @@ export default function NurseTimelinePage() {
       {/* Note Requirement Modal */}
       {noteModalItem && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 border border-slate-100 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-150">
+          <div className="w-full max-w-md max-h-[85dvh] overflow-y-auto overscroll-contain bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border border-slate-100 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
               <div className="flex items-center gap-2">
                 <div className="w-9 h-9 rounded-2xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 flex items-center justify-center">
@@ -1258,7 +1258,7 @@ export default function NurseTimelinePage() {
               <button
                 type="button"
                 onClick={() => setNoteModalItem(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl"
+                className="min-h-11 min-w-11 p-1.5 inline-flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 rounded-xl"
               >
                 <X className="w-5 h-5" />
               </button>
