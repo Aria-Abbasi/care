@@ -43,18 +43,6 @@ interface QuickActionFABProps {
   onCloseAction?: () => void;
 }
 
-// Used only when the server list cannot be reached; server data always wins.
-const FALLBACK_ADHOC_SUGGESTIONS: AdhocSuggestionItem[] = [
-  { id: "fallback-1", title: "تعویض پانسمان موضعی", category: "routine", isActive: true },
-  { id: "fallback-2", title: "پانسمان زخم پای راست (DVT)", category: "routine", isActive: true },
-  { id: "fallback-3", title: "ماساژ اضافه و چرب کردن ساق پا", category: "routine", isActive: true },
-  { id: "fallback-4", title: "تعویض ملحفه و نظافت فوری", category: "routine", isActive: true },
-  { id: "fallback-5", title: "کنترل دمای بدن و تب", category: "vital", isActive: true },
-  { id: "fallback-6", title: "تنظیم سرم / آنژیوکت", category: "routine", isActive: true },
-  { id: "fallback-7", title: "کمک به جابجایی / ویلچر", category: "routine", isActive: true },
-  { id: "fallback-8", title: "دادن میان‌وعده اضافه", category: "meal", isActive: true },
-];
-
 export default function QuickActionFAB({
   onDataLogged,
   activeAction,
@@ -185,7 +173,8 @@ export default function QuickActionFAB({
       setAdhocUsingFallback(false);
     } catch (err) {
       console.error("Failed to load recurring activities:", err);
-      setAdhocSuggestions(FALLBACK_ADHOC_SUGGESTIONS);
+      // Never inject prefabricated items; keep the list empty and let the UI show an offline notice.
+      setAdhocSuggestions([]);
       setAdhocUsingFallback(true);
     } finally {
       setAdhocLoading(false);
@@ -740,7 +729,7 @@ export default function QuickActionFAB({
 
               {adhocUsingFallback && (
                 <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-3 py-2">
-                  ارتباط با سرور برقرار نشد؛ لیست پیش‌فرض نمایش داده می‌شود.
+                  ارتباط با سرور برقرار نشد؛ امکان بارگذاری فعالیت‌های پرتکرار وجود ندارد.
                 </div>
               )}
 
@@ -753,7 +742,19 @@ export default function QuickActionFAB({
               ) : filteredAdhocSuggestions.length === 0 ? (
                 <div className="p-8 text-center text-slate-400 dark:text-slate-500">
                   <ClipboardPlus className="w-7 h-7 mx-auto mb-2 text-slate-300 dark:text-slate-600" />
-                  <p className="text-xs font-bold">موردی تعریف نشده است.</p>
+                  {adhocUsingFallback ? (
+                    <>
+                      <p className="text-xs font-bold">ارتباط با سرور برقرار نشد؛ لیست فعالیت‌های پرتکرار در دسترس نیست.</p>
+                      <p className="text-[10px] font-bold mt-1 text-slate-400 dark:text-slate-500">برای ثبت اقدام، از دکمه «ثبت اقدام آزاد» استفاده کنید.</p>
+                    </>
+                  ) : adhocSearch.trim() || adhocCategoryFilter !== "all" ? (
+                    <p className="text-xs font-bold">هیچ فعالیت پرتکراری با این فیلتر یافت نشد.</p>
+                  ) : (
+                    <>
+                      <p className="text-xs font-bold">هنوز هیچ فعالیت پرتکراری تعریف نشده است.</p>
+                      <p className="text-[10px] font-bold mt-1 text-slate-400 dark:text-slate-500">لیست از سمت مدیر در بخش «فعالیت پرتکرار» تکمیل می‌شود.</p>
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2">

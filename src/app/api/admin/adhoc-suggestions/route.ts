@@ -2,17 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 
-const DEFAULT_SUGGESTIONS = [
-  { title: "تعویض پانسمان موضعی", category: "مراقبتی" },
-  { title: "پانسمان زخم پای راست (DVT)", category: "مراقبتی" },
-  { title: "ماساژ اضافه و چرب کردن ساق پا", category: "مراقبتی" },
-  { title: "تعویض ملحفه و نظافت فوری", category: "بهداشتی" },
-  { title: "کنترل دمای بدن و تب", category: "پایش علائم" },
-  { title: "تنظیم سرم / آنژیوکت", category: "مراقبتی" },
-  { title: "کمک به جابجایی / ویلچر", category: "مراقبتی" },
-  { title: "دادن میان‌وعده اضافه", category: "بهداشتی" },
-];
-
 const VALID_VITAL_TYPES = new Set([
   "blood_sugar",
   "blood_pressure",
@@ -51,23 +40,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    // Recurring activities come solely from the database; an empty table returns an empty list.
     let suggestions = await prisma.adhocSuggestion.findMany({
       orderBy: { createdAt: "asc" },
     });
-
-    // Seed default suggestions only when the table is completely empty.
-    if (suggestions.length === 0) {
-      for (const def of DEFAULT_SUGGESTIONS) {
-        await prisma.adhocSuggestion.upsert({
-          where: { title: def.title },
-          update: {},
-          create: def,
-        });
-      }
-      suggestions = await prisma.adhocSuggestion.findMany({
-        orderBy: { createdAt: "asc" },
-      });
-    }
 
     const { searchParams } = new URL(request.url);
     if (searchParams.get("active") === "1") {
