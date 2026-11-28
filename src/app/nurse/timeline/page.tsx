@@ -62,6 +62,13 @@ interface ShiftStats {
   skippedToday?: number;
 }
 
+// If a nurse taps a task that is scheduled far away from "now" (Tehran time),
+// the completion log cannot be matched to that occurrence on the server, so it
+// silently becomes a floating done-card. Ask for confirmation in that case.
+// Keep in sync with MAX_MATCH_MINUTES in src/app/api/nurse/timeline/route.ts
+// (currently 90) — the server-side window used to match a completion to an occurrence.
+const EARLY_CONFIRM_MINUTES = 90;
+
 // Real meal-tag labels for the last blood-sugar reading (instead of a
 // hardcoded "fasting/2h" caption for every tag).
 const MEAL_TAG_LABELS: Record<string, string> = {
@@ -353,6 +360,37 @@ export default function NurseTimelinePage() {
       }
       return;
     }
+
+    // Guard: a completion far from the task's target time cannot be matched to
+    // its occurrence (server matching window = MAX_MATCH_MINUTES) and would be
+    // registered as a floating done-card. Confirm with the nurse first.
+    try {
+      const [tH, tM] = item.targetTime.split(":").map(Number);
+      const targetMin = (tH || 0) * 60 + (tM || 0);
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Tehran",
+        hour: "numeric",
+        minute: "numeric",
+        hour12: false,
+      }).formatToParts(new Date());
+      const nowH = parseInt(parts.find((p) => p.type === "hour")?.value || "0", 10) % 24;
+      const nowM = parseInt(parts.find((p) => p.type === "minute")?.value || "0", 10);
+      const nowMin = nowH * 60 + nowM;
+      const diffMinutes = Math.abs(nowMin - targetMin);
+
+      if (diffMinutes > EARLY_CONFIRM_MINUTES) {
+        const pad = (v: number) => toPersianDigits(v.toString().padStart(2, "0"));
+        const targetLabel = toPersianDigits(item.targetTime);
+        const nowLabel = `${pad(nowH)}:${pad(nowM)}`;
+        if (
+          !confirm(
+            `این تسک برای ساعت ${targetLabel} تنظیم شده (الان ساعت ${nowLabel} است). مطمئنی می‌خواهی الان ثبت‌ش کنی؟`
+          )
+        ) {
+          return;
+        }
+      }
+    } catch {}
 
     if (item.vitalType && VITAL_META[item.vitalType]) {
       setActiveAction({
