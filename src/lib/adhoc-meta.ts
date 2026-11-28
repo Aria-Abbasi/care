@@ -122,6 +122,42 @@ export function getAdhocCategoryLabel(category?: string | null): string {
   return getAdhocCategory(category).label;
 }
 
+// --- DVT naming unification ---------------------------------------------
+// The ad-hoc/UI layer historically used "dvt_care" while VitalLog rows are
+// stored as "dvt_timer" and ActiveTimer rows as "dvt_care". Keep one canonical
+// id per layer and normalize every alias through the maps below.
+export const ADHOC_DVT_VITAL_ID = "dvt_care";
+export const DVT_VITAL_LOG_TYPE = "dvt_timer";
+export const DVT_TIMER_TYPE = "dvt_care";
+
+const ADHOC_VITAL_TYPE_ALIASES: Record<string, string> = {
+  dvt_care: ADHOC_DVT_VITAL_ID,
+  dvt_timer: ADHOC_DVT_VITAL_ID,
+};
+
+/**
+ * Resolve a vitalType coming from old rows/APIs to its canonical ad-hoc id.
+ * "dvt_timer" (VitalLog naming) resolves to "dvt_care" (ad-hoc naming).
+ */
+export function normalizeAdhocVitalType(vitalType?: string | null): string | undefined {
+  if (!vitalType) return undefined;
+  const trimmed = String(vitalType).trim();
+  if (!trimmed) return undefined;
+  return ADHOC_VITAL_TYPE_ALIASES[trimmed] || trimmed;
+}
+
+/** Canonical VitalLog type for an ad-hoc vital id (dvt_care -> dvt_timer). */
+export function adhocVitalToVitalLogType(vitalType?: string | null): string | null {
+  const normalized = normalizeAdhocVitalType(vitalType);
+  if (!normalized) return null;
+  return normalized === ADHOC_DVT_VITAL_ID ? DVT_VITAL_LOG_TYPE : normalized;
+}
+
+/** Whether an id/timerType refers to DVT leg-elevation care. */
+export function isDvtAdhocVitalType(vitalType?: string | null): boolean {
+  return normalizeAdhocVitalType(vitalType) === ADHOC_DVT_VITAL_ID;
+}
+
 export interface AdhocVitalTypeDefinition {
   id: string;
   title: string;
@@ -230,8 +266,9 @@ export const ADHOC_VITAL_TYPES: AdhocVitalTypeDefinition[] = [
 export function getAdhocVitalType(
   vitalType?: string | null
 ): AdhocVitalTypeDefinition | undefined {
-  if (!vitalType) return undefined;
-  return ADHOC_VITAL_TYPES.find((item) => item.id === vitalType);
+  const normalized = normalizeAdhocVitalType(vitalType);
+  if (!normalized) return undefined;
+  return ADHOC_VITAL_TYPES.find((item) => item.id === normalized);
 }
 
 export function getAdhocRowIcon(suggestion: AdhocSuggestionItem) {

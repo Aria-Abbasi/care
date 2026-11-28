@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
+import { tehranMoment } from "@/lib/jalali";
 
 export async function PUT(request: NextRequest) {
   try {
@@ -15,7 +16,12 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "شناسه لاگ یا تسک الزامی است" }, { status: 400 });
     }
 
-    let taskLog = null;
+    const isAdmin = user.role === "ADMIN";
+    // Tehran "today" window for fallback lookups (not the server's UTC day).
+    const todayStart = tehranMoment().startOf("day").toDate();
+    const todayEnd = tehranMoment().endOf("day").toDate();
+
+    let taskLog: any = null;
     if (taskLogId) {
       taskLog = await prisma.taskLog.findUnique({
         where: { id: taskLogId },
@@ -24,7 +30,12 @@ export async function PUT(request: NextRequest) {
     } else if (scheduleId) {
       const cleanScheduleId = String(scheduleId).split("_")[0];
       taskLog = await prisma.taskLog.findFirst({
-        where: { scheduleId: cleanScheduleId },
+        where: {
+          scheduleId: cleanScheduleId,
+          completedAt: { gte: todayStart, lte: todayEnd },
+          // Fallback lookups never touch another nurse's completion.
+          ...(isAdmin ? {} : { nurseId: user.id }),
+        },
         orderBy: { completedAt: "desc" },
         include: { schedule: true },
       });
@@ -32,6 +43,14 @@ export async function PUT(request: NextRequest) {
 
     if (!taskLog) {
       return NextResponse.json({ error: "لاگ مورد نظر یافت نشد" }, { status: 404 });
+    }
+
+    // Ownership: a nurse may only edit their own completion; admins may edit any.
+    if (taskLog.nurseId !== user.id && !isAdmin) {
+      return NextResponse.json(
+        { error: "شما اجازه ویرایش این ثبت را ندارید" },
+        { status: 403 }
+      );
     }
 
     // Helper: clean out any automated system prefixes from user's manual note
@@ -61,9 +80,10 @@ export async function PUT(request: NextRequest) {
     // 1. Locate the exact related VitalLog
     let relatedVital: any = null;
 
-    // A) Search by exact taskLogId stored in extraData
+    // A) Search by exact taskLogId stored in extraData (same nurse only)
     relatedVital = await prisma.vitalLog.findFirst({
       where: {
+        nurseId: taskLog.nurseId,
         extraData: { contains: taskLog.id },
       },
     });
@@ -84,15 +104,15 @@ export async function PUT(request: NextRequest) {
       });
     }
 
-    // C) Fallback: search by detectedVitalType on the same calendar day, closest in time
+    // C) Fallback: same Tehran calendar day and same nurse, closest in time.
+    //    Never borrows another nurse's vital or crosses the Tehran day boundary.
     if (!relatedVital && detectedVitalType) {
-      const startOfDay = new Date(taskLog.completedAt);
-      startOfDay.setHours(0, 0, 0, 0);
-      const endOfDay = new Date(taskLog.completedAt);
-      endOfDay.setHours(23, 59, 59, 999);
+      const startOfDay = tehranMoment(taskLog.completedAt).startOf("day").toDate();
+      const endOfDay = tehranMoment(taskLog.completedAt).endOf("day").toDate();
 
       const candidateVitals = await prisma.vitalLog.findMany({
         where: {
+          nurseId: taskLog.nurseId,
           type: detectedVitalType,
           recordedAt: { gte: startOfDay, lte: endOfDay },
         },
@@ -143,10 +163,15 @@ export async function PUT(request: NextRequest) {
       } else if (relatedVital.type === "urine_output") {
         updatedSummary = `تخلیه ادرار: ${finalNum} cc${noteSuffix}`;
       } else if (relatedVital.type === "dvt_timer") {
-        const totalSec = Math.round(Number(finalNum) || 0);
+        const totalSec = Math.max(0, Math.min(Math.round(Number(finalNum) || 0), 4 * 60 * 60));
         const minutes = Math.floor(totalSec / 60);
         const seconds = totalSec % 60;
-        const durStr = minutes > 0 ? `${minutes} دقیقه` : `${seconds} ثانیه`;
+        const durStr =
+          minutes > 0 && seconds > 0
+            ? `${minutes} دقیقه و ${seconds} ثانیه`
+            : minutes > 0
+            ? `${minutes} دقیقه`
+            : `${seconds} ثانیه`;
         updatedSummary = `مراقبت DVT: ${durStr} بالا بردن پا${noteSuffix}`;
       }
     } else if (detectedVitalType && (valueNum !== undefined || systolic !== undefined)) {
@@ -188,9 +213,20 @@ export async function PUT(request: NextRequest) {
       },
     });
 
-    // 3. Update any clinical note created alongside
+    // 3. Update only the clinical note generated for this exact completion
+    //    (exact generated prefix, same nurse, same 15-min window) so unrelated
+    //    notes are never rewritten.
     if (userCleanNote) {
       const logTime = new Date(taskLog.completedAt).getTime();
+      const isAdhocNote = taskLog.taskTitle.startsWith("[موردی]");
+      const rawTitle = isAdhocNote
+        ? taskLog.taskTitle.replace(/^\[موردی\]\s*/, "").trim()
+        : taskLog.taskTitle;
+      const notePrefixes = isAdhocNote
+        ? [`اقدام موردی: ${rawTitle} -`, `گزارش تسک: ${taskLog.taskTitle} -`, `گزارش تسک: ${rawTitle} -`]
+        : [`گزارش تسک: ${rawTitle} -`];
+      const noteLabel = isAdhocNote ? "اقدام موردی" : "گزارش تسک";
+
       await prisma.clinicalNote.updateMany({
         where: {
           nurseId: taskLog.nurseId,
@@ -198,10 +234,10 @@ export async function PUT(request: NextRequest) {
             gte: new Date(logTime - 15 * 60 * 1000),
             lte: new Date(logTime + 15 * 60 * 1000),
           },
-          noteText: { contains: taskLog.taskTitle },
+          OR: notePrefixes.map((prefix) => ({ noteText: { startsWith: prefix } })),
         },
         data: {
-          noteText: `گزارش تسک: ${taskLog.taskTitle} - توضیحات: ${userCleanNote}`,
+          noteText: `${noteLabel}: ${rawTitle} - توضیحات: ${userCleanNote}`,
         },
       });
     }

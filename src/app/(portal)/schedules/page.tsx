@@ -77,6 +77,39 @@ interface ScheduleItem {
   createdAt: string;
 }
 
+// Build a "YYYY-MM-DD" input value from a Tehran calendar date, never from
+// the UTC ISO string (which can be a day off around midnight).
+function tehranDateInput(date?: Date | string | number | null): string {
+  return tehranMoment(date).format("YYYY-MM-DD");
+}
+
+// Pad/normalize "H:M" to a comparable "HH:mm" clock string.
+function normalizeClockTime(value: string | null | undefined): string {
+  const [rawH, rawM] = String(value || "").split(":");
+  const h = Math.min(23, Math.max(0, parseInt(rawH, 10) || 0));
+  const m = Math.min(59, Math.max(0, parseInt(rawM, 10) || 0));
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+// Combine a date input with a time in the Tehran timezone (not browser/UTC).
+function buildTehranDateTime(dateStr: string, timeStr: string): Date {
+  const [y, mo, d] = dateStr.split("-").map(Number);
+  const [h, min] = normalizeClockTime(timeStr).split(":").map(Number);
+  // Object-style set applies the fields atomically, avoiding end-of-month
+  // overflow (e.g. setting February while "today" is the 31st).
+  return tehranMoment()
+    .set({
+      year: y,
+      month: (mo || 1) - 1,
+      date: d || 1,
+      hour: h || 0,
+      minute: min || 0,
+      second: 0,
+      millisecond: 0,
+    })
+    .toDate();
+}
+
 export default function AdminSchedulesPage() {
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   const [medications, setMedications] = useState<MedicationOption[]>([]);
@@ -145,7 +178,7 @@ export default function AdminSchedulesPage() {
   // Recurrence states
   const [formStartDateMode, setFormStartDateMode] = useState<"PRESET" | "CUSTOM">("PRESET");
   const [formStartDateOffset, setFormStartDateOffset] = useState<number>(0); // 0 = today, 1 = tomorrow, etc.
-  const [formCustomStartDate, setFormCustomStartDate] = useState<string>(() => new Date().toISOString().split("T")[0]);
+  const [formCustomStartDate, setFormCustomStartDate] = useState<string>(() => tehranDateInput());
   const [formIntervalPreset, setFormIntervalPreset] = useState<string>("DAYS_1");
   const [formCustomUnit, setFormCustomUnit] = useState<"HOURS" | "DAYS" | "WEEKS">("HOURS");
   const [formCustomValue, setFormCustomValue] = useState<number>(8);
@@ -154,17 +187,25 @@ export default function AdminSchedulesPage() {
   const [formHasEndDate, setFormHasEndDate] = useState<boolean>(false);
   const [formEndDateMode, setFormEndDateMode] = useState<"DURATION" | "CUSTOM">("DURATION");
   const [formDurationDays, setFormDurationDays] = useState<number>(5); // 3, 5, 7, 14, 30
-  const [formCustomEndDate, setFormCustomEndDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 5);
-    return d.toISOString().split("T")[0];
-  });
+  const [formCustomEndDate, setFormCustomEndDate] = useState<string>(() =>
+    tehranMoment().add(5, "day").format("YYYY-MM-DD")
+  );
   const [formCustomEndTime, setFormCustomEndTime] = useState<string>("23:59");
 
   // Notification Toast
   function showToast(msg: string) {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 4000);
+  }
+
+  // Surface the API's real Persian error text instead of a generic message.
+  async function readServerError(res: Response, fallback: string): Promise<string> {
+    try {
+      const data = await res.json();
+      return data?.error || data?.message || fallback;
+    } catch {
+      return fallback;
+    }
   }
 
   // Fetch Schedules
@@ -336,15 +377,23 @@ export default function AdminSchedulesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ slots: editingMealSlots }),
       });
+      const payload = await res.json().catch(() => ({} as any));
+      // Bulk saves answer 207 with a per-item errors[] array: show the first
+      // real validation error instead of pretending everything was saved.
+      const bulkErrors: any[] = Array.isArray(payload?.errors) ? payload.errors : [];
 
-      if (res.ok) {
+      if (res.ok && bulkErrors.length === 0) {
         showToast("ساعات مرجع وعده‌ها با موفقیت ذخیره شد");
         setDeletedMealSlotIds([]);
         setIsMealSlotsModalOpen(false);
         fetchMealSlots();
         fetchSchedules();
+      } else if (res.ok && bulkErrors.length > 0) {
+        showToast(bulkErrors[0]?.error || "ذخیره بخشی از ساعات وعده‌ها ناموفق بود");
+        fetchMealSlots();
+        fetchSchedules();
       } else {
-        showToast("خطا در ذخیره ساعات وعده‌ها");
+        showToast(payload?.error || "خطا در ذخیره ساعات وعده‌ها");
       }
     } catch {
       showToast("خطا در برقراری ارتباط با سرور");
@@ -512,16 +561,14 @@ export default function AdminSchedulesPage() {
     setFormRequiresNote(false);
     setFormStartDateMode("PRESET");
     setFormStartDateOffset(0);
-    setFormCustomStartDate(new Date().toISOString().split("T")[0]);
+    setFormCustomStartDate(tehranDateInput());
     setFormIntervalPreset("DAYS_1");
     setFormCustomUnit("HOURS");
     setFormCustomValue(8);
     setFormHasEndDate(false);
     setFormEndDateMode("DURATION");
     setFormDurationDays(5);
-    const defEnd = new Date();
-    defEnd.setDate(defEnd.getDate() + 5);
-    setFormCustomEndDate(defEnd.toISOString().split("T")[0]);
+    setFormCustomEndDate(tehranMoment().add(5, "day").format("YYYY-MM-DD"));
     setFormCustomEndTime("23:59");
     setFormTimingMode("FIXED");
     setFormMealSlot("LUNCH");
@@ -582,13 +629,12 @@ export default function AdminSchedulesPage() {
     setFormDiscontinueReason("");
 
     if (s.startDate) {
-      const startD = new Date(s.startDate);
       setFormStartDateMode("CUSTOM");
-      setFormCustomStartDate(startD.toISOString().split("T")[0]);
+      setFormCustomStartDate(tehranDateInput(s.startDate));
     } else {
       setFormStartDateMode("PRESET");
       setFormStartDateOffset(0);
-      setFormCustomStartDate(new Date().toISOString().split("T")[0]);
+      setFormCustomStartDate(tehranDateInput());
     }
 
     // Set interval preset
@@ -616,10 +662,8 @@ export default function AdminSchedulesPage() {
       setFormHasEndDate(true);
       setFormEndDateMode("CUSTOM");
       const endD = new Date(s.endDate);
-      setFormCustomEndDate(endD.toISOString().split("T")[0]);
-      const endH = String(endD.getHours()).padStart(2, "0");
-      const endM = String(endD.getMinutes()).padStart(2, "0");
-      setFormCustomEndTime(`${endH}:${endM}`);
+      setFormCustomEndDate(tehranDateInput(s.endDate));
+      setFormCustomEndTime(tehranMoment(s.endDate).format("HH:mm"));
       const diffMs = endD.getTime() - new Date().getTime();
       const diffDays = Math.max(1, Math.round(diffMs / 86400000));
       setFormDurationDays(diffDays);
@@ -627,9 +671,7 @@ export default function AdminSchedulesPage() {
       setFormHasEndDate(false);
       setFormEndDateMode("DURATION");
       setFormDurationDays(5);
-      const defEnd = new Date();
-      defEnd.setDate(defEnd.getDate() + 5);
-      setFormCustomEndDate(defEnd.toISOString().split("T")[0]);
+      setFormCustomEndDate(tehranMoment().add(5, "day").format("YYYY-MM-DD"));
       setFormCustomEndTime("23:59");
     }
 
@@ -650,24 +692,21 @@ export default function AdminSchedulesPage() {
     }
   }
 
-  // Calculate Start and End Date objects
+  // Calculate Start and End Date objects in the Tehran timezone. Using the
+  // browser's local setHours()/UTC ISO date could shift the day by ±1.
   function getComputedStartDate(): Date {
-    const [h, min] = (formTargetTime || "08:00").split(":").map(Number);
+    const time = normalizeClockTime(formTargetTime || "08:00");
     if (formStartDateMode === "CUSTOM" && formCustomStartDate) {
-      const [y, m, d] = formCustomStartDate.split("-").map(Number);
-      return new Date(y, m - 1, d, h || 0, min || 0, 0);
+      return buildTehranDateTime(formCustomStartDate, time);
     }
-    const d = new Date(Date.now() + formStartDateOffset * 86400000);
-    d.setHours(h || 0, min || 0, 0, 0);
-    return d;
+    const day = tehranMoment().add(formStartDateOffset, "day").format("YYYY-MM-DD");
+    return buildTehranDateTime(day, time);
   }
 
   function getComputedEndDate(): Date | null {
     if (!formHasEndDate) return null;
     if (formEndDateMode === "CUSTOM" && formCustomEndDate) {
-      const [y, m, d] = formCustomEndDate.split("-").map(Number);
-      const [h, min] = (formCustomEndTime || "23:59").split(":").map(Number);
-      return new Date(y, m - 1, d, h || 0, min || 0, 0);
+      return buildTehranDateTime(formCustomEndDate, formCustomEndTime || "23:59");
     }
     const start = getComputedStartDate();
     return new Date(start.getTime() + formDurationDays * 86400000);
@@ -777,7 +816,7 @@ export default function AdminSchedulesPage() {
           setIsModalOpen(false);
           fetchSchedules();
         } else {
-          showToast("خطا در به‌روزرسانی تسک");
+          showToast(await readServerError(res, "خطا در به‌روزرسانی تسک"));
         }
       } else {
         // Create Schedule
@@ -810,7 +849,7 @@ export default function AdminSchedulesPage() {
           fetchSchedules();
           fetchMedications();
         } else {
-          showToast("خطا در ایجاد تسک");
+          showToast(await readServerError(res, "خطا در ایجاد تسک"));
         }
       }
     } catch {
@@ -834,6 +873,8 @@ export default function AdminSchedulesPage() {
       if (res.ok) {
         showToast(s.isActive ? "تسک غیرفعال شد" : "تسک مجدداً فعال شد");
         fetchSchedules();
+      } else {
+        showToast(await readServerError(res, "خطا در تغییر وضعیت تسک"));
       }
     } catch {
       showToast("خطا در تغییر وضعیت تسک");
@@ -851,13 +892,15 @@ export default function AdminSchedulesPage() {
       if (res.ok) {
         showToast("تسک حذف شد");
         fetchSchedules();
+      } else {
+        showToast(await readServerError(res, "خطا در حذف تسک"));
       }
     } catch {
       showToast("خطا در حذف تسک");
     }
   }
 
-  const tehranCurrentTime = (() => {
+  const tehranCurrentTime = normalizeClockTime((() => {
     try {
       const parts = new Intl.DateTimeFormat("en-US", {
         timeZone: "Asia/Tehran",
@@ -871,12 +914,16 @@ export default function AdminSchedulesPage() {
     } catch {
       return "00:00";
     }
-  })();
+  })());
 
   function isScheduleOverdue(s: ScheduleItem): boolean {
     if (s.status !== "ACTIVE" || s.isCompletedToday) return false;
     if (!isScheduleActiveOnDay(s.daysOfWeek)) return false;
-    return s.targetTime < tehranCurrentTime;
+    // A schedule that only starts later today (or in the future) is not overdue.
+    if (s.startDate && new Date(s.startDate).getTime() > Date.now()) return false;
+    // Compare zero-padded HH:mm strings consistently ("9:00" must not sort
+    // after "10:00").
+    return normalizeClockTime(s.targetTime) < normalizeClockTime(tehranCurrentTime);
   }
 
   // Filtered schedules list

@@ -59,6 +59,24 @@ interface ShiftStats {
     recordedAt: string;
     bowelGrade: string;
   } | null;
+  skippedToday?: number;
+}
+
+// Real meal-tag labels for the last blood-sugar reading (instead of a
+// hardcoded "fasting/2h" caption for every tag).
+const MEAL_TAG_LABELS: Record<string, string> = {
+  fasting: "ناشتا",
+  "2h_breakfast": "۲ ساعت بعد از صبحانه",
+  before_lunch: "قبل از ناهار",
+  "2h_lunch": "۲ ساعت بعد از ناهار",
+  before_dinner: "قبل از شام",
+  "2h_dinner": "۲ ساعت بعد از شام",
+  random: "متفرقه",
+};
+
+function mealTagLabel(tag?: string | null): string {
+  if (!tag) return "بدون نوبت";
+  return MEAL_TAG_LABELS[tag] || tag;
 }
 
 const VITAL_META: Record<string, {
@@ -164,6 +182,8 @@ const VITAL_META: Record<string, {
 
 export default function NurseTimelinePage() {
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
+  // SKIPPED/REFUSED logs are returned separately so they never count as done.
+  const [skippedTasks, setSkippedTasks] = useState<AdHocTaskItem[]>([]);
   const [adhocTasks, setAdhocTasks] = useState<AdHocTaskItem[]>([]);
   const [stats, setStats] = useState<ShiftStats>({ waterToday: 0, urineToday: 0 });
   const [activeFilter, setActiveFilter] = useState<"all" | "medication" | "vital" | "done">("all");
@@ -201,6 +221,7 @@ export default function NurseTimelinePage() {
       if (res.ok) {
         const data = await res.json();
         setSchedules(data.schedules || []);
+        setSkippedTasks(data.skippedTasks || []);
         setAdhocTasks(data.adhocTasks || []);
         if (data.stats) setStats(data.stats);
         if (data.activeTimer) {
@@ -262,9 +283,14 @@ export default function NurseTimelinePage() {
         const data = await res.json();
         setActiveTimer(data.timer);
         setDvtElapsedSeconds(0);
+      } else {
+        const err = await res.json().catch(() => ({} as { error?: string }));
+        alert(err.error || "خطا در شروع تایمر DVT");
+        fetchTimeline();
       }
     } catch (err) {
       console.error("Start DVT timer error:", err);
+      alert("خطا در ارتباط با سرور");
     }
   }
 
@@ -306,16 +332,24 @@ export default function NurseTimelinePage() {
   function handleTaskClick(item: ScheduleItem) {
     if (item.isCompleted || completingId) return;
 
-    if (item.vitalType === "dvt_care" || item.category === "dvt_care") {
+    const itemScheduleKey = item.scheduleId ?? item.id;
+    const isDvtItem =
+      item.vitalType === "dvt_care" ||
+      item.vitalType === "dvt_timer" ||
+      item.category === "dvt_care";
+
+    if (isDvtItem) {
+      // Timers are bound to the real schedule id, never to the composite
+      // occurrence id, so the running card always matches its occurrence.
       const isRunning = Boolean(
         activeTimer &&
-          (activeTimer.scheduleId === item.id ||
-            (!activeTimer.scheduleId && (item.vitalType === "dvt_care" || item.category === "dvt_care")))
+          (activeTimer.scheduleId === itemScheduleKey ||
+            (!activeTimer.scheduleId && isDvtItem))
       );
       if (isRunning) {
         handleStopDvtTimer();
       } else {
-        handleStartDvtTimer(item.id, item.title);
+        handleStartDvtTimer(itemScheduleKey, item.title);
       }
       return;
     }
@@ -323,7 +357,7 @@ export default function NurseTimelinePage() {
     if (item.vitalType && VITAL_META[item.vitalType]) {
       setActiveAction({
         modal: VITAL_META[item.vitalType].modal,
-        scheduleId: item.id,
+        scheduleId: itemScheduleKey,
         taskTitle: item.title,
         mealRelation: item.mealRelation,
       });
@@ -364,7 +398,7 @@ export default function NurseTimelinePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          scheduleId: item.id,
+          scheduleId: item.scheduleId ?? item.id,
           taskTitle: item.title,
           status: "DONE",
           notes: customNotes?.trim() || undefined,
@@ -602,8 +636,10 @@ export default function NurseTimelinePage() {
                 "---"
               )}
             </div>
-            <div className="text-[10px] text-slate-500 dark:text-slate-400">
-              {stats.lastSugar?.mealTag ? "ناشتا/۲س" : "ثبت‌نشده"}
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+              {stats.lastSugar
+                ? `${mealTagLabel(stats.lastSugar.mealTag)} • ${formatJalaliTime(stats.lastSugar.recordedAt)}`
+                : "ثبت‌نشده"}
             </div>
           </div>
 
@@ -624,6 +660,11 @@ export default function NurseTimelinePage() {
                 }}
               />
             </div>
+            {skippedTasks.length > 0 && (
+              <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                رد/امتناع (خارج از شمارش): {toPersianDigits(skippedTasks.length)}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -707,9 +748,9 @@ export default function NurseTimelinePage() {
           !schedules.some(
             (s) =>
               !s.isCompleted &&
-              (s.id === activeTimer.scheduleId ||
-                s.vitalType === "dvt_care" ||
-                s.category === "dvt_care")
+              ((s.scheduleId ?? s.id) === activeTimer.scheduleId ||
+                (!activeTimer.scheduleId &&
+                  (s.vitalType === "dvt_care" || s.category === "dvt_care")))
           ) &&
           activeFilter !== "done" && (
             <div className="p-4 rounded-3xl border-2 border-teal-500/80 dark:border-teal-600 bg-teal-50/90 dark:bg-teal-950/60 shadow-md flex items-center justify-between gap-3 animate-in fade-in duration-200">
@@ -765,10 +806,14 @@ export default function NurseTimelinePage() {
             const isLastDone = item.id === lastDoneOverall?.id;
             const isMed = item.category === "medication" || item.itemType === "medication";
             const isMeal = item.category === "meal";
-            const isDvt = item.vitalType === "dvt_care" || item.category === "dvt_care";
+            const isDvt =
+              item.vitalType === "dvt_care" ||
+              item.vitalType === "dvt_timer" ||
+              item.category === "dvt_care";
             const isThisDvtRunning = Boolean(
               activeTimer &&
-                (activeTimer.scheduleId === item.id || (!activeTimer.scheduleId && isDvt))
+                (activeTimer.scheduleId === (item.scheduleId ?? item.id) ||
+                  (!activeTimer.scheduleId && isDvt))
             );
             const vitalMeta = item.vitalType ? VITAL_META[item.vitalType] : null;
             const VitalIcon = vitalMeta?.icon;
@@ -960,7 +1005,7 @@ export default function NurseTimelinePage() {
                     <div className="flex items-center gap-3 flex-1 min-w-0">
                       <button
                         type="button"
-                        onClick={() => handleStartDvtTimer(item.id, item.title)}
+                        onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title)}
                         className="px-3.5 py-2.5 rounded-2xl font-mono text-sm font-black flex items-center justify-center flex-shrink-0 shadow-sm bg-teal-600 hover:bg-teal-700 text-white transition active:scale-90"
                         title="شروع تایمر بالا بردن پا"
                       >
@@ -989,7 +1034,7 @@ export default function NurseTimelinePage() {
 
                     <button
                       type="button"
-                      onClick={() => handleStartDvtTimer(item.id, item.title)}
+                      onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title)}
                       className="px-3 py-2 rounded-2xl bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 hover:bg-teal-600 hover:text-white border border-teal-200 dark:border-teal-800 text-xs font-bold transition flex items-center gap-1.5 flex-shrink-0"
                       title="شروع تایمر DVT"
                     >
