@@ -352,9 +352,7 @@ export default function NurseTimelinePage() {
       // Timers are bound to the real schedule id, never to the composite
       // occurrence id, so the running card always matches its occurrence.
       const isRunning = Boolean(
-        activeTimer &&
-          (activeTimer.scheduleId === itemScheduleKey ||
-            (!activeTimer.scheduleId && isDvtItem))
+        activeTimer && activeTimer.scheduleId === itemScheduleKey
       );
       if (isRunning) {
         handleStopDvtTimer();
@@ -796,13 +794,12 @@ export default function NurseTimelinePage() {
       <div className="space-y-3">
         {/* Active DVT In-Progress Card (Bedside action started or ad-hoc) */}
         {activeTimer &&
-          !schedules.some(
-            (s) =>
-              !s.isCompleted &&
-              ((s.scheduleId ?? s.id) === activeTimer.scheduleId ||
-                (!activeTimer.scheduleId &&
-                  (s.vitalType === "dvt_care" || s.category === "dvt_care")))
-          ) &&
+          (!activeTimer.scheduleId ||
+            !schedules.some(
+              (s) =>
+                !s.isCompleted &&
+                (s.scheduleId ?? s.id) === activeTimer.scheduleId
+            )) &&
           activeFilter !== "done" && (
             <div className="p-4 rounded-3xl border-2 border-teal-500/80 dark:border-teal-600 bg-teal-50/90 dark:bg-teal-950/60 shadow-md flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between animate-in fade-in duration-200">
               <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -863,8 +860,7 @@ export default function NurseTimelinePage() {
               item.category === "dvt_care";
             const isThisDvtRunning = Boolean(
               activeTimer &&
-                (activeTimer.scheduleId === (item.scheduleId ?? item.id) ||
-                  (!activeTimer.scheduleId && isDvt))
+                activeTimer.scheduleId === (item.scheduleId ?? item.id)
             );
             const vitalMeta = item.vitalType ? VITAL_META[item.vitalType] : null;
             const VitalIcon = vitalMeta?.icon;
