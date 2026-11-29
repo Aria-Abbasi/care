@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
@@ -98,6 +99,7 @@ export async function GET(request: NextRequest) {
 
       return {
         id: s.id,
+        groupId: s.groupId,
         title: s.title,
         targetTime: s.targetTime,
         category: s.category,
@@ -155,6 +157,7 @@ export async function POST(request: NextRequest) {
       category,
       itemType,
       targetTime,
+      times,
       startDate,
       intervalUnit = "DAYS",
       intervalValue = 1,
@@ -169,7 +172,7 @@ export async function POST(request: NextRequest) {
       discontinueReason,
     } = body;
 
-    if (!title || !targetTime || !category) {
+    if (!title || !category) {
       return badRequest("عنوان، دسته‌بندی و ساعت انجام الزامی هستند.");
     }
     if (typeof title !== "string" || !title.trim()) {
@@ -181,10 +184,33 @@ export async function POST(request: NextRequest) {
     if (!SCHEDULE_CATEGORIES.includes(category)) {
       return badRequest("دسته‌بندی فعالیت نامعتبر است.");
     }
-    const cleanTargetTime = normalizeTargetTime(targetTime);
-    if (!cleanTargetTime) {
-      return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
+    // P3: a multi-time block posts every clock time in `times`; the legacy
+    // single-time payload keeps using `targetTime` and creates no group.
+    const requestedTimes = Array.isArray(times) ? times : [];
+    const scheduleTimes: string[] = [];
+    if (requestedTimes.length > 0) {
+      for (const rawTime of requestedTimes) {
+        const cleanTime = normalizeTargetTime(rawTime);
+        if (!cleanTime) {
+          return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
+        }
+        scheduleTimes.push(cleanTime);
+      }
+      if (new Set(scheduleTimes).size !== scheduleTimes.length) {
+        return badRequest("ساعت‌های انجام نباید تکراری باشند.");
+      }
+    } else {
+      const cleanTargetTime = normalizeTargetTime(targetTime);
+      if (!cleanTargetTime) {
+        return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
+      }
+      scheduleTimes.push(cleanTargetTime);
     }
+
+    // One server-generated group id for all rows of a multi-time block. A
+    // single block stays ungrouped (backward compatible); a client-supplied
+    // groupId is never trusted.
+    const sharedGroupId = scheduleTimes.length > 1 ? randomUUID() : null;
     if (!INTERVAL_UNITS.includes(String(intervalUnit))) {
       return badRequest("بازه تکرار فعالیت نامعتبر است.");
     }
@@ -246,29 +272,36 @@ export async function POST(request: NextRequest) {
       : [];
 
     // Schedule creation + medication discontinuation are one atomic unit.
-    const schedule = await prisma.$transaction(async (tx) => {
-      const created = await tx.schedule.create({
-        data: {
-          title: title.trim(),
-          category,
-          itemType: itemType || (category === "medication" ? "medication" : "routine_task"),
-          targetTime: cleanTargetTime,
-          startDate: parsedStartDate,
-          intervalUnit,
-          intervalValue: Math.round(parsedIntervalValue),
-          endDate: parsedEndDate,
-          requiresNote: Boolean(requiresNote),
-          vitalType: vitalType || null,
-          mealRelation: mealRelation || null,
-          daysOfWeek: typeof daysOfWeek === "string" && daysOfWeek.trim() ? daysOfWeek.trim() : "ALL",
-          medicationId: medicationId || null,
-          rulesJson: cleanRulesJson,
-          isActive: true,
-        },
-        include: {
-          medication: true,
-        },
-      });
+    const schedules = await prisma.$transaction(async (tx) => {
+      const created: any[] = [];
+      const sharedData = {
+        title: title.trim(),
+        category,
+        itemType: itemType || (category === "medication" ? "medication" : "routine_task"),
+        startDate: parsedStartDate,
+        intervalUnit,
+        intervalValue: Math.round(parsedIntervalValue),
+        endDate: parsedEndDate,
+        requiresNote: Boolean(requiresNote),
+        vitalType: vitalType || null,
+        mealRelation: mealRelation || null,
+        daysOfWeek: typeof daysOfWeek === "string" && daysOfWeek.trim() ? daysOfWeek.trim() : "ALL",
+        medicationId: medicationId || null,
+        rulesJson: cleanRulesJson,
+        isActive: true,
+        groupId: sharedGroupId,
+      };
+
+      // All rows of the block are created inside this same transaction.
+      for (const time of scheduleTimes) {
+        const row = await tx.schedule.create({
+          data: { ...sharedData, targetTime: time },
+          include: {
+            medication: true,
+          },
+        });
+        created.push(row);
+      }
 
       if (cleanDiscontinueIds.length > 0) {
         const reasonText =
@@ -325,7 +358,14 @@ export async function POST(request: NextRequest) {
       return created;
     });
 
-    return NextResponse.json({ success: true, schedule });
+    // `schedule` is kept for older clients; `schedules` + `groupId` expose the
+    // whole multi-time block.
+    return NextResponse.json({
+      success: true,
+      schedule: schedules[0] ?? null,
+      schedules,
+      groupId: sharedGroupId,
+    });
   } catch (error) {
     console.error("POST schedule error:", error);
     const mapped = prismaErrorResponse(error);
@@ -376,6 +416,37 @@ export async function PATCH(request: NextRequest) {
     const existingSchedule = await prisma.schedule.findUnique({ where: { id } });
     if (!existingSchedule) {
       return NextResponse.json({ error: "تسک یافت نشد." }, { status: 404 });
+    }
+
+    // P3 group edits: `blocks` carries one entry per time slot. Entries with an
+    // id are updated, entries without an id are created and members missing
+    // from the list are deleted. The field whitelist below stays untouched.
+    const rawBlocks: unknown[] | null = Array.isArray(body.blocks) ? body.blocks : null;
+    const hasBlocks = Boolean(rawBlocks && rawBlocks.length > 0);
+    let parsedBlocks: Array<{ id: string | null; targetTime: string }> | null = null;
+    if (rawBlocks && hasBlocks) {
+      const seenBlockIds = new Set<string>();
+      const seenBlockTimes = new Set<string>();
+      parsedBlocks = [];
+      for (const rawBlock of rawBlocks) {
+        const block = rawBlock && typeof rawBlock === "object" ? (rawBlock as Record<string, unknown>) : {};
+        const cleanBlockTime = normalizeTargetTime(block.targetTime);
+        if (!cleanBlockTime) {
+          return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
+        }
+        if (seenBlockTimes.has(cleanBlockTime)) {
+          return badRequest("ساعت‌های انجام نباید تکراری باشند.");
+        }
+        seenBlockTimes.add(cleanBlockTime);
+        const blockId = typeof block.id === "string" && block.id.trim() ? block.id.trim() : null;
+        if (blockId) {
+          if (seenBlockIds.has(blockId)) {
+            return badRequest("بلوک زمانی تکراری در درخواست وجود دارد.");
+          }
+          seenBlockIds.add(blockId);
+        }
+        parsedBlocks.push({ id: blockId, targetTime: cleanBlockTime });
+      }
     }
 
     const data: Record<string, any> = {};
@@ -484,14 +555,25 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
+    // Per-block targetTime is authoritative during a group edit, so the
+    // single-row targetTime is dropped instead of being written to every member.
+    if (parsedBlocks) {
+      delete data.targetTime;
+    }
+
     // No mass assignment: anything outside the whitelist is rejected outright.
+    // `blocks`/`groupId` are handled explicitly above and never copied onto a row.
     const unsupportedKeys = Object.keys(body).filter(
-      (key) => key !== "id" && !PATCHABLE_FIELDS.includes(key)
+      (key) =>
+        key !== "id" &&
+        key !== "blocks" &&
+        key !== "groupId" &&
+        !PATCHABLE_FIELDS.includes(key)
     );
     if (unsupportedKeys.length > 0) {
       return badRequest(`فیلد غیرمجاز در درخواست: ${unsupportedKeys.join("، ")}`);
     }
-    if (Object.keys(data).length === 0) {
+    if (Object.keys(data).length === 0 && !parsedBlocks) {
       return badRequest("هیچ فیلد قابل ویرایشی ارسال نشده است.");
     }
 
@@ -507,6 +589,86 @@ export async function PATCH(request: NextRequest) {
           "فعالیت مربوط به این دارو نمی‌تواند فعال باشد زیرا خود دارو متوقف یا غیرفعال است."
         );
       }
+    }
+
+    // Group edit path: update known blocks, create new ones and remove the
+    // blocks the caller dropped, all in one transaction.
+    if (parsedBlocks) {
+      // Existing groups keep their id. An ungrouped row that gains a second
+      // block gets a fresh server-generated UUID; a single block stays null.
+      // A client-supplied groupId is never trusted.
+      const groupId =
+        existingSchedule.groupId ||
+        (parsedBlocks.length > 1 ? randomUUID() : null);
+      // A brand-new group (first extra block of an ungrouped row) has no rows
+      // stored yet, so membership starts from the edited row itself.
+      const groupRows = existingSchedule.groupId
+        ? await prisma.schedule.findMany({
+            where: { groupId: existingSchedule.groupId },
+            orderBy: { targetTime: "asc" },
+          })
+        : [existingSchedule];
+      const memberIds = new Set(groupRows.map((row) => row.id));
+      for (const block of parsedBlocks) {
+        if (block.id && !memberIds.has(block.id)) {
+          return badRequest("بلوک زمانی ارسالی متعلق به این گروه نیست.");
+        }
+      }
+      const keptIds = new Set(
+        parsedBlocks.filter((block) => block.id).map((block) => block.id as string)
+      );
+      const removedIds = groupRows
+        .filter((row) => !keptIds.has(row.id))
+        .map((row) => row.id);
+
+      // New blocks inherit every shared field from the edited row; `data` (the
+      // validated whitelist payload) overrides it where the user changed a field.
+      const createBase = {
+        title: existingSchedule.title,
+        category: existingSchedule.category,
+        itemType: existingSchedule.itemType,
+        startDate: existingSchedule.startDate,
+        intervalUnit: existingSchedule.intervalUnit,
+        intervalValue: existingSchedule.intervalValue,
+        endDate: existingSchedule.endDate,
+        requiresNote: existingSchedule.requiresNote,
+        vitalType: existingSchedule.vitalType,
+        mealRelation: existingSchedule.mealRelation,
+        daysOfWeek: existingSchedule.daysOfWeek,
+        medicationId: existingSchedule.medicationId,
+        prescriptionId: existingSchedule.prescriptionId,
+        rulesJson: existingSchedule.rulesJson,
+        isActive: existingSchedule.isActive,
+        groupId,
+      };
+
+      const groupSchedules = await prisma.$transaction(async (tx) => {
+        const rows: any[] = [];
+        for (const block of parsedBlocks) {
+          if (block.id) {
+            rows.push(
+              await tx.schedule.update({
+                where: { id: block.id },
+                data: { ...data, targetTime: block.targetTime, groupId },
+                include: { medication: true },
+              })
+            );
+          } else {
+            rows.push(
+              await tx.schedule.create({
+                data: { ...createBase, ...data, targetTime: block.targetTime, groupId },
+                include: { medication: true },
+              })
+            );
+          }
+        }
+        if (removedIds.length > 0) {
+          await tx.schedule.deleteMany({ where: { id: { in: removedIds } } });
+        }
+        return rows;
+      });
+
+      return NextResponse.json({ success: true, schedules: groupSchedules, groupId });
     }
 
     const updated = await prisma.schedule.update({
@@ -534,13 +696,23 @@ export async function DELETE(request: NextRequest) {
 
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
+    const groupId = searchParams.get("groupId");
 
-    if (!id) {
-      return NextResponse.json({ error: "شناسه تسک الزامی است." }, { status: 400 });
+    if (!id && !groupId) {
+      return NextResponse.json({ error: "شناسه تسک یا گروه الزامی است." }, { status: 400 });
+    }
+
+    // Group delete removes every row sharing the group id in one statement.
+    if (groupId) {
+      const result = await prisma.schedule.deleteMany({ where: { groupId } });
+      if (result.count === 0) {
+        return NextResponse.json({ error: "گروه تسک یافت نشد." }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, deleted: result.count, groupId });
     }
 
     await prisma.schedule.delete({
-      where: { id },
+      where: { id: id as string },
     });
 
     return NextResponse.json({ success: true });

@@ -24,6 +24,7 @@ export async function GET(request: NextRequest) {
           where: { isActive: true },
           select: {
             id: true,
+            groupId: true,
             title: true,
             targetTime: true,
             category: true,

@@ -46,6 +46,7 @@ const DEFAULT_MEAL_SLOTS: MealSlotItem[] = [
 
 interface ScheduleItem {
   id: string;
+  groupId?: string | null;
   title?: string;
   targetTime: string;
   category?: string;
@@ -63,6 +64,7 @@ interface ScheduleItem {
 
 interface EditableMedSchedule {
   id?: string;
+  groupId?: string | null;
   title?: string;
   category: string;
   timingMode: "FIXED" | "MEAL_RELATIVE";
@@ -146,6 +148,8 @@ function convertScheduleToEditable(s: ScheduleItem, slotsList: MealSlotItem[]): 
 
   const item: EditableMedSchedule = {
     id: s.id,
+    // Keep the group so an activity rebuild does not split multi-time rows.
+    groupId: s.groupId || null,
     title: s.title,
     category: s.category || "medication",
     timingMode: "FIXED",
@@ -244,6 +248,7 @@ function convertEditableToApiPayload(
 
   return {
     id: s.id,
+    groupId: s.groupId || null,
     title,
     targetTime,
     mealRelation: !mealTimed && s.mealRelation !== "NONE" ? s.mealRelation : null,

@@ -63,6 +63,7 @@ interface RecipeOption {
 
 interface ScheduleItem {
   id: string;
+  groupId?: string | null;
   title: string;
   targetTime: string;
   category: string;
@@ -90,6 +91,18 @@ interface ScheduleItem {
   completedTodayCount: number;
   isCompletedToday: boolean;
   createdAt: string;
+}
+
+interface ScheduleGroup {
+  key: string;
+  groupId: string | null;
+  rows: ScheduleItem[];
+  primary: ScheduleItem;
+}
+
+interface FormTimeBlock {
+  id?: string;
+  targetTime: string;
 }
 
 export default function AdminSchedulesPage() {
@@ -136,7 +149,10 @@ export default function AdminSchedulesPage() {
   const [formVitalType, setFormVitalType] = useState<string | null>(null);
   const [formMedicationId, setFormMedicationId] = useState<string>("");
   const [formTitle, setFormTitle] = useState("");
-  const [formTargetTime, setFormTargetTime] = useState("08:00");
+  // P3: one block per time slot. The first block is the classic single time
+  // section; additional blocks are appended and submitted together.
+  const [formBlocks, setFormBlocks] = useState<FormTimeBlock[]>([{ targetTime: "08:00" }]);
+  const formTargetTime = formBlocks[0]?.targetTime || "08:00";
   const [formMealRelation, setFormMealRelation] = useState("NONE");
   const [formRequiresNote, setFormRequiresNote] = useState<boolean>(false);
   const [userRole, setUserRole] = useState<string>("ADMIN");
@@ -182,6 +198,35 @@ export default function AdminSchedulesPage() {
       return data?.error || data?.message || fallback;
     } catch {
       return fallback;
+    }
+  }
+
+  // P3 time-block helpers. block 0 is the classic single time input.
+  function setFormTargetTime(time: string) {
+    setFormBlocks((prev) =>
+      prev.length === 0
+        ? [{ targetTime: time }]
+        : prev.map((block, index) => (index === 0 ? { ...block, targetTime: time } : block))
+    );
+  }
+
+  function updateFormBlockTime(index: number, time: string) {
+    setFormBlocks((prev) => prev.map((block, i) => (i === index ? { ...block, targetTime: time } : block)));
+  }
+
+  function addFormBlock() {
+    setFormBlocks((prev) => [...prev, { targetTime: "12:00" }]);
+  }
+
+  function removeFormBlock(index: number) {
+    setFormBlocks((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
+  }
+
+  function changeFormTimingMode(mode: "FIXED" | "MEAL_RELATIVE") {
+    setFormTimingMode(mode);
+    // A meal-relative task has exactly one computed clock time.
+    if (mode === "MEAL_RELATIVE") {
+      setFormBlocks((prev) => (prev.length > 1 ? [prev[0]] : prev));
     }
   }
 
@@ -512,7 +557,7 @@ export default function AdminSchedulesPage() {
     setFormVitalType(null);
     setFormMedicationId("");
     setFormTitle("");
-    setFormTargetTime("08:00");
+    setFormBlocks([{ targetTime: "08:00" }]);
     setFormMealRelation("NONE");
     setFormRequiresNote(false);
     setFormStartDateMode("PRESET");
@@ -542,7 +587,17 @@ export default function AdminSchedulesPage() {
     setFormVitalType(s.vitalType || (s.category === "dvt_care" ? "dvt_care" : null));
     setFormMedicationId(s.medication?.id || "");
     setFormTitle(s.title);
-    setFormTargetTime(s.targetTime);
+    // Load every row of the group (or only this row when it has no group).
+    const groupRows = s.groupId ? schedules.filter((row) => row.groupId === s.groupId) : [s];
+    const sortedGroupRows = [...groupRows].sort((a, b) =>
+      normalizeClockTime(a.targetTime).localeCompare(normalizeClockTime(b.targetTime))
+    );
+    setFormBlocks(
+      sortedGroupRows.map((row) => ({
+        id: row.id,
+        targetTime: normalizeClockTime(row.targetTime),
+      }))
+    );
     setFormMealRelation(s.mealRelation || "NONE");
     setFormRequiresNote(s.requiresNote || false);
 
@@ -560,6 +615,8 @@ export default function AdminSchedulesPage() {
           const totalOff = Number(rules.offsetMinutes) || 0;
           setFormMealOffsetHours(Math.floor(totalOff / 60));
           setFormMealOffsetMinutes(totalOff % 60);
+          // Meal-relative timing is driven by one computed clock time.
+          setFormBlocks((prev) => (prev.length > 1 ? [prev[0]] : prev));
         } else {
           setFormTimingMode("FIXED");
         }
@@ -677,9 +734,23 @@ export default function AdminSchedulesPage() {
   // Submit Form
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!formTitle.trim() || !formTargetTime.trim()) {
-      alert("لطفاً عنوان و ساعت تسک را وارد کنید.");
+    if (!formTitle.trim()) {
+      alert("لطفاً عنوان تسک را وارد کنید.");
       return;
+    }
+
+    // P3: validate every time block before any request.
+    const blockTimes = formBlocks.map((block) => block.targetTime.trim());
+    if (formTimingMode === "FIXED") {
+      const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+      if (blockTimes.length === 0 || blockTimes.some((time) => !timePattern.test(time))) {
+        showToast("ساعت انجام باید در قالب HH:MM باشد");
+        return;
+      }
+      if (new Set(blockTimes).size !== blockTimes.length) {
+        showToast("ساعت‌های انجام نباید تکراری باشند");
+        return;
+      }
     }
 
     if (formSelectedDays.length === 0) {
@@ -710,28 +781,49 @@ export default function AdminSchedulesPage() {
         });
       }
 
+      // Shared fields are submitted once for the whole block.
+      const sharedPayload = {
+        title: formTitle.trim(),
+        category: formCategory,
+        itemType: formCategory === "medication" ? "medication" : (formCategory === "vital" ? "vital" : (formCategory === "dvt_care" ? "dvt_care" : "routine_task")),
+        mealRelation: formMealRelation === "NONE" ? null : formMealRelation,
+        medicationId: formCategory === "medication" ? formMedicationId || null : null,
+        startDate: computedStartDate.toISOString(),
+        intervalUnit: resolvedUnit,
+        intervalValue: resolvedValue,
+        endDate: computedEndDate ? computedEndDate.toISOString() : null,
+        requiresNote: formRequiresNote,
+        vitalType: (formCategory === "vital" || formCategory === "dvt_care") ? formVitalType : null,
+        daysOfWeek: resolvedDays,
+        rulesJson: rulesJsonStr,
+      };
+
       if (editingSchedule) {
-        // Edit Schedule
+        // Edit Schedule: grouped rows are updated by block id, new blocks are
+        // created and blocks missing from the form are deleted by the API.
+        const isGroupEdit =
+          formTimingMode === "FIXED" &&
+          (Boolean(editingSchedule.groupId) || formBlocks.length > 1);
+        const editPayload = isGroupEdit
+          ? {
+              id: editingSchedule.id,
+              ...(editingSchedule.groupId ? { groupId: editingSchedule.groupId } : {}),
+              blocks: formBlocks.map((block) => ({
+                ...(block.id ? { id: block.id } : {}),
+                targetTime: block.targetTime,
+              })),
+              ...sharedPayload,
+            }
+          : {
+              id: editingSchedule.id,
+              targetTime: formTargetTime,
+              ...sharedPayload,
+            };
+
         const res = await fetch("/api/admin/schedules", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: editingSchedule.id,
-            title: formTitle.trim(),
-            category: formCategory,
-            itemType: formCategory === "medication" ? "medication" : (formCategory === "vital" ? "vital" : (formCategory === "dvt_care" ? "dvt_care" : "routine_task")),
-            targetTime: formTargetTime,
-            mealRelation: formMealRelation === "NONE" ? null : formMealRelation,
-            medicationId: formCategory === "medication" ? formMedicationId || null : null,
-            startDate: computedStartDate.toISOString(),
-            intervalUnit: resolvedUnit,
-            intervalValue: resolvedValue,
-            endDate: computedEndDate ? computedEndDate.toISOString() : null,
-            requiresNote: formRequiresNote,
-            vitalType: (formCategory === "vital" || formCategory === "dvt_care") ? formVitalType : null,
-            daysOfWeek: resolvedDays,
-            rulesJson: rulesJsonStr,
-          }),
+          body: JSON.stringify(editPayload),
         });
 
         if (res.ok) {
@@ -742,32 +834,23 @@ export default function AdminSchedulesPage() {
           showToast(await readServerError(res, "خطا در به‌روزرسانی تسک"));
         }
       } else {
-        // Create Schedule
+        // Create Schedule: one POST creates the whole multi-time block.
+        const isMultiTime = formTimingMode === "FIXED" && blockTimes.length > 1;
+        const createPayload = {
+          ...sharedPayload,
+          ...(isMultiTime ? { times: blockTimes } : { targetTime: formTargetTime }),
+          discontinueMedIds: formCategory === "medication" && formDiscontinuePrevious ? formSelectedDiscontinueIds : undefined,
+          discontinueReason: formCategory === "medication" && formDiscontinuePrevious ? formDiscontinueReason : undefined,
+        };
+
         const res = await fetch("/api/admin/schedules", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: formTitle.trim(),
-            category: formCategory,
-            itemType: formCategory === "medication" ? "medication" : (formCategory === "vital" ? "vital" : (formCategory === "dvt_care" ? "dvt_care" : "routine_task")),
-            targetTime: formTargetTime,
-            mealRelation: formMealRelation === "NONE" ? null : formMealRelation,
-            medicationId: formCategory === "medication" ? formMedicationId || null : null,
-            startDate: computedStartDate.toISOString(),
-            intervalUnit: resolvedUnit,
-            intervalValue: resolvedValue,
-            endDate: computedEndDate ? computedEndDate.toISOString() : null,
-            requiresNote: formRequiresNote,
-            vitalType: (formCategory === "vital" || formCategory === "dvt_care") ? formVitalType : null,
-            daysOfWeek: resolvedDays,
-            rulesJson: rulesJsonStr,
-            discontinueMedIds: formCategory === "medication" && formDiscontinuePrevious ? formSelectedDiscontinueIds : undefined,
-            discontinueReason: formCategory === "medication" && formDiscontinuePrevious ? formDiscontinueReason : undefined,
-          }),
+          body: JSON.stringify(createPayload),
         });
 
         if (res.ok) {
-          showToast("تسک جدید با موفقیت اضافه شد");
+          showToast(isMultiTime ? "تسک جدید با همه زمان‌ها اضافه شد" : "تسک جدید با موفقیت اضافه شد");
           setIsModalOpen(false);
           fetchSchedules();
           fetchMedications();
@@ -782,38 +865,53 @@ export default function AdminSchedulesPage() {
     }
   }
 
-  // Toggle active status
-  async function toggleActive(s: ScheduleItem) {
+  // Toggle every row of a group together (a single row is a group of one).
+  async function toggleActiveGroup(group: ScheduleGroup) {
+    const nextIsActive = !group.rows.every((row) => row.isActive);
     try {
-      const res = await fetch("/api/admin/schedules", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          id: s.id,
-          isActive: !s.isActive,
-        }),
-      });
-      if (res.ok) {
-        showToast(s.isActive ? "تسک غیرفعال شد" : "تسک مجدداً فعال شد");
+      const responses = await Promise.all(
+        group.rows.map((row) =>
+          fetch("/api/admin/schedules", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: row.id, isActive: nextIsActive }),
+          })
+        )
+      );
+      const failed = responses.find((res) => !res.ok);
+      if (!failed) {
+        const grouped = group.rows.length > 1;
+        if (nextIsActive) {
+          showToast(grouped ? "همه نوبت‌های این تسک فعال شدند" : "تسک مجدداً فعال شد");
+        } else {
+          showToast(grouped ? "همه نوبت‌های این تسک غیرفعال شدند" : "تسک غیرفعال شد");
+        }
         fetchSchedules();
       } else {
-        showToast(await readServerError(res, "خطا در تغییر وضعیت تسک"));
+        showToast(await readServerError(failed, "خطا در تغییر وضعیت تسک"));
       }
     } catch {
       showToast("خطا در تغییر وضعیت تسک");
     }
   }
 
-  // Delete Schedule
-  async function handleDelete(s: ScheduleItem) {
-    if (!confirm(`آیا از حذف تسک «${s.title}» اطمینان دارید؟`)) return;
+  // Delete a whole group in one request (ungrouped rows fall back to `id`).
+  async function handleDeleteGroup(group: ScheduleGroup) {
+    const count = group.rows.length;
+    const message =
+      group.groupId && count > 1
+        ? `آیا از حذف گروه «${group.primary.title}» با ${toPersianDigits(count)} نوبت اطمینان دارید؟`
+        : `آیا از حذف تسک «${group.primary.title}» اطمینان دارید؟`;
+    if (!confirm(message)) return;
+
+    const url = group.groupId
+      ? `/api/admin/schedules?groupId=${encodeURIComponent(group.groupId)}`
+      : `/api/admin/schedules?id=${encodeURIComponent(group.primary.id)}`;
 
     try {
-      const res = await fetch(`/api/admin/schedules?id=${s.id}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(url, { method: "DELETE" });
       if (res.ok) {
-        showToast("تسک حذف شد");
+        showToast(group.groupId ? "گروه تسک حذف شد" : "تسک حذف شد");
         fetchSchedules();
       } else {
         showToast(await readServerError(res, "خطا در حذف تسک"));
@@ -849,8 +947,8 @@ export default function AdminSchedulesPage() {
     return normalizeClockTime(s.targetTime) < normalizeClockTime(tehranCurrentTime);
   }
 
-  // Filtered schedules list
-  const filtered = schedules.filter((s) => {
+  // Per-row filter predicate; a group is shown when any of its rows matches.
+  const matchesScheduleFilter = (s: ScheduleItem) => {
     if (statusFilter === "OVERDUE") {
       if (!isScheduleOverdue(s)) return false;
     } else if (statusFilter !== "all" && s.status !== statusFilter) {
@@ -873,7 +971,34 @@ export default function AdminSchedulesPage() {
       return matchTitle || matchRecurrence || matchMed;
     }
     return true;
-  });
+  };
+
+  // P3: rows sharing a groupId render as one card with a time chip per block;
+  // ungrouped rows are their own single-row group.
+  const scheduleGroups: ScheduleGroup[] = (() => {
+    const buckets = new Map<string, ScheduleItem[]>();
+    for (const schedule of schedules) {
+      const key = schedule.groupId ? `group:${schedule.groupId}` : `single:${schedule.id}`;
+      const bucket = buckets.get(key);
+      if (bucket) bucket.push(schedule);
+      else buckets.set(key, [schedule]);
+    }
+    return Array.from(buckets.entries()).map(([key, rows]) => {
+      const sortedRows = [...rows].sort((a, b) =>
+        normalizeClockTime(a.targetTime).localeCompare(normalizeClockTime(b.targetTime))
+      );
+      return {
+        key,
+        groupId: sortedRows[0]?.groupId || null,
+        rows: sortedRows,
+        primary: sortedRows[0],
+      };
+    });
+  })();
+
+  const filteredGroups = scheduleGroups.filter((group) =>
+    group.rows.some(matchesScheduleFilter)
+  );
 
   const filteredAdhocSuggestions = adhocSuggestions.filter((s) => {
     if (
@@ -1153,7 +1278,7 @@ export default function AdminSchedulesPage() {
 
       {/* Schedules List */}
       <div className="space-y-3">
-        {filtered.length === 0 ? (
+        {filteredGroups.length === 0 ? (
           <div className="bg-white dark:bg-slate-900 rounded-3xl p-12 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
             <CalendarClock className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
             <p className="font-bold text-sm text-slate-700 dark:text-slate-300">هیچ تسکی با این مشخصات یافت نشد.</p>
@@ -1166,18 +1291,33 @@ export default function AdminSchedulesPage() {
             </button>
           </div>
         ) : (
-          filtered.map((s) => {
+          filteredGroups.map((group) => {
+            const s = group.primary;
+            const groupRows = group.rows;
+            const isGrouped = Boolean(group.groupId) && groupRows.length > 1;
             const isMed = s.category === "medication";
             const isDvt = s.category === "dvt_care";
             const isMeal = s.category === "meal";
+            // A group card reads as ACTIVE while at least one of its rows runs.
+            const displayStatus: ScheduleItem["status"] = groupRows.some((row) => row.status === "ACTIVE")
+              ? "ACTIVE"
+              : groupRows.some((row) => row.status === "EXPIRED")
+              ? "EXPIRED"
+              : "INACTIVE";
+            const groupIsActive = groupRows.every((row) => row.isActive);
+            const groupCompletedCount = groupRows.reduce(
+              (sum, row) => sum + row.completedTodayCount,
+              0
+            );
+            const groupHasCompletion = groupRows.some((row) => row.isCompletedToday);
 
             return (
               <div
-                key={s.id}
+                key={group.key}
                 className={`bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border-2 transition shadow-xs hover:shadow-md ${
-                  s.status === "ACTIVE"
+                  displayStatus === "ACTIVE"
                     ? "border-slate-200/90 dark:border-slate-800"
-                    : s.status === "EXPIRED"
+                    : displayStatus === "EXPIRED"
                     ? "border-amber-200 dark:border-amber-900/50 bg-amber-50/30 dark:bg-amber-950/20 opacity-80"
                     : "border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 opacity-60"
                 }`}
@@ -1185,15 +1325,21 @@ export default function AdminSchedulesPage() {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   {/* Left: Time and info */}
                   <div className="flex items-start gap-3 flex-1 min-w-0">
-                    {/* Time Badge */}
-                    <div
-                      className={`px-3 py-2 rounded-2xl font-mono text-sm font-black flex items-center justify-center flex-shrink-0 ${
-                        s.status === "ACTIVE"
-                          ? "bg-slate-900 dark:bg-slate-800 text-white"
-                          : "bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
-                      }`}
-                    >
-                      {toPersianDigits(s.targetTime)}
+                    {/* Time chips: one per block of the group */}
+                    <div className="flex flex-wrap items-center gap-1 flex-shrink-0 max-w-[7.5rem]">
+                      {groupRows.map((row) => (
+                        <span
+                          key={row.id}
+                          className={`px-2 py-1.5 rounded-xl font-mono text-xs font-black flex items-center justify-center ${
+                            row.status === "ACTIVE"
+                              ? "bg-slate-900 dark:bg-slate-800 text-white"
+                              : "bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                          }`}
+                          title={row.isCompletedToday ? "امروز انجام شده" : undefined}
+                        >
+                          {toPersianDigits(row.targetTime)}
+                        </span>
+                      ))}
                     </div>
 
                     <div className="min-w-0 flex-1">
@@ -1202,18 +1348,25 @@ export default function AdminSchedulesPage() {
                           {s.title}
                         </h2>
 
+                        {isGrouped && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 font-bold text-[10px]">
+                            <Clock className="w-3 h-3" />
+                            {toPersianDigits(groupRows.length)} نوبت
+                          </span>
+                        )}
+
                         {/* Status Badge */}
-                        {s.status === "ACTIVE" && (
+                        {displayStatus === "ACTIVE" && (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold text-[10px]">
                             فعال در برنامه
                           </span>
                         )}
-                        {s.status === "EXPIRED" && (
+                        {displayStatus === "EXPIRED" && (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 font-bold text-[10px]">
                             پایان دوره
                           </span>
                         )}
-                        {s.status === "INACTIVE" && (
+                        {displayStatus === "INACTIVE" && (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-[10px]">
                             غیرفعال
                           </span>
@@ -1253,10 +1406,10 @@ export default function AdminSchedulesPage() {
                           {s.recurrenceText}
                         </span>
 
-                        {s.isCompletedToday && (
+                        {groupHasCompletion && (
                           <span className="text-emerald-700 dark:text-emerald-400 flex items-center gap-1 text-[11px]">
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            امروز انجام شده ({toPersianDigits(s.completedTodayCount)} بار)
+                            امروز انجام شده ({toPersianDigits(groupCompletedCount)} بار)
                           </span>
                         )}
                       </div>
@@ -1283,18 +1436,18 @@ export default function AdminSchedulesPage() {
                       {/* Toggle Active Button */}
                       <button
                         type="button"
-                        onClick={() => toggleActive(s)}
-                        aria-pressed={s.isActive}
-                        aria-label={s.isActive ? "غیرفعال کردن موقت فعالیت" : "فعال‌سازی مجدد فعالیت"}
+                        onClick={() => toggleActiveGroup(group)}
+                        aria-pressed={groupIsActive}
+                        aria-label={groupIsActive ? "غیرفعال کردن موقت فعالیت" : "فعال‌سازی مجدد فعالیت"}
                         className={`min-h-11 p-2.5 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 transition ${
-                          s.isActive
+                          groupIsActive
                             ? "bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
                             : "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50"
                         }`}
-                        title={s.isActive ? "غیرفعال کردن موقت" : "فعال‌سازی مجدد"}
+                        title={groupIsActive ? "غیرفعال کردن موقت" : "فعال‌سازی مجدد"}
                       >
                         <Power className="w-4 h-4" />
-                        <span className="text-[11px]">{s.isActive ? "غیرفعال" : "فعال‌سازی"}</span>
+                        <span className="text-[11px]">{groupIsActive ? "غیرفعال" : "فعال‌سازی"}</span>
                       </button>
 
                       {/* Edit Button */}
@@ -1311,7 +1464,7 @@ export default function AdminSchedulesPage() {
                       {/* Delete Button */}
                       <button
                         type="button"
-                        onClick={() => handleDelete(s)}
+                        onClick={() => handleDeleteGroup(group)}
                         aria-label="حذف کامل تسک"
                         className="inline-flex items-center justify-center min-w-11 min-h-11 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 transition"
                         title="حذف کامل تسک"
@@ -1322,11 +1475,11 @@ export default function AdminSchedulesPage() {
                   ) : (
                     <div className="flex items-center gap-2 self-end sm:self-center">
                       <span className={`px-2.5 py-1 rounded-xl text-[11px] font-bold ${
-                        s.isActive
+                        groupIsActive
                           ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
                           : "bg-slate-100 dark:bg-slate-800 text-slate-500"
                       }`}>
-                        {s.isActive ? "فعال" : "غیرفعال"}
+                        {groupIsActive ? "فعال" : "غیرفعال"}
                       </span>
                     </div>
                   )}
@@ -2105,7 +2258,7 @@ export default function AdminSchedulesPage() {
                   <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700">
                     <button
                       type="button"
-                      onClick={() => setFormTimingMode("FIXED")}
+                      onClick={() => changeFormTimingMode("FIXED")}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
                         formTimingMode === "FIXED"
                           ? "bg-slate-900 dark:bg-slate-700 text-white shadow-xs"
@@ -2116,7 +2269,7 @@ export default function AdminSchedulesPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setFormTimingMode("MEAL_RELATIVE")}
+                      onClick={() => changeFormTimingMode("MEAL_RELATIVE")}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
                         formTimingMode === "MEAL_RELATIVE"
                           ? "bg-care-700 text-white shadow-xs"
@@ -2211,17 +2364,55 @@ export default function AdminSchedulesPage() {
                     </div>
                   </div>
                 ) : (
-                  <div>
-                    <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300 mb-1">
-                      ساعت اجرای تسک: <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="time"
-                      required
-                      value={formTargetTime}
-                      onChange={(e) => setFormTargetTime(e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-care-500"
-                    />
+                  <div className="sm:col-span-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300">
+                        ساعت‌های اجرای تسک: <span className="text-rose-500">*</span>
+                      </label>
+                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        {formBlocks.length > 1
+                          ? `${toPersianDigits(formBlocks.length)} نوبت در روز`
+                          : "یک نوبت"}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {formBlocks.map((block, index) => (
+                        <div key={block.id || `block-${index}`} className="flex items-center gap-2">
+                          <span className="w-4 text-center text-[10px] font-black text-slate-400 dark:text-slate-500">
+                            {toPersianDigits(index + 1)}
+                          </span>
+                          <input
+                            type="time"
+                            required
+                            value={block.targetTime}
+                            onChange={(e) => updateFormBlockTime(index, e.target.value)}
+                            aria-label={`ساعت نوبت ${toPersianDigits(index + 1)}`}
+                            className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-care-500"
+                          />
+                          {index > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => removeFormBlock(index)}
+                              aria-label="حذف این زمان"
+                              className="inline-flex items-center justify-center min-w-9 min-h-9 p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={addFormBlock}
+                      className="w-full py-2 rounded-xl border border-dashed border-care-300 dark:border-emerald-800 bg-care-50/60 dark:bg-emerald-950/20 text-care-800 dark:text-emerald-300 text-[11px] font-bold hover:bg-care-100/70 dark:hover:bg-emerald-950/40 transition flex items-center justify-center gap-1.5"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>افزودن زمان دیگر</span>
+                    </button>
+                    <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                      هر زمان یک ردیف مستقل می‌سازد؛ همه نوبت‌ها یک گروه مشترک دارند و با هم ویرایش یا حذف می‌شوند.
+                    </p>
                   </div>
                 )}
 

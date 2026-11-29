@@ -42,6 +42,7 @@ export async function GET(request: NextRequest) {
         schedules: {
           select: {
             id: true,
+            groupId: true,
             title: true,
             targetTime: true,
             mealRelation: true,
@@ -164,6 +165,9 @@ export async function POST(request: NextRequest) {
             data: {
               itemType: "medication",
               category: "medication",
+              // P3: carry the group of a multi-time drug schedule across a
+              // prescription rebuild so its rows stay grouped.
+              groupId: s.groupId ? String(s.groupId) : null,
               title: s.title ? String(s.title).trim() : baseScheduleTitle,
               targetTime: String(s.targetTime).trim(),
               mealRelation: s.mealRelation === "NONE" ? null : (s.mealRelation || null),

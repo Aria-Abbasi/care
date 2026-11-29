@@ -106,12 +106,17 @@ model Schedule {
   prescriptionId String?
   prescription  Prescription? @relation(fields: [prescriptionId], references: [id], onDelete: SetNull)
   isActive      Boolean     @default(true)
+  // P3 (multi-time schedules): rows created together by one multi-time form
+  // share this UUID. No backfill is needed: the column is nullable, so every
+  // legacy/single-time row stays NULL and is treated as its own group (by id).
+  groupId       String?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 
   taskLogs TaskLog[]
 
   @@index([medicationId, isActive])
+  @@index([groupId])
 }
 
 model TaskLog {
