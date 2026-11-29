@@ -55,7 +55,15 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      // 2. Deactivate active schedules and active prescriptions of this medication
+      // 2. Snapshot the active schedules before deactivating them, so a later
+      // reactivation can scope itself precisely to these rows.
+      const activeSchedules = await tx.schedule.findMany({
+        where: { medicationId: id, isActive: true },
+        select: { id: true },
+        orderBy: { targetTime: "asc" },
+      });
+      const stoppedScheduleIds = activeSchedules.map((s) => s.id);
+
       await tx.schedule.updateMany({
         where: { medicationId: id, isActive: true },
         data: { isActive: false },
@@ -79,7 +87,11 @@ export async function POST(request: NextRequest) {
           reason: reasonText,
           doctorName: doctorText,
           performedBy: user.fullName || "سرپرست پرونده",
-          detailsJson: JSON.stringify({ notes: notes || null, stopDate }),
+          detailsJson: JSON.stringify({
+            notes: notes || null,
+            stopDate,
+            scheduleIds: stoppedScheduleIds,
+          }),
           createdAt: stopDate,
         },
       });

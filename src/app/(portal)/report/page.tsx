@@ -126,7 +126,9 @@ export default function DoctorReportPage() {
 
         const allMeds = Array.isArray(medsJson?.medications) ? medsJson.medications : [];
         const activeMeds = allMeds.filter((m: any) => m.isActive);
-        const discontinuedMeds = allMeds.filter((m: any) => !m.isActive || m.discontinuedAt);
+        // Reactivated medications keep a historical discontinuedAt value only if
+        // legacy data was not cleared; the live source of truth is isActive.
+        const discontinuedMeds = allMeds.filter((m: any) => !m.isActive);
         const clinicalPhotos = Array.isArray(analytics?.clinicalPhotos)
           ? analytics.clinicalPhotos
           : [];
@@ -385,6 +387,8 @@ export default function DoctorReportPage() {
                           ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
                           : h.actionType === "STOPPED"
                           ? "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                          : h.actionType === "REACTIVATED"
+                          ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                           : h.actionType === "RESTOCKED"
                           ? "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300"
                           : "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
@@ -394,6 +398,8 @@ export default function DoctorReportPage() {
                         ? "افزودن"
                         : h.actionType === "STOPPED"
                         ? "توقف"
+                        : h.actionType === "REACTIVATED"
+                        ? "فعال‌سازی مجدد"
                         : h.actionType === "RESTOCKED"
                         ? "خرید دارو"
                         : "تغییر زمان‌بندی"}

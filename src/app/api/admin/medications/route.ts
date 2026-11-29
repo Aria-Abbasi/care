@@ -258,6 +258,19 @@ export async function PUT(request: NextRequest) {
       });
 
       if (data.isActive === false) {
+        // Snapshot the active schedules before the cascade so the stop event
+        // carries the exact rows a later reactivation may re-enable.
+        const activeSchedules = await tx.schedule.findMany({
+          where: { medicationId: id, isActive: true },
+          select: { id: true },
+          orderBy: { targetTime: "asc" },
+        });
+        const stoppedScheduleIds = activeSchedules.map((s) => s.id);
+        const stopReason =
+          data.discontinuedReason || existing.discontinuedReason || "توقف دارو";
+        const stopActor =
+          data.discontinuedBy || existing.discontinuedBy || user.fullName || "سرپرست پرونده";
+
         await tx.schedule.updateMany({
           where: { medicationId: id, isActive: true },
           data: { isActive: false },
@@ -267,9 +280,34 @@ export async function PUT(request: NextRequest) {
           data: {
             isActive: false,
             endedAt: new Date(),
-            endedReason: data.discontinuedReason || "توقف دارو",
+            endedReason: stopReason,
           },
         });
+
+        // Only an active -> stopped transition writes a STOPPED event; a
+        // repeated PUT on an already stopped medication must not duplicate it.
+        if (existing.isActive) {
+          await tx.medicationHistory.create({
+            data: {
+              medicationId: id,
+              medicationName: formatMedName(med),
+              actionType: "STOPPED",
+              description: buildMedicationStoppedNarrative({
+                nameFa: formatMedName(med),
+                reason: stopReason,
+              }),
+              reason: stopReason,
+              doctorName: stopActor,
+              performedBy: user.fullName || "سرپرست پرونده",
+              detailsJson: JSON.stringify({
+                reason: stopReason,
+                scheduleIds: stoppedScheduleIds,
+                source: "PUT_CASCADE",
+              }),
+              createdAt: new Date(),
+            },
+          });
+        }
       }
 
       return med;
@@ -322,7 +360,15 @@ export async function DELETE(request: NextRequest) {
       },
     });
 
-    // Deactivate its schedules and prescriptions
+    // Deactivate its schedules and prescriptions. Capture the active schedule
+    // IDs first so the STOPPED event can carry them for a precise reactivation.
+    const activeSchedules = await prisma.schedule.findMany({
+      where: { medicationId: id, isActive: true },
+      select: { id: true },
+      orderBy: { targetTime: "asc" },
+    });
+    const stoppedScheduleIds = activeSchedules.map((s) => s.id);
+
     await prisma.schedule.updateMany({
       where: { medicationId: id, isActive: true },
       data: { isActive: false },
@@ -345,6 +391,11 @@ export async function DELETE(request: NextRequest) {
         reason,
         doctorName: med.doctorName,
         performedBy: user.fullName || "سرپرست پرونده",
+        detailsJson: JSON.stringify({
+          reason,
+          scheduleIds: stoppedScheduleIds,
+          source: "DELETE",
+        }),
         createdAt: new Date(),
       },
     });

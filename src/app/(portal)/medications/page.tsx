@@ -331,6 +331,14 @@ export default function AdminMedicationsPage() {
   const [stopDate, setStopDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [stopSubmitting, setStopSubmitting] = useState(false);
 
+  // Reactivate Medication Modal State (P2)
+  const [isReactivateModalOpen, setIsReactivateModalOpen] = useState(false);
+  const [reactivatingMed, setReactivatingMed] = useState<Medication | null>(null);
+  const [reactivateReason, setReactivateReason] = useState("");
+  const [reactivateNotes, setReactivateNotes] = useState("");
+  const [reactivateDate, setReactivateDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [reactivateSubmitting, setReactivateSubmitting] = useState(false);
+
   // Restock / Purchase Modal State
   const [isRestockModalOpen, setIsRestockModalOpen] = useState(false);
   const [restockMed, setRestockMed] = useState<Medication | null>(null);
@@ -469,7 +477,11 @@ export default function AdminMedicationsPage() {
 
   // Modal a11y: Escape to close + body scroll lock (presentation only)
   const anyModalOpen =
-    isModalOpen || isStopModalOpen || isRestockModalOpen || isActivityModalOpen;
+    isModalOpen ||
+    isStopModalOpen ||
+    isRestockModalOpen ||
+    isActivityModalOpen ||
+    isReactivateModalOpen;
 
   useEffect(() => {
     if (!anyModalOpen) return;
@@ -483,6 +495,9 @@ export default function AdminMedicationsPage() {
       } else if (isActivityModalOpen) {
         setIsActivityModalOpen(false);
         setActivityMed(null);
+      } else if (isReactivateModalOpen) {
+        setIsReactivateModalOpen(false);
+        setReactivatingMed(null);
       } else if (isStopModalOpen) {
         setIsStopModalOpen(false);
       } else if (isModalOpen) {
@@ -494,7 +509,14 @@ export default function AdminMedicationsPage() {
       window.removeEventListener("keydown", onKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [anyModalOpen, isRestockModalOpen, isActivityModalOpen, isStopModalOpen, isModalOpen]);
+  }, [
+    anyModalOpen,
+    isRestockModalOpen,
+    isActivityModalOpen,
+    isReactivateModalOpen,
+    isStopModalOpen,
+    isModalOpen,
+  ]);
 
   function updateActivityScheduleItem(index: number, updates: Partial<EditableMedSchedule>) {
     setActivityMedSchedules((prev) =>
@@ -609,6 +631,51 @@ export default function AdminMedicationsPage() {
       alert("خطای غیرمنتظره در توقف دارو");
     } finally {
       setStopSubmitting(false);
+    }
+  }
+
+  function openReactivateModal(med: Medication) {
+    setReactivatingMed(med);
+    setReactivateReason("");
+    setReactivateNotes("");
+    setReactivateDate(new Date().toISOString().split("T")[0]);
+    setIsReactivateModalOpen(true);
+  }
+
+  async function handleConfirmReactivate() {
+    if (!reactivatingMed) return;
+    setReactivateSubmitting(true);
+    try {
+      const res = await fetch("/api/admin/medications/reactivate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: reactivatingMed.id,
+          reason: reactivateReason.trim() || null,
+          notes: reactivateNotes.trim() || null,
+          date: reactivateDate,
+        }),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (res.ok) {
+        showToast(`داروی ${reactivatingMed.nameFa} مجدداً فعال شد.`);
+        setIsReactivateModalOpen(false);
+        setReactivatingMed(null);
+        fetchMeds();
+        if (data?.warning) {
+          // The API successfully reactivated the medication but found an active
+          // replacement; keep the clinical warning visible after the toast.
+          setTimeout(() => alert(data.warning), 150);
+        }
+      } else {
+        alert(data?.error || "خطا در فعال‌سازی مجدد دارو");
+      }
+    } catch (err) {
+      console.error("Reactivate error:", err);
+      alert("خطای غیرمنتظره در فعال‌سازی مجدد دارو");
+    } finally {
+      setReactivateSubmitting(false);
     }
   }
 
@@ -772,6 +839,11 @@ export default function AdminMedicationsPage() {
 
   // Active meds eligible to be discontinued in create modal
   const eligibleActiveMeds = medications.filter((m) => m.isActive && (!editingMed || m.id !== editingMed.id));
+
+  // Replacement medication referenced by the stopped medication being reactivated
+  const reactivatingReplacement = reactivatingMed?.replacedById
+    ? medications.find((m) => m.id === reactivatingMed.replacedById) || null
+    : null;
 
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
@@ -1046,6 +1118,17 @@ export default function AdminMedicationsPage() {
 
                         {userRole === "ADMIN" && (
                           <div className="flex items-center gap-1.5">
+                            {!med.isActive && (
+                              <button
+                                onClick={() => openReactivateModal(med)}
+                                aria-label={`فعال‌سازی مجدد ${med.nameFa}`}
+                                className="min-h-10 min-w-10 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center justify-center gap-1 transition active:scale-95"
+                                title="فعال‌سازی مجدد این دارو"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>فعال‌سازی مجدد</span>
+                              </button>
+                            )}
                             {med.isActive && (
                               <button
                                 onClick={() => openStopModal(med)}
@@ -1364,6 +1447,157 @@ export default function AdminMedicationsPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reactivate Medication Modal (P2) */}
+      {isReactivateModalOpen && reactivatingMed && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden"
+          onClick={() => {
+            setIsReactivateModalOpen(false);
+            setReactivatingMed(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reactivate-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 w-full max-w-md max-h-[92dvh] flex flex-col rounded-3xl shadow-2xl border border-amber-200 dark:border-amber-900/60 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+          >
+            {/* Modal Header */}
+            <div className="p-4 sm:p-5 border-b border-amber-100 dark:border-amber-900/50 flex items-center justify-between gap-2 bg-amber-50/70 dark:bg-amber-950/50 flex-shrink-0">
+              <div className="flex items-center gap-2">
+                <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-900 text-amber-700 dark:text-amber-200">
+                  <RotateCcw className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 id="reactivate-modal-title" className="text-base font-black text-amber-950 dark:text-amber-100">
+                    فعال‌سازی مجدد {reactivatingMed.nameFa}
+                  </h2>
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    بازگشت دارو به رژیم دارویی بیمار و فعال‌سازی زمان‌بندی‌های معتبر
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  setIsReactivateModalOpen(false);
+                  setReactivatingMed(null);
+                }}
+                aria-label="بستن"
+                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-start gap-2">
+                <Info className="w-4 h-4 flex-shrink-0 text-slate-500 dark:text-slate-400 mt-0.5" />
+                <span>نسخه‌های قبلی بازگشایی نمی‌شوند؛ فقط خود دارو و زمان‌بندی‌های معتبر آخرین نسخه مجدداً فعال می‌شوند. زمان‌بندی‌های منقضی‌شده فعال نخواهند شد.</span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                  علت فعال‌سازی مجدد (اختیاری):
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {[
+                    "به دستور پزشک معالج",
+                    "بهبود وضعیت بالینی بیمار",
+                    "بازگشت به رژیم دارویی قبلی",
+                    "اصلاح اشتباه در توقف دارو",
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setReactivateReason(preset)}
+                      className={`text-[11px] px-2.5 py-1 rounded-xl font-bold border transition ${
+                        reactivateReason === preset
+                          ? "bg-amber-600 text-white border-amber-600 shadow-xs"
+                          : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={reactivateReason}
+                  onChange={(e) => setReactivateReason(e.target.value)}
+                  placeholder="علت فعال‌سازی مجدد را بنویسید یا از بالا انتخاب کنید..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-amber-500"
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  تاریخ فعال‌سازی مجدد:
+                </label>
+                <input
+                  type="date"
+                  value={reactivateDate}
+                  onChange={(e) => setReactivateDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  توضیحات تکمیلی (اختیاری):
+                </label>
+                <textarea
+                  rows={2}
+                  value={reactivateNotes}
+                  onChange={(e) => setReactivateNotes(e.target.value)}
+                  placeholder="توضیحات تکمیلی یا نکات بالینی..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none placeholder:text-slate-400"
+                />
+              </div>
+
+              {reactivatingReplacement?.isActive && (
+                <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-[11px] font-bold text-rose-950 dark:text-rose-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
+                  <span>
+                    هشدار: داروی جایگزین «{reactivatingReplacement.nameFa}» همچنان فعال است. مصرف همزمان این دو دارو باید توسط پزشک بازبینی شود.
+                  </span>
+                </div>
+              )}
+
+              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 text-[11px] font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>با تأیید، دارو و زمان‌بندی‌های معتبر آخرین نسخه در کارتابل پرستار مجدداً فعال شده و واقعه در گزارش ثبت می‌شود.</span>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsReactivateModalOpen(false);
+                  setReactivatingMed(null);
+                }}
+                className="px-4 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={reactivateSubmitting}
+                onClick={handleConfirmReactivate}
+                className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black text-xs shadow-lg shadow-amber-600/30 transition active:scale-95 disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>{reactivateSubmitting ? "در حال ثبت..." : "تأیید و فعال‌سازی مجدد"}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

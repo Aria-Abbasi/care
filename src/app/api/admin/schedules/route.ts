@@ -291,6 +291,13 @@ export async function POST(request: NextRequest) {
               replacedById: selfMedicationId,
             },
           });
+          const prevSchedules = await tx.schedule.findMany({
+            where: { medicationId: discontinuedId, isActive: true },
+            select: { id: true },
+            orderBy: { targetTime: "asc" },
+          });
+          const stoppedScheduleIds = prevSchedules.map((s) => s.id);
+
           await tx.schedule.updateMany({
             where: { medicationId: discontinuedId, isActive: true },
             data: { isActive: false },
@@ -304,6 +311,12 @@ export async function POST(request: NextRequest) {
               reason: reasonText,
               doctorName: prevMed.doctorName || null,
               performedBy: user.fullName || "سرپرست پرونده",
+              detailsJson: JSON.stringify({
+                reason: reasonText,
+                scheduleIds: stoppedScheduleIds,
+                replacedById: selfMedicationId,
+                source: "SCHEDULE_REPLACEMENT",
+              }),
             },
           });
         }

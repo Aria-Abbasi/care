@@ -215,6 +215,17 @@ export async function POST(request: NextRequest) {
           },
         });
 
+        // Snapshot the active schedules of every replaced medication before
+        // deactivating them, so each STOPPED event carries precise schedule IDs.
+        const discSchedules = await tx.schedule.findMany({
+          where: {
+            medicationId: { in: discontinueMedIds },
+            isActive: true,
+          },
+          select: { id: true, medicationId: true },
+          orderBy: { targetTime: "asc" },
+        });
+
         await tx.schedule.updateMany({
           where: {
             medicationId: { in: discontinueMedIds },
@@ -236,6 +247,15 @@ export async function POST(request: NextRequest) {
               reason: reasonText,
               doctorName: docName || null,
               performedBy: user.fullName || "سرپرست پرونده",
+              detailsJson: JSON.stringify({
+                reason: reasonText,
+                scheduleIds: discSchedules
+                  .filter((s) => s.medicationId === dm.id)
+                  .map((s) => s.id),
+                replacedById: medication.id,
+                source: "ACTIVITY_REPLACEMENT",
+                prescribedAt: rxDate,
+              }),
               createdAt: rxDate,
             },
           });

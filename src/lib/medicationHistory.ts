@@ -84,6 +84,42 @@ export function buildMedicationStoppedNarrative(params: {
   return text;
 }
 
+/** Narrative for «فعال‌سازی مجدد دارو» (medication reactivation, P2). */
+export function buildMedicationReactivatedNarrative(params: {
+  nameFa: string;
+  reason?: string | null;
+  notes?: string | null;
+  date?: Date | string | null;
+  reactivatedSchedulesCount?: number;
+  skippedExpiredCount?: number;
+  clampedSchedulesCount?: number;
+}): string {
+  const dateStr = formatJalaliDate(params.date || new Date());
+  let text = `داروی ${params.nameFa} در تاریخ ${dateStr} مجدداً فعال شد.`;
+  if (params.reason && params.reason.trim()) {
+    text += ` علت فعال‌سازی مجدد: ${params.reason.trim()}.`;
+  }
+  if (
+    typeof params.reactivatedSchedulesCount === "number" &&
+    params.reactivatedSchedulesCount > 0
+  ) {
+    text += ` ${toPersianDigits(params.reactivatedSchedulesCount)} زمان‌بندی مرتبط نیز مجدداً فعال شد.`;
+  }
+  if (typeof params.skippedExpiredCount === "number" && params.skippedExpiredCount > 0) {
+    text += ` ${toPersianDigits(params.skippedExpiredCount)} زمان‌بندی منقضی‌شده فعال نشد.`;
+  }
+  if (
+    typeof params.clampedSchedulesCount === "number" &&
+    params.clampedSchedulesCount > 0
+  ) {
+    text += ` ${toPersianDigits(params.clampedSchedulesCount)} زمان‌بندی یک‌باره به تاریخ جدید منتقل شد.`;
+  }
+  if (params.notes && params.notes.trim()) {
+    text += ` توضیحات: ${params.notes.trim()}`;
+  }
+  return text;
+}
+
 const MEAL_RELATION_FA: Record<string, string> = {
   FASTING: "ناشتا",
   BEFORE_MEAL: "قبل از غذا",
