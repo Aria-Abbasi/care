@@ -261,6 +261,8 @@ function convertEditableToApiPayload(
     intervalUnit,
     intervalValue,
     daysOfWeek: resolveDaysOfWeek(s.selectedDays),
+    // Per-block mode: every entry carries its own mode + meal rules.
+    timingMode: s.timingMode,
     rulesJson,
     requiresNote: Boolean(s.requiresNote),
   };
@@ -2039,6 +2041,9 @@ export default function AdminMedicationsPage() {
                     {activityMedSchedules.map((s, sIdx) => {
                       const blockValue: ScheduleTimingBlock = {
                         id: s.id,
+                        // Every field the shared TimingBlock edits, including
+                        // this row's OWN timing mode and meal fields.
+                        timingMode: s.timingMode,
                         targetTime: s.targetTime,
                         startDate: s.startDate,
                         endDate: s.endDate,
@@ -2046,6 +2051,10 @@ export default function AdminMedicationsPage() {
                         intervalUnit: s.intervalUnit,
                         intervalValue: s.intervalValue,
                         selectedDays: s.selectedDays,
+                        mealSlot: s.mealSlot,
+                        mealOffsetRelation: s.mealOffsetRelation,
+                        mealOffsetHours: s.mealOffsetHours,
+                        mealOffsetMinutes: s.mealOffsetMinutes,
                       };
                       return (
                         <TimingBlock
@@ -2055,136 +2064,30 @@ export default function AdminMedicationsPage() {
                           index={sIdx}
                           total={activityMedSchedules.length}
                           onRemove={activityMedSchedules.length > 1 ? () => removeActivityScheduleItem(sIdx) : undefined}
-                          mealRelative={s.timingMode === "MEAL_RELATIVE"}
-                          timeReadOnly={s.timingMode === "MEAL_RELATIVE"}
+                          mealSlots={effectiveMealSlots(mealSlots)}
                           timeLabel="ساعت مصرف"
                           extra={
-                            <div className="space-y-2">
-                              {/* Timing mode: fixed time or meal-relative */}
-                              <div className="flex items-center justify-between gap-2">
-                                <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300">
-                                  نحوه زمان‌بندی نوبت:
+                            s.timingMode === "FIXED" ? (
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                  شرط زمانی نسبت به غذا (اختیاری):
                                 </label>
-                                <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                                  <button
-                                    type="button"
-                                    aria-pressed={s.timingMode === "FIXED"}
-                                    onClick={() => updateActivityScheduleItem(sIdx, { timingMode: "FIXED" })}
-                                    className={s.timingMode === "FIXED" ? "px-2 py-0.5 rounded-md text-[11px] font-bold transition bg-slate-900 dark:bg-slate-700 text-white shadow-xs" : "px-2 py-0.5 rounded-md text-[11px] font-bold transition text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"}
-                                  >
-                                    ساعت مشخص
-                                  </button>
-                                  <button
-                                    type="button"
-                                    aria-pressed={s.timingMode === "MEAL_RELATIVE"}
-                                    onClick={() => updateActivityScheduleItem(sIdx, { timingMode: "MEAL_RELATIVE" })}
-                                    className={s.timingMode === "MEAL_RELATIVE" ? "px-2 py-0.5 rounded-md text-[11px] font-bold transition bg-care-700 text-white shadow-xs" : "px-2 py-0.5 rounded-md text-[11px] font-bold transition text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"}
-                                  >
-                                    بر اساس وعده غذایی
-                                  </button>
-                                </div>
+                                <select
+                                  value={s.mealRelation}
+                                  onChange={(e) => updateActivityScheduleItem(sIdx, { mealRelation: e.target.value })}
+                                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold text-xs"
+                                >
+                                  <option value="NONE">بدون قید غذا</option>
+                                  <option value="FASTING">ناشتا (صبح زود)</option>
+                                  <option value="BEFORE_MEAL">قبل از غذا</option>
+                                  <option value="WITH_MEAL">همراه غذا</option>
+                                  <option value="AFTER_MEAL">بعد از غذا</option>
+                                  <option value="BEDTIME">قبل از خواب</option>
+                                </select>
                               </div>
-
-                              {s.timingMode === "MEAL_RELATIVE" ? (
-                                <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800 space-y-2">
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                    <div>
-                                      <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
-                                        وعده غذایی مبنا:
-                                      </label>
-                                      <select
-                                        value={s.mealSlot}
-                                        onChange={(e) => updateActivityScheduleItem(sIdx, { mealSlot: e.target.value })}
-                                        className="w-full px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100"
-                                      >
-                                        {effectiveMealSlots(mealSlots).map((ms) => (
-                                          <option key={ms.name} value={ms.name}>
-                                            {ms.labelFa} (پایه: {toPersianDigits(ms.defaultTime)})
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </div>
-
-                                    <div>
-                                      <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
-                                        نسبت با وعده:
-                                      </label>
-                                      <div className="grid grid-cols-3 gap-1">
-                                        {[
-                                          { id: "AFTER", label: "بعد از" },
-                                          { id: "WITH", label: "همراه با" },
-                                          { id: "BEFORE", label: "قبل از" },
-                                        ].map((r) => (
-                                          <button
-                                            key={r.id}
-                                            type="button"
-                                            onClick={() => updateActivityScheduleItem(sIdx, { mealOffsetRelation: r.id as any })}
-                                            aria-pressed={s.mealOffsetRelation === r.id}
-                                            className={s.mealOffsetRelation === r.id ? "py-1.5 rounded-xl text-[11px] font-bold border transition bg-care-700 text-white border-care-700 shadow-xs" : "py-1.5 rounded-xl text-[11px] font-bold border transition bg-white dark:bg-slate-800 border-emerald-200 dark:border-emerald-800 text-slate-700 dark:text-slate-300"}
-                                          >
-                                            {r.label}
-                                          </button>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {s.mealOffsetRelation !== "WITH" && (
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="text-[11px] font-bold text-emerald-950 dark:text-emerald-200">فاصله زمانی:</span>
-                                      <select
-                                        value={s.mealOffsetHours}
-                                        aria-label="فاصله ساعتی با وعده"
-                                        onChange={(e) => updateActivityScheduleItem(sIdx, { mealOffsetHours: Number(e.target.value) })}
-                                        className="px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                                      >
-                                        {[0, 1, 2, 3, 4].map((h) => (
-                                          <option key={h} value={h}>
-                                            {toPersianDigits(h)} ساعت
-                                          </option>
-                                        ))}
-                                      </select>
-                                      <select
-                                        value={s.mealOffsetMinutes}
-                                        aria-label="فاصله دقیقه‌ای با وعده"
-                                        onChange={(e) => updateActivityScheduleItem(sIdx, { mealOffsetMinutes: Number(e.target.value) })}
-                                        className="px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                                      >
-                                        {[0, 15, 30, 45].map((m) => (
-                                          <option key={m} value={m}>
-                                            {toPersianDigits(m)} دقیقه
-                                          </option>
-                                        ))}
-                                      </select>
-                                    </div>
-                                  )}
-
-                                  <div className="p-1.5 rounded-lg bg-emerald-100/70 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 text-[11px] font-bold flex items-center justify-between">
-                                    <span>ساعت محاسبه‌شده این نوبت:</span>
-                                    <span className="font-mono font-black text-sm">{toPersianDigits(s.targetTime)}</span>
-                                  </div>
-                                </div>
-                              ) : (
-                                <div>
-                                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                    شرط زمانی نسبت به غذا (اختیاری):
-                                  </label>
-                                  <select
-                                    value={s.mealRelation}
-                                    onChange={(e) => updateActivityScheduleItem(sIdx, { mealRelation: e.target.value })}
-                                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold text-xs"
-                                  >
-                                    <option value="NONE">بدون قید غذا</option>
-                                    <option value="FASTING">ناشتا (صبح زود)</option>
-                                    <option value="BEFORE_MEAL">قبل از غذا</option>
-                                    <option value="WITH_MEAL">همراه غذا</option>
-                                    <option value="AFTER_MEAL">بعد از غذا</option>
-                                    <option value="BEDTIME">قبل از خواب</option>
-                                  </select>
-                                </div>
-                              )}
-                            </div>
+                            ) : null
                           }
+
                           footer={
                             <div className="space-y-2">
                               <label className="flex items-center gap-2 cursor-pointer pt-1 border-t border-slate-100 dark:border-slate-800">

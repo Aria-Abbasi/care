@@ -11,7 +11,6 @@ import {
   toPersianDigits, formatRecurrenceText, isScheduleActiveOnDay
 } from "@/lib/jalali";
 import {
-  computeMealRelativeTargetTime,
   createTimingBlock,
   findDuplicateTimingSignature,
   normalizeClockTime,
@@ -138,21 +137,14 @@ export default function AdminSchedulesPage() {
   const [formVitalType, setFormVitalType] = useState<string | null>(null);
   const [formMedicationId, setFormMedicationId] = useState<string>("");
   const [formTitle, setFormTitle] = useState("");
-  // P4: one full timing block per time slot. Each block owns its own time,
-  // custom start date, interval, end date and weekdays; they are submitted as
-  // one server-grouped set.
+  // P4: one full timing block per time slot. Each block owns its own timing
+  // mode (fixed time or meal-relative), its own meal fields, time, custom start
+  // date, interval, end date and weekdays; they are submitted as one
+  // server-grouped set, so a group may mix fixed and meal-based blocks.
   const [formBlocks, setFormBlocks] = useState<ScheduleTimingBlock[]>([createTimingBlock()]);
-  const formTargetTime = formBlocks[0]?.targetTime || "08:00";
   const [formMealRelation, setFormMealRelation] = useState("NONE");
   const [formRequiresNote, setFormRequiresNote] = useState<boolean>(false);
   const [userRole, setUserRole] = useState<string>("ADMIN");
-
-  // Meal-relative timing states (one meal-driven block only)
-  const [formTimingMode, setFormTimingMode] = useState<"FIXED" | "MEAL_RELATIVE">("FIXED");
-  const [formMealSlot, setFormMealSlot] = useState<string>("LUNCH");
-  const [formMealOffsetRelation, setFormMealOffsetRelation] = useState<"AFTER" | "BEFORE" | "WITH">("AFTER");
-  const [formMealOffsetHours, setFormMealOffsetHours] = useState<number>(1);
-  const [formMealOffsetMinutes, setFormMealOffsetMinutes] = useState<number>(0);
 
   // Medication replacement states
   const [formDiscontinuePrevious, setFormDiscontinuePrevious] = useState<boolean>(false);
@@ -175,15 +167,8 @@ export default function AdminSchedulesPage() {
     }
   }
 
-  // P4 timing-block helpers. Block 0 is updated by the meal-time effect.
-  function setFormTargetTime(time: string) {
-    setFormBlocks((prev) =>
-      prev.length === 0
-        ? [createTimingBlock({ targetTime: time })]
-        : prev.map((block, index) => (index === 0 ? { ...block, targetTime: time } : block))
-    );
-  }
-
+  // P4 timing-block helpers. Every block is updated independently; a block's
+  // timing mode and meal fields never leak into its siblings.
   function updateFormBlock(index: number, patch: Partial<ScheduleTimingBlock>) {
     setFormBlocks((prev) => prev.map((block, i) => (i === index ? { ...block, ...patch } : block)));
   }
@@ -212,14 +197,6 @@ export default function AdminSchedulesPage() {
 
   function removeFormBlock(index: number) {
     setFormBlocks((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== index) : prev));
-  }
-
-  function changeFormTimingMode(mode: "FIXED" | "MEAL_RELATIVE") {
-    setFormTimingMode(mode);
-    // A meal-relative task has exactly one computed clock time.
-    if (mode === "MEAL_RELATIVE") {
-      setFormBlocks((prev) => (prev.length > 1 ? [prev[0]] : prev));
-    }
   }
 
   // Fetch Schedules
@@ -318,20 +295,6 @@ export default function AdminSchedulesPage() {
     fetchRecipes();
     fetchMealSlots();
   }, [fetchSchedules, fetchMedications, fetchAdhocSuggestions, fetchRecipes, fetchMealSlots]);
-
-  // Recalculate target time when meal-relative inputs change
-  useEffect(() => {
-    if (formTimingMode === "MEAL_RELATIVE") {
-      const { time } = computeMealRelativeTargetTime(
-        formMealSlot,
-        formMealOffsetRelation,
-        formMealOffsetHours,
-        formMealOffsetMinutes,
-        mealSlots
-      );
-      setFormTargetTime(time);
-    }
-  }, [formTimingMode, formMealSlot, formMealOffsetRelation, formMealOffsetHours, formMealOffsetMinutes, mealSlots]);
 
   // Close any open dialog with Escape (a11y)
   useEffect(() => {
@@ -552,11 +515,6 @@ export default function AdminSchedulesPage() {
     setFormBlocks([createTimingBlock({ targetTime: "08:00" })]);
     setFormMealRelation("NONE");
     setFormRequiresNote(false);
-    setFormTimingMode("FIXED");
-    setFormMealSlot("LUNCH");
-    setFormMealOffsetRelation("AFTER");
-    setFormMealOffsetHours(1);
-    setFormMealOffsetMinutes(0);
     setFormDiscontinuePrevious(false);
     setFormSelectedDiscontinueIds([]);
     setFormDiscontinueReason("");
@@ -576,33 +534,12 @@ export default function AdminSchedulesPage() {
       normalizeClockTime(a.targetTime).localeCompare(normalizeClockTime(b.targetTime))
     );
     // Every row of the group becomes one full timing block, carrying its own
-    // start/end date, interval and weekdays.
+    // timing mode (read from that row's own rulesJson), meal fields, start/end
+    // date, interval and weekdays. Blocks are never collapsed because one of
+    // them is meal-relative.
     setFormBlocks(sortedGroupRows.map((row) => timingBlockFromSchedule(row)));
     setFormMealRelation(s.mealRelation || "NONE");
     setFormRequiresNote(s.requiresNote || false);
-
-    // RulesJson / meal-relative timing
-    if (s.rulesJson) {
-      try {
-        const rules = JSON.parse(s.rulesJson);
-        if (rules.timingMode === "MEAL_RELATIVE") {
-          setFormTimingMode("MEAL_RELATIVE");
-          setFormMealSlot(rules.mealSlot || "LUNCH");
-          setFormMealOffsetRelation(rules.relation || "AFTER");
-          const totalOff = Number(rules.offsetMinutes) || 0;
-          setFormMealOffsetHours(Math.floor(totalOff / 60));
-          setFormMealOffsetMinutes(totalOff % 60);
-          // Meal-relative timing is driven by one computed clock time.
-          setFormBlocks((prev) => (prev.length > 1 ? [prev[0]] : prev));
-        } else {
-          setFormTimingMode("FIXED");
-        }
-      } catch {
-        setFormTimingMode("FIXED");
-      }
-    } else {
-      setFormTimingMode("FIXED");
-    }
 
     setFormDiscontinuePrevious(false);
     setFormSelectedDiscontinueIds([]);
@@ -627,12 +564,8 @@ export default function AdminSchedulesPage() {
 
   // Live preview is driven by the first block's own full timing payload, the
   // same translation the submit uses.
-  const previewBlock =
-    formBlocks[0] || createTimingBlock({ targetTime: formTargetTime || "08:00" });
-  const previewPayload = timingBlockToPayload(
-    previewBlock,
-    formTimingMode === "MEAL_RELATIVE"
-  );
+  const previewBlock = formBlocks[0] || createTimingBlock({ targetTime: "08:00" });
+  const previewPayload = timingBlockToPayload(previewBlock, mealSlots);
   const livePreviewSentence = formatRecurrenceText(
     previewPayload.intervalUnit,
     previewPayload.intervalValue,
@@ -649,18 +582,24 @@ export default function AdminSchedulesPage() {
       return;
     }
 
-    // Validate every full timing block before any request.
-    const blockTimes = formBlocks.map((block) => block.targetTime.trim());
+    // Validate every full timing block before any request. The same rules are
+    // applied per block against that block's own timing mode.
     if (formBlocks.length === 0) {
       showToast("حداقل یک زمان اجرا لازم است");
       return;
     }
-    if (formTimingMode === "FIXED") {
-      const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
-      if (blockTimes.some((time) => !timePattern.test(time))) {
-        showToast("ساعت انجام باید در قالب HH:MM باشد");
-        return;
-      }
+    const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+    if (
+      formBlocks.some(
+        (block) => block.timingMode === "FIXED" && !timePattern.test(block.targetTime.trim())
+      )
+    ) {
+      showToast("ساعت انجام باید در قالب HH:MM باشد");
+      return;
+    }
+    if (formBlocks.some((block) => block.timingMode === "MEAL_RELATIVE" && !block.mealSlot)) {
+      showToast("وعده غذایی مبنای هر نوبت وعده‌محور را انتخاب کنید");
+      return;
     }
     if (formBlocks.some((block) => !block.startDate)) {
       showToast("تاریخ شروع هر نوبت الزامی است");
@@ -675,10 +614,7 @@ export default function AdminSchedulesPage() {
     // may share a clock time when their day set or interval differs.
     const duplicateBlockIndex = findDuplicateTimingSignature(
       formBlocks.map((block) => {
-        const payload = timingBlockToPayload(
-          block,
-          formTimingMode === "MEAL_RELATIVE"
-        );
+        const payload = timingBlockToPayload(block, mealSlots);
         return {
           targetTime: payload.targetTime,
           daysOfWeek: payload.daysOfWeek,
@@ -694,35 +630,10 @@ export default function AdminSchedulesPage() {
 
     setSubmitting(true);
     try {
-      const mealTimed = formTimingMode === "MEAL_RELATIVE";
-      const mealComputation = mealTimed
-        ? computeMealRelativeTargetTime(
-            formMealSlot,
-            formMealOffsetRelation,
-            formMealOffsetHours,
-            formMealOffsetMinutes,
-            mealSlots
-          )
-        : null;
-      const rulesJsonStr = mealComputation
-        ? JSON.stringify({
-            timingMode: "MEAL_RELATIVE",
-            mealSlot: formMealSlot,
-            relation: formMealOffsetRelation,
-            offsetMinutes: formMealOffsetHours * 60 + formMealOffsetMinutes,
-            label: mealComputation.label,
-          })
-        : null;
-
-      // Full per-block payload: each row keeps its own time, custom start
-      // date, interval, end date and weekdays. The server groups the rows.
-      const resolvedBlocks = formBlocks.map((block) => {
-        const payload = timingBlockToPayload(
-          mealComputation ? { ...block, targetTime: mealComputation.time } : block,
-          mealTimed
-        );
-        return { ...payload, rulesJson: rulesJsonStr };
-      });
+      // Full per-block payload: each row keeps its own timing mode + meal
+      // rules, time, custom start date, interval, end date and weekdays. No
+      // block ever receives a sibling's mode; the server groups the rows.
+      const resolvedBlocks = formBlocks.map((block) => timingBlockToPayload(block, mealSlots));
 
       const sharedPayload = {
         title: formTitle.trim(),
@@ -2176,36 +2087,6 @@ export default function AdminSchedulesPage() {
 
               {/* Step 1: per-time timing blocks (shared with the meds modal) */}
               <div className="space-y-2">
-                <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
-                  <label className="block text-[11px] font-black text-slate-800 dark:text-slate-200">
-                    نحوه زمان‌بندی اجرای فعالیت:
-                  </label>
-                  <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700">
-                    <button
-                      type="button"
-                      onClick={() => changeFormTimingMode("FIXED")}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
-                        formTimingMode === "FIXED"
-                          ? "bg-slate-900 dark:bg-slate-700 text-white shadow-xs"
-                          : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                      }`}
-                    >
-                      ساعت مشخص
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => changeFormTimingMode("MEAL_RELATIVE")}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
-                        formTimingMode === "MEAL_RELATIVE"
-                          ? "bg-care-700 text-white shadow-xs"
-                          : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                      }`}
-                    >
-                      بر اساس وعده غذایی
-                    </button>
-                  </div>
-                </div>
-
                 <div className="flex items-center justify-between gap-2">
                   <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300">
                     زمان‌های اجرای تسک: <span className="text-rose-500">*</span>
@@ -2225,109 +2106,21 @@ export default function AdminSchedulesPage() {
                     index={index}
                     total={formBlocks.length}
                     onRemove={formBlocks.length > 1 ? () => removeFormBlock(index) : undefined}
-                    mealRelative={formTimingMode === "MEAL_RELATIVE"}
-                    timeReadOnly={formTimingMode === "MEAL_RELATIVE"}
+                    mealSlots={mealSlots}
                     timeLabel="ساعت اجرا"
-                    extra={
-                      formTimingMode === "MEAL_RELATIVE" && index === 0 ? (
-                        <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800 space-y-2">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div>
-                              <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
-                                وعده غذایی مبنا:
-                              </label>
-                              <select
-                                value={formMealSlot}
-                                onChange={(e) => setFormMealSlot(e.target.value)}
-                                className="w-full px-2.5 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100"
-                              >
-                                {mealSlots.map((ms) => (
-                                  <option key={ms.name} value={ms.name}>
-                                    {ms.labelFa} (پایه: {toPersianDigits(ms.defaultTime)})
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div>
-                              <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
-                                نسبت با وعده:
-                              </label>
-                              <div className="grid grid-cols-3 gap-1">
-                                {[
-                                  { id: "AFTER", label: "بعد از" },
-                                  { id: "WITH", label: "همزمان با" },
-                                  { id: "BEFORE", label: "قبل از" },
-                                ].map((r) => (
-                                  <button
-                                    key={r.id}
-                                    type="button"
-                                    onClick={() => setFormMealOffsetRelation(r.id as any)}
-                                    className={`py-1.5 rounded-xl text-[11px] font-bold border transition ${
-                                      formMealOffsetRelation === r.id
-                                        ? "bg-care-700 text-white border-care-700 shadow-xs"
-                                        : "bg-white dark:bg-slate-800 border-emerald-200 dark:border-emerald-800 text-slate-700 dark:text-slate-300"
-                                    }`}
-                                  >
-                                    {r.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-
-                          {formMealOffsetRelation !== "WITH" && (
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                                مقدار فاصله زمانی:
-                              </span>
-                              <select
-                                value={formMealOffsetHours}
-                                onChange={(e) => setFormMealOffsetHours(Number(e.target.value))}
-                                className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                              >
-                                {[0, 1, 2, 3, 4].map((h) => (
-                                  <option key={h} value={h}>
-                                    {toPersianDigits(h)} ساعت
-                                  </option>
-                                ))}
-                              </select>
-                              <select
-                                value={formMealOffsetMinutes}
-                                onChange={(e) => setFormMealOffsetMinutes(Number(e.target.value))}
-                                className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                              >
-                                {[0, 15, 30, 45].map((m) => (
-                                  <option key={m} value={m}>
-                                    {toPersianDigits(m)} دقیقه
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          )}
-
-                          <div className="p-1.5 rounded-lg bg-emerald-100/70 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 text-[11px] font-bold flex items-center justify-between">
-                            <span>ساعت محاسبه‌شده این تسک:</span>
-                            <span className="font-mono font-black text-sm">{toPersianDigits(formTargetTime)}</span>
-                          </div>
-                        </div>
-                      ) : null
-                    }
                   />
                 ))}
 
-                {formTimingMode === "FIXED" && (
-                  <button
-                    type="button"
-                    onClick={addFormBlock}
-                    className="w-full py-2 rounded-xl border border-dashed border-care-300 dark:border-emerald-800 bg-care-50/60 dark:bg-emerald-950/20 text-care-800 dark:text-emerald-300 text-[11px] font-bold hover:bg-care-100/70 dark:hover:bg-emerald-950/40 transition flex items-center justify-center gap-1.5"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>افزودن زمان دیگر</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={addFormBlock}
+                  className="w-full py-2 rounded-xl border border-dashed border-care-300 dark:border-emerald-800 bg-care-50/60 dark:bg-emerald-950/20 text-care-800 dark:text-emerald-300 text-[11px] font-bold hover:bg-care-100/70 dark:hover:bg-emerald-950/40 transition flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>افزودن زمان دیگر</span>
+                </button>
                 <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                  هر زمان یک بلوک مستقل با تاریخ شروع، تکرار و تاریخ پایان خودش می‌سازد؛ همه نوبت‌ها یک گروه مشترک دارند و با هم ویرایش یا حذف می‌شوند.
+                  هر نوبت یک بلوک مستقل با نحوه زمان‌بندی (ساعت مشخص یا وعده‌محور)، تاریخ شروع، تکرار و تاریخ پایان خودش می‌سازد؛ می‌توانید در یک تسک هم نوبت ساعتی و هم نوبت وعده‌محور داشته باشید. همه نوبت‌ها یک گروه مشترک دارند و با هم ویرایش یا حذف می‌شوند.
                 </p>
               </div>
 

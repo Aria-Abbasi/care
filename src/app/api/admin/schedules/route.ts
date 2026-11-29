@@ -4,7 +4,11 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { getTehranTodayStart, getTehranTodayEnd, formatRecurrenceText, tehranMoment } from "@/lib/jalali";
-import { SCHEDULE_TIME_REGEX, findDuplicateTimingSignature } from "@/lib/scheduleForm";
+import {
+  SCHEDULE_TIME_REGEX,
+  findDuplicateTimingSignature,
+  resolveTimingModePatch,
+} from "@/lib/scheduleForm";
 
 const TIME_REGEX = SCHEDULE_TIME_REGEX;
 const SCHEDULE_CATEGORIES = ["medication", "meal", "vital", "dvt_care", "routine"];
@@ -97,19 +101,15 @@ function parseTimingFields(source: Record<string, unknown>): ParsedTimingFields 
         : "ALL";
   }
 
-  if (has("rulesJson")) {
-    if (source.rulesJson === null || source.rulesJson === undefined || !String(source.rulesJson).trim()) {
-      data.rulesJson = null;
-    } else {
-      const rawRules =
-        typeof source.rulesJson === "string" ? source.rulesJson : JSON.stringify(source.rulesJson);
-      try {
-        JSON.parse(rawRules);
-        data.rulesJson = rawRules;
-      } catch {
-        return { ok: false, error: "تنظیمات زمان‌بندی فعالیت نامعتبر است." };
-      }
-    }
+  // Per-block timing mode. An explicit rulesJson is authoritative; otherwise
+  // an explicit timingMode + this block's own meal fields is normalized into
+  // the same stored shape. Blocks without either keep their stored mode.
+  const timingModePatch = resolveTimingModePatch(source);
+  if (!timingModePatch.ok) {
+    return { ok: false, error: timingModePatch.error };
+  }
+  if (timingModePatch.handled) {
+    data.rulesJson = timingModePatch.rulesJson;
   }
 
   return { ok: true, data };
@@ -694,10 +694,12 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
-    // Per-block targetTime is authoritative during a group edit, so the
-    // single-row targetTime is dropped instead of being written to every member.
+    // Per-block targetTime and rulesJson are authoritative during a group edit,
+    // so a single shared value is dropped instead of being written to every
+    // member: one block's timing mode can never overwrite another block's.
     if (parsedBlocks) {
       delete data.targetTime;
+      delete data.rulesJson;
     }
 
     // No mass assignment: anything outside the whitelist is rejected outright.

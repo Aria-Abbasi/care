@@ -4,7 +4,11 @@ import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { buildPrescriptionNarrative, buildMedicationStoppedNarrative } from "@/lib/medicationHistory";
 import { formatMedName } from "@/lib/medicationCode";
-import { SCHEDULE_TIME_REGEX, findDuplicateTimingSignature } from "@/lib/scheduleForm";
+import {
+  SCHEDULE_TIME_REGEX,
+  findDuplicateTimingSignature,
+  resolveTimingModePatch,
+} from "@/lib/scheduleForm";
 
 const INTERVAL_UNITS = ["ONCE", "HOURS", "DAYS", "WEEKS"];
 
@@ -179,6 +183,13 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // Each entry keeps its OWN timing mode: the stored rulesJson of this
+      // block only, never a value borrowed from a sibling block.
+      const timingModePatch = resolveTimingModePatch(s);
+      if (!timingModePatch.ok) {
+        return NextResponse.json({ error: timingModePatch.error }, { status: 400 });
+      }
+
       scheduleItems.push({
         ...s,
         targetTime,
@@ -190,6 +201,7 @@ export async function POST(request: NextRequest) {
           typeof s.daysOfWeek === "string" && s.daysOfWeek.trim()
             ? s.daysOfWeek.trim()
             : "ALL",
+        rulesJson: timingModePatch.handled ? timingModePatch.rulesJson : (s.rulesJson ?? null),
       });
     }
 

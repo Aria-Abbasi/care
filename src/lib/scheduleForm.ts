@@ -20,6 +20,19 @@ export type ScheduleIntervalPayloadUnit = ScheduleIntervalUnit | "ONCE";
 /** "RECURRING" repeats on an interval, "ONCE" runs a single time. */
 export type ScheduleRepeatMode = "RECURRING" | "ONCE";
 
+/**
+ * How one timing block obtains its clock time. Each block owns its own mode,
+ * so a single group may mix fixed-time blocks with meal-relative blocks.
+ */
+export type ScheduleTimingMode = "FIXED" | "MEAL_RELATIVE";
+
+/** Direction of a meal-relative offset ("همراه با" = WITH). */
+export type MealRelationDirection = "AFTER" | "BEFORE" | "WITH";
+
+export const SCHEDULE_TIMING_MODES: ScheduleTimingMode[] = ["FIXED", "MEAL_RELATIVE"];
+
+export const MEAL_RELATION_DIRECTIONS: MealRelationDirection[] = ["AFTER", "BEFORE", "WITH"];
+
 export interface WeekDayOption {
   id: string;
   label: string;
@@ -131,6 +144,165 @@ export function computeMealRelativeTargetTime(
 
   const label = relation === "WITH" ? `همراه با ${slotLabel}` : `${offsetDesc}${slotLabel}`;
   return { time: timeStr, label };
+}
+
+/** Parsed stored `rulesJson` of a meal-relative block. */
+export interface MealTimingRules {
+  timingMode: "MEAL_RELATIVE";
+  mealSlot: string;
+  relation: MealRelationDirection;
+  offsetMinutes: number;
+  label?: string;
+}
+
+/**
+ * Stored `rulesJson` -> this row's meal timing, or null when the row is fixed.
+ * Reading from the row (never from a form-wide value) keeps a group's blocks
+ * independent while editing.
+ */
+export function readMealTimingRules(rulesJson?: string | null): MealTimingRules | null {
+  const raw = String(rulesJson || "").trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.timingMode !== "MEAL_RELATIVE") return null;
+    const relationRaw = String(parsed.relation || "AFTER").toUpperCase();
+    const relation: MealRelationDirection = MEAL_RELATION_DIRECTIONS.includes(
+      relationRaw as MealRelationDirection
+    )
+      ? (relationRaw as MealRelationDirection)
+      : "AFTER";
+    const mealSlot =
+      typeof parsed.mealSlot === "string" && parsed.mealSlot.trim()
+        ? parsed.mealSlot.trim()
+        : "LUNCH";
+    return {
+      timingMode: "MEAL_RELATIVE",
+      mealSlot,
+      relation,
+      offsetMinutes: Math.max(0, Math.round(Number(parsed.offsetMinutes) || 0)),
+      ...(typeof parsed.label === "string" && parsed.label.trim() ? { label: parsed.label } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * This block's meal fields -> the exact `rulesJson` persisted for its own row.
+ * Returns null for a fixed-time block, which clears any stale meal rules.
+ */
+export function mealTimingRulesFromBlock(
+  block: Pick<
+    ScheduleTimingBlock,
+    "timingMode" | "mealSlot" | "mealOffsetRelation" | "mealOffsetHours" | "mealOffsetMinutes"
+  >,
+  mealSlots: MealSlotLike[] = []
+): string | null {
+  if (block.timingMode !== "MEAL_RELATIVE") return null;
+  const offsetMinutes = Math.max(
+    0,
+    Math.round(block.mealOffsetHours * 60 + block.mealOffsetMinutes)
+  );
+  const { label } = computeMealRelativeTargetTime(
+    block.mealSlot,
+    block.mealOffsetRelation,
+    block.mealOffsetHours,
+    block.mealOffsetMinutes,
+    mealSlots
+  );
+  return JSON.stringify({
+    timingMode: "MEAL_RELATIVE",
+    mealSlot: block.mealSlot,
+    relation: block.mealOffsetRelation,
+    offsetMinutes,
+    label,
+  });
+}
+
+export type TimingModePatch =
+  | { ok: true; handled: boolean; rulesJson: string | null }
+  | { ok: false; error: string };
+
+/**
+ * Resolve the timing mode carried by one request block.
+ *
+ * An explicit `rulesJson` is authoritative (and validated); otherwise an
+ * explicit `timingMode` plus this block's own meal fields is turned into the
+ * same stored shape. `handled === false` means the block carried no timing
+ * information at all, so the caller keeps the row's stored mode instead of
+ * clearing it.
+ */
+export function resolveTimingModePatch(source: Record<string, unknown>): TimingModePatch {
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(source, key);
+
+  if (has("rulesJson")) {
+    if (
+      source.rulesJson === null ||
+      source.rulesJson === undefined ||
+      !String(source.rulesJson).trim()
+    ) {
+      return { ok: true, handled: true, rulesJson: null };
+    }
+    const rawRules =
+      typeof source.rulesJson === "string" ? source.rulesJson : JSON.stringify(source.rulesJson);
+    try {
+      JSON.parse(rawRules);
+    } catch {
+      return { ok: false, error: "تنظیمات زمان‌بندی فعالیت نامعتبر است." };
+    }
+    return { ok: true, handled: true, rulesJson: rawRules };
+  }
+
+  if (!has("timingMode")) {
+    return { ok: true, handled: false, rulesJson: null };
+  }
+
+  const mode = String(source.timingMode ?? "").trim().toUpperCase();
+  if (mode === "FIXED") {
+    return { ok: true, handled: true, rulesJson: null };
+  }
+  if (mode !== "MEAL_RELATIVE") {
+    return { ok: false, error: "نحوه زمان‌بندی نوبت نامعتبر است." };
+  }
+
+  const mealSlot = typeof source.mealSlot === "string" ? source.mealSlot.trim() : "";
+  if (!mealSlot) {
+    return { ok: false, error: "وعده غذایی مبنا برای نوبت وعده‌محور الزامی است." };
+  }
+
+  const relationRaw = String(source.mealOffsetRelation ?? source.relation ?? "AFTER")
+    .trim()
+    .toUpperCase();
+  const relation: MealRelationDirection = MEAL_RELATION_DIRECTIONS.includes(
+    relationRaw as MealRelationDirection
+  )
+    ? (relationRaw as MealRelationDirection)
+    : "AFTER";
+
+  const directOffset = Number(source.offsetMinutes);
+  const offsetMinutes =
+    Number.isFinite(directOffset) && directOffset >= 0
+      ? Math.round(directOffset)
+      : Math.max(
+          0,
+          Math.round(
+            (Number(source.mealOffsetHours) || 0) * 60 + (Number(source.mealOffsetMinutes) || 0)
+          )
+        );
+
+  const label = typeof source.label === "string" && source.label.trim() ? source.label : undefined;
+  return {
+    ok: true,
+    handled: true,
+    rulesJson: JSON.stringify({
+      timingMode: "MEAL_RELATIVE",
+      mealSlot,
+      relation,
+      offsetMinutes,
+      ...(label ? { label } : {}),
+    }),
+  };
 }
 
 export interface IntervalPreset {
@@ -269,7 +441,9 @@ export const SCHEDULE_TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 export interface ScheduleTimingBlock {
   /** Stored row id when editing an existing block, absent for a new block. */
   id?: string;
-  /** Exactly one clock time per block ("HH:mm"). */
+  /** This block's own timing mode: an explicit time or a meal offset. */
+  timingMode: ScheduleTimingMode;
+  /** Exactly one clock time per block ("HH:mm"); derived while meal-relative. */
   targetTime: string;
   /** Start date as a `YYYY-MM-DD` date input value (custom date only). */
   startDate: string;
@@ -279,6 +453,11 @@ export interface ScheduleTimingBlock {
   intervalUnit: ScheduleIntervalUnit;
   intervalValue: number;
   selectedDays: string[];
+  /** Meal-relative fields, owned by this block only (ignored when FIXED). */
+  mealSlot: string;
+  mealOffsetRelation: MealRelationDirection;
+  mealOffsetHours: number;
+  mealOffsetMinutes: number;
 }
 
 /** Subset of a stored Schedule row needed to rebuild a timing block. */
@@ -290,11 +469,14 @@ export interface ScheduleTimingSource {
   intervalUnit?: string | null;
   intervalValue?: number | string | null;
   daysOfWeek?: string | null;
+  /** Per-row stored timing rules; carries this row's own timing mode. */
+  rulesJson?: string | null;
 }
 
 /** A new block with sensible defaults: today, every day, daily, no end. */
 export function createTimingBlock(overrides: Partial<ScheduleTimingBlock> = {}): ScheduleTimingBlock {
   return {
+    timingMode: "FIXED",
     targetTime: "08:00",
     startDate: tehranDateInput(),
     endDate: "",
@@ -302,6 +484,10 @@ export function createTimingBlock(overrides: Partial<ScheduleTimingBlock> = {}):
     intervalUnit: "DAYS",
     intervalValue: 1,
     selectedDays: [...SCHEDULE_WEEK_DAY_IDS],
+    mealSlot: "LUNCH",
+    mealOffsetRelation: "AFTER",
+    mealOffsetHours: 1,
+    mealOffsetMinutes: 0,
     ...overrides,
   };
 }
@@ -309,8 +495,12 @@ export function createTimingBlock(overrides: Partial<ScheduleTimingBlock> = {}):
 /** Stored Schedule row -> editable block (dates become Tehran date inputs). */
 export function timingBlockFromSchedule(s: ScheduleTimingSource): ScheduleTimingBlock {
   const interval = loadIntervalFromSchedule(s.intervalUnit, s.intervalValue);
+  // Each row carries its own mode in rulesJson, so a group can mix fixed and
+  // meal-relative blocks without a form-wide mode.
+  const meal = readMealTimingRules(s.rulesJson);
   return {
     id: s.id,
+    timingMode: meal ? "MEAL_RELATIVE" : "FIXED",
     targetTime: normalizeClockTime(s.targetTime || "08:00"),
     startDate: s.startDate ? tehranDateInput(s.startDate) : tehranDateInput(),
     endDate: s.endDate ? tehranDateInput(s.endDate) : "",
@@ -318,6 +508,10 @@ export function timingBlockFromSchedule(s: ScheduleTimingSource): ScheduleTiming
     intervalUnit: interval.unit,
     intervalValue: interval.value,
     selectedDays: loadSelectedWeekDays(s.daysOfWeek),
+    mealSlot: meal?.mealSlot || "LUNCH",
+    mealOffsetRelation: meal?.relation || "AFTER",
+    mealOffsetHours: meal ? Math.floor(meal.offsetMinutes / 60) : 1,
+    mealOffsetMinutes: meal ? meal.offsetMinutes % 60 : 0,
   };
 }
 
@@ -335,37 +529,58 @@ export function timingBlockEndDate(
 
 export interface TimingBlockPayload {
   id?: string;
+  /** This block's own mode; sent per block so the API persists it per row. */
+  timingMode: ScheduleTimingMode;
   targetTime: string;
   startDate: string;
   endDate: string | null;
   intervalUnit: ScheduleIntervalPayloadUnit;
   intervalValue: number;
   daysOfWeek: string;
+  /** This block's own meal rules (null for a fixed-time block). */
+  rulesJson: string | null;
 }
 
 /**
  * Block -> API payload. Used by both forms so a block's time, custom start
- * date, interval and end date are always translated the same way.
+ * date, interval, end date and its OWN timing mode are always translated the
+ * same way. A meal-relative block derives its clock time from its own meal
+ * fields; the meal reference slots let that derivation match the UI.
  */
 export function timingBlockToPayload(
   block: ScheduleTimingBlock,
-  mealRelative: boolean = false
+  mealSlots: MealSlotLike[] = []
 ): TimingBlockPayload {
+  const mealTimed = block.timingMode === "MEAL_RELATIVE";
+  const mealComputation = mealTimed
+    ? computeMealRelativeTargetTime(
+        block.mealSlot,
+        block.mealOffsetRelation,
+        block.mealOffsetHours,
+        block.mealOffsetMinutes,
+        mealSlots
+      )
+    : null;
+  const targetTime = mealComputation
+    ? mealComputation.time
+    : normalizeClockTime(block.targetTime);
   const { unit, value } = resolveFormInterval({
     repeatMode: block.repeatMode,
     unit: block.intervalUnit,
     value: block.intervalValue,
-    mealRelative,
+    mealRelative: mealTimed,
   });
   const endDate = timingBlockEndDate(block);
   return {
     ...(block.id ? { id: block.id } : {}),
-    targetTime: normalizeClockTime(block.targetTime),
-    startDate: timingBlockStartDate(block).toISOString(),
+    timingMode: block.timingMode,
+    targetTime,
+    startDate: timingBlockStartDate({ targetTime, startDate: block.startDate }).toISOString(),
     endDate: endDate ? endDate.toISOString() : null,
     intervalUnit: unit,
     intervalValue: value,
     daysOfWeek: resolveDaysOfWeek(block.selectedDays),
+    rulesJson: mealTimingRulesFromBlock(block, mealSlots),
   };
 }
 
