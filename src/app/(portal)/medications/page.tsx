@@ -5,7 +5,7 @@ import {
   Pill, Plus, Search, AlertCircle, Check, X,
   Clock, Package, User, PlusCircle, MinusCircle, Edit3,
   Calendar, FileText, Ban, RotateCcw, Info, Sparkles, Stethoscope,
-  CalendarClock, CheckCircle2, History, AlertTriangle, ShieldCheck, Trash2, Utensils
+  CalendarClock, CheckCircle2, History, AlertTriangle, ShieldCheck, Utensils
 } from "lucide-react";
 import { formatMedName, formatMedCode } from "@/lib/medicationCode";
 import {
@@ -17,6 +17,7 @@ import {
   buildTehranDateTime,
   buildTehranEndOfDay,
   computeMealRelativeTargetTime,
+  findDuplicateTimingSignature,
   loadIntervalFromSchedule,
   loadSelectedWeekDays,
   normalizeClockTime,
@@ -25,7 +26,9 @@ import {
   tehranDateInput,
   type ScheduleIntervalUnit,
   type ScheduleRepeatMode,
+  type ScheduleTimingBlock,
 } from "@/lib/scheduleForm";
+import TimingBlock from "@/components/admin/TimingBlock";
 
 interface MealSlotItem {
   id: string;
@@ -135,7 +138,8 @@ function createDefaultMedSchedule(index = 0): EditableMedSchedule {
     intervalValue: 1,
     // All seven chips preselected = every day.
     selectedDays: [...SCHEDULE_WEEK_DAYS.map((day) => day.id)],
-    startDate: "",
+    // Custom start date is always explicit in the form.
+    startDate: tehranDateInput(),
     endDate: "",
     requiresNote: false,
   };
@@ -163,8 +167,9 @@ function convertScheduleToEditable(s: ScheduleItem, slotsList: MealSlotItem[]): 
     intervalUnit: interval.unit,
     intervalValue: interval.value,
     selectedDays: loadSelectedWeekDays(s.daysOfWeek),
-    // Kept hidden: an untouched stored start date must not shift on save.
-    startDate: s.startDate ? tehranDateInput(s.startDate) : "",
+    // Always expose a concrete custom start date; a legacy row without one
+    // starts today (same fallback the API uses).
+    startDate: s.startDate ? tehranDateInput(s.startDate) : tehranDateInput(),
     endDate: s.endDate ? tehranDateInput(s.endDate) : "",
     requiresNote: Boolean(s.requiresNote),
   };
@@ -248,7 +253,6 @@ function convertEditableToApiPayload(
 
   return {
     id: s.id,
-    groupId: s.groupId || null,
     title,
     targetTime,
     mealRelation: !mealTimed && s.mealRelation !== "NONE" ? s.mealRelation : null,
@@ -751,9 +755,37 @@ export default function AdminMedicationsPage() {
   async function handleSaveActivity() {
     if (!activityMed) return;
 
-    // Same guard as the schedules form: a slot with no weekday never runs.
+    // Same guards as the schedules form: every block needs one custom start
+    // date and at least one weekday, otherwise it can never run.
+    if (activityMedSchedules.some((s) => !s.startDate)) {
+      showToast("تاریخ شروع هر نوبت الزامی است");
+      return;
+    }
     if (activityMedSchedules.some((s) => s.selectedDays.length === 0)) {
       showToast("حداقل یک روز هفته را انتخاب کنید");
+      return;
+    }
+
+    // Same duplicate rule as the schedules form and both server routes:
+    // time + weekdays + interval. Equal times with different days are valid.
+    const duplicateScheduleIndex = findDuplicateTimingSignature(
+      activityMedSchedules.map((s) => {
+        const payload = convertEditableToApiPayload(
+          s,
+          activityMed.nameFa,
+          activityMed.boxNumber,
+          mealSlots
+        );
+        return {
+          targetTime: payload.targetTime,
+          daysOfWeek: payload.daysOfWeek,
+          intervalUnit: payload.intervalUnit,
+          intervalValue: payload.intervalValue,
+        };
+      })
+    );
+    if (duplicateScheduleIndex !== null) {
+      showToast("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد");
       return;
     }
 
@@ -2004,340 +2036,178 @@ export default function AdminMedicationsPage() {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {activityMedSchedules.map((s, sIdx) => (
-                      <div
-                        key={s.id || `act-sched-${sIdx}`}
-                        className="p-3.5 rounded-2xl border border-indigo-200 dark:border-indigo-800 bg-white/95 dark:bg-slate-900 shadow-xs space-y-3"
-                      >
-                        {/* Header of the schedule card */}
-                        <div className="flex items-center justify-between pb-2 border-b border-indigo-100 dark:border-indigo-900/60">
-                          <div className="flex items-center gap-2">
-                            <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/60 text-indigo-900 dark:text-indigo-200 text-xs font-black">
-                              نوبت {toPersianDigits(sIdx + 1)}
-                            </span>
-                            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                              {s.timingMode === "MEAL_RELATIVE"
-                                ? `نسبت به وعده غذایی (${toPersianDigits(s.targetTime)})`
-                                : `ساعت ${toPersianDigits(s.targetTime)}`}
-                            </span>
-                          </div>
-                          {activityMedSchedules.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => removeActivityScheduleItem(sIdx)}
-                              aria-label={`حذف نوبت ${toPersianDigits(sIdx + 1)}`}
-                              className="min-h-10 min-w-10 px-2 text-rose-500 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition text-xs flex items-center justify-center gap-1 font-bold"
-                              title="حذف این نوبت"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>حذف نوبت</span>
-                            </button>
-                          )}
-                        </div>
-
-                        {/* Timing mode: fixed clock time or meal-relative (compact) */}
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300">
-                            نحوه زمان‌بندی نوبت:
-                          </label>
-                          <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                            <button
-                              type="button"
-                              aria-pressed={s.timingMode === "FIXED"}
-                              onClick={() => updateActivityScheduleItem(sIdx, { timingMode: "FIXED" })}
-                              className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
-                                s.timingMode === "FIXED"
-                                  ? "bg-slate-900 dark:bg-slate-700 text-white shadow-xs"
-                                  : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
-                              }`}
-                            >
-                              ساعت مشخص
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={s.timingMode === "MEAL_RELATIVE"}
-                              onClick={() => updateActivityScheduleItem(sIdx, { timingMode: "MEAL_RELATIVE" })}
-                              className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
-                                s.timingMode === "MEAL_RELATIVE"
-                                  ? "bg-care-700 text-white shadow-xs"
-                                  : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
-                              }`}
-                            >
-                              بر اساس وعده غذایی
-                            </button>
-                          </div>
-                        </div>
-
-                        {s.timingMode === "MEAL_RELATIVE" ? (
-                          <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800 space-y-2">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              <div>
-                                <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
-                                  وعده غذایی مبنا:
+                    {activityMedSchedules.map((s, sIdx) => {
+                      const blockValue: ScheduleTimingBlock = {
+                        id: s.id,
+                        targetTime: s.targetTime,
+                        startDate: s.startDate,
+                        endDate: s.endDate,
+                        repeatMode: s.repeatMode,
+                        intervalUnit: s.intervalUnit,
+                        intervalValue: s.intervalValue,
+                        selectedDays: s.selectedDays,
+                      };
+                      return (
+                        <TimingBlock
+                          key={s.id || "act-sched-" + sIdx}
+                          value={blockValue}
+                          onChange={(patch) => updateActivityScheduleItem(sIdx, patch)}
+                          index={sIdx}
+                          total={activityMedSchedules.length}
+                          onRemove={activityMedSchedules.length > 1 ? () => removeActivityScheduleItem(sIdx) : undefined}
+                          mealRelative={s.timingMode === "MEAL_RELATIVE"}
+                          timeReadOnly={s.timingMode === "MEAL_RELATIVE"}
+                          timeLabel="ساعت مصرف"
+                          extra={
+                            <div className="space-y-2">
+                              {/* Timing mode: fixed time or meal-relative */}
+                              <div className="flex items-center justify-between gap-2">
+                                <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300">
+                                  نحوه زمان‌بندی نوبت:
                                 </label>
-                                <select
-                                  value={s.mealSlot}
-                                  onChange={(e) => updateActivityScheduleItem(sIdx, { mealSlot: e.target.value })}
-                                  className="w-full px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100"
-                                >
-                                  {effectiveMealSlots(mealSlots).map((ms) => (
-                                    <option key={ms.name} value={ms.name}>
-                                      {ms.labelFa} (پایه: {toPersianDigits(ms.defaultTime)})
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              <div>
-                                <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
-                                  نسبت با وعده:
-                                </label>
-                                <div className="grid grid-cols-3 gap-1">
-                                  {[
-                                    { id: "AFTER", label: "بعد از" },
-                                    { id: "WITH", label: "همراه با" },
-                                    { id: "BEFORE", label: "قبل از" },
-                                  ].map((r) => (
-                                    <button
-                                      key={r.id}
-                                      type="button"
-                                      onClick={() => updateActivityScheduleItem(sIdx, { mealOffsetRelation: r.id as any })}
-                                      aria-pressed={s.mealOffsetRelation === r.id}
-                                      className={`py-1.5 rounded-xl text-[11px] font-bold border transition ${
-                                        s.mealOffsetRelation === r.id
-                                          ? "bg-care-700 text-white border-care-700 shadow-xs"
-                                          : "bg-white dark:bg-slate-800 border-emerald-200 dark:border-emerald-800 text-slate-700 dark:text-slate-300"
-                                      }`}
-                                    >
-                                      {r.label}
-                                    </button>
-                                  ))}
+                                <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                                  <button
+                                    type="button"
+                                    aria-pressed={s.timingMode === "FIXED"}
+                                    onClick={() => updateActivityScheduleItem(sIdx, { timingMode: "FIXED" })}
+                                    className={s.timingMode === "FIXED" ? "px-2 py-0.5 rounded-md text-[11px] font-bold transition bg-slate-900 dark:bg-slate-700 text-white shadow-xs" : "px-2 py-0.5 rounded-md text-[11px] font-bold transition text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"}
+                                  >
+                                    ساعت مشخص
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={s.timingMode === "MEAL_RELATIVE"}
+                                    onClick={() => updateActivityScheduleItem(sIdx, { timingMode: "MEAL_RELATIVE" })}
+                                    className={s.timingMode === "MEAL_RELATIVE" ? "px-2 py-0.5 rounded-md text-[11px] font-bold transition bg-care-700 text-white shadow-xs" : "px-2 py-0.5 rounded-md text-[11px] font-bold transition text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"}
+                                  >
+                                    بر اساس وعده غذایی
+                                  </button>
                                 </div>
                               </div>
-                            </div>
 
-                            {s.mealOffsetRelation !== "WITH" && (
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-[11px] font-bold text-emerald-950 dark:text-emerald-200">فاصله زمانی:</span>
-                                <select
-                                  value={s.mealOffsetHours}
-                                  aria-label="فاصله ساعتی با وعده"
-                                  onChange={(e) => updateActivityScheduleItem(sIdx, { mealOffsetHours: Number(e.target.value) })}
-                                  className="px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                                >
-                                  {[0, 1, 2, 3, 4].map((h) => (
-                                    <option key={h} value={h}>
-                                      {toPersianDigits(h)} ساعت
-                                    </option>
-                                  ))}
-                                </select>
-                                <select
-                                  value={s.mealOffsetMinutes}
-                                  aria-label="فاصله دقیقه‌ای با وعده"
-                                  onChange={(e) => updateActivityScheduleItem(sIdx, { mealOffsetMinutes: Number(e.target.value) })}
-                                  className="px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                                >
-                                  {[0, 15, 30, 45].map((m) => (
-                                    <option key={m} value={m}>
-                                      {toPersianDigits(m)} دقیقه
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
+                              {s.timingMode === "MEAL_RELATIVE" ? (
+                                <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800 space-y-2">
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <div>
+                                      <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
+                                        وعده غذایی مبنا:
+                                      </label>
+                                      <select
+                                        value={s.mealSlot}
+                                        onChange={(e) => updateActivityScheduleItem(sIdx, { mealSlot: e.target.value })}
+                                        className="w-full px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100"
+                                      >
+                                        {effectiveMealSlots(mealSlots).map((ms) => (
+                                          <option key={ms.name} value={ms.name}>
+                                            {ms.labelFa} (پایه: {toPersianDigits(ms.defaultTime)})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
 
-                            <div className="p-1.5 rounded-lg bg-emerald-100/70 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 text-[11px] font-bold flex items-center justify-between">
-                              <span>ساعت محاسبه‌شده این نوبت:</span>
-                              <span className="font-mono font-black text-sm">{toPersianDigits(s.targetTime)}</span>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div>
-                              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                ساعت مصرف: <span className="text-rose-500">*</span>
-                              </label>
-                              <input
-                                type="time"
-                                value={s.targetTime}
-                                onChange={(e) => updateActivityScheduleItem(sIdx, { targetTime: e.target.value })}
-                                className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold text-sm font-mono text-center focus:outline-none focus:border-indigo-500"
-                              />
-                            </div>
+                                    <div>
+                                      <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
+                                        نسبت با وعده:
+                                      </label>
+                                      <div className="grid grid-cols-3 gap-1">
+                                        {[
+                                          { id: "AFTER", label: "بعد از" },
+                                          { id: "WITH", label: "همراه با" },
+                                          { id: "BEFORE", label: "قبل از" },
+                                        ].map((r) => (
+                                          <button
+                                            key={r.id}
+                                            type="button"
+                                            onClick={() => updateActivityScheduleItem(sIdx, { mealOffsetRelation: r.id as any })}
+                                            aria-pressed={s.mealOffsetRelation === r.id}
+                                            className={s.mealOffsetRelation === r.id ? "py-1.5 rounded-xl text-[11px] font-bold border transition bg-care-700 text-white border-care-700 shadow-xs" : "py-1.5 rounded-xl text-[11px] font-bold border transition bg-white dark:bg-slate-800 border-emerald-200 dark:border-emerald-800 text-slate-700 dark:text-slate-300"}
+                                          >
+                                            {r.label}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
 
-                            <div>
-                              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                شرط زمانی نسبت به غذا (اختیاری):
-                              </label>
-                              <select
-                                value={s.mealRelation}
-                                onChange={(e) => updateActivityScheduleItem(sIdx, { mealRelation: e.target.value })}
-                                className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold text-xs"
-                              >
-                                <option value="NONE">بدون قید غذا</option>
-                                <option value="FASTING">ناشتا (صبح زود)</option>
-                                <option value="BEFORE_MEAL">قبل از غذا</option>
-                                <option value="WITH_MEAL">همراه غذا</option>
-                                <option value="AFTER_MEAL">بعد از غذا</option>
-                                <option value="BEDTIME">قبل از خواب</option>
-                              </select>
-                            </div>
-                          </div>
-                        )}
+                                  {s.mealOffsetRelation !== "WITH" && (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-[11px] font-bold text-emerald-950 dark:text-emerald-200">فاصله زمانی:</span>
+                                      <select
+                                        value={s.mealOffsetHours}
+                                        aria-label="فاصله ساعتی با وعده"
+                                        onChange={(e) => updateActivityScheduleItem(sIdx, { mealOffsetHours: Number(e.target.value) })}
+                                        className="px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                                      >
+                                        {[0, 1, 2, 3, 4].map((h) => (
+                                          <option key={h} value={h}>
+                                            {toPersianDigits(h)} ساعت
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <select
+                                        value={s.mealOffsetMinutes}
+                                        aria-label="فاصله دقیقه‌ای با وعده"
+                                        onChange={(e) => updateActivityScheduleItem(sIdx, { mealOffsetMinutes: Number(e.target.value) })}
+                                        className="px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                                      >
+                                        {[0, 15, 30, 45].map((m) => (
+                                          <option key={m} value={m}>
+                                            {toPersianDigits(m)} دقیقه
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
 
-                        {/* Repeat interval: one compact row; hidden for meal-relative work */}
-                        {s.timingMode === "MEAL_RELATIVE" ? (
-                          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[11px] font-black text-slate-700 dark:text-slate-300">تکرار:</span>
-                            <span className="px-2.5 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-900/50 text-emerald-950 dark:text-emerald-200 text-[11px] font-bold">
-                              روزانه — وعده‌محور
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
-                            {s.repeatMode === "RECURRING" ? (
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[11px] font-black text-slate-700 dark:text-slate-300">هر</span>
+                                  <div className="p-1.5 rounded-lg bg-emerald-100/70 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 text-[11px] font-bold flex items-center justify-between">
+                                    <span>ساعت محاسبه‌شده این نوبت:</span>
+                                    <span className="font-mono font-black text-sm">{toPersianDigits(s.targetTime)}</span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                                    شرط زمانی نسبت به غذا (اختیاری):
+                                  </label>
+                                  <select
+                                    value={s.mealRelation}
+                                    onChange={(e) => updateActivityScheduleItem(sIdx, { mealRelation: e.target.value })}
+                                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold text-xs"
+                                  >
+                                    <option value="NONE">بدون قید غذا</option>
+                                    <option value="FASTING">ناشتا (صبح زود)</option>
+                                    <option value="BEFORE_MEAL">قبل از غذا</option>
+                                    <option value="WITH_MEAL">همراه غذا</option>
+                                    <option value="AFTER_MEAL">بعد از غذا</option>
+                                    <option value="BEDTIME">قبل از خواب</option>
+                                  </select>
+                                </div>
+                              )}
+                            </div>
+                          }
+                          footer={
+                            <div className="space-y-2">
+                              <label className="flex items-center gap-2 cursor-pointer pt-1 border-t border-slate-100 dark:border-slate-800">
                                 <input
-                                  type="number"
-                                  min="1"
-                                  max="100"
-                                  aria-label="تعداد فاصله تکرار"
-                                  value={s.intervalValue}
-                                  onChange={(e) => updateActivityScheduleItem(sIdx, { intervalValue: parseInt(e.target.value, 10) || 1 })}
-                                  className="w-14 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-center font-bold text-xs focus:outline-none focus:border-indigo-500"
+                                  type="checkbox"
+                                  checked={s.requiresNote}
+                                  onChange={(e) => updateActivityScheduleItem(sIdx, { requiresNote: e.target.checked })}
+                                  className="w-3.5 h-3.5 rounded text-indigo-600 focus:ring-indigo-500"
                                 />
-                                <select
-                                  value={s.intervalUnit}
-                                  aria-label="واحد فاصله تکرار"
-                                  onChange={(e) => updateActivityScheduleItem(sIdx, { intervalUnit: e.target.value as ScheduleIntervalUnit })}
-                                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
-                                >
-                                  <option value="HOURS">ساعت</option>
-                                  <option value="DAYS">روز</option>
-                                  <option value="WEEKS">هفته</option>
-                                </select>
-                                <span className="text-[11px] font-black text-slate-700 dark:text-slate-300">یک‌بار</span>
+                                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                                  پرستار هنگام ثبت این تسک باید یادداشت / گزارش وضعیت وارد کند
+                                </span>
+                              </label>
+
+                              <div className="text-xs font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5 pt-1 bg-indigo-50/50 dark:bg-indigo-950/20 p-2 rounded-xl">
+                                <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                <span>خلاصه نوبت: {getSchedSentence(s, mealSlots)}</span>
                               </div>
-                            ) : (
-                              <span className="px-2.5 py-1 rounded-lg bg-slate-200/80 dark:bg-slate-700/80 text-slate-700 dark:text-slate-200 text-[11px] font-bold">
-                                بدون تکرار (فقط یک‌بار)
-                              </span>
-                            )}
-
-                            <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                              <button
-                                type="button"
-                                aria-pressed={s.repeatMode === "RECURRING"}
-                                onClick={() => updateActivityScheduleItem(sIdx, { repeatMode: "RECURRING" })}
-                                className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
-                                  s.repeatMode === "RECURRING"
-                                    ? "bg-slate-900 dark:bg-slate-700 text-white shadow-xs"
-                                    : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
-                                }`}
-                              >
-                                دوره‌ای
-                              </button>
-                              <button
-                                type="button"
-                                aria-pressed={s.repeatMode === "ONCE"}
-                                onClick={() => updateActivityScheduleItem(sIdx, { repeatMode: "ONCE" })}
-                                className={`px-2 py-0.5 rounded-md text-[11px] font-bold transition ${
-                                  s.repeatMode === "ONCE"
-                                    ? "bg-slate-900 dark:bg-slate-700 text-white shadow-xs"
-                                    : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
-                                }`}
-                              >
-                                فقط یک‌بار
-                              </button>
                             </div>
-                          </div>
-                        )}
-
-                        {/* Days of week: the seven chips stay visible, all preselected */}
-                        <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-1.5">
-                          <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300">
-                            روزهای فعال در هفته:
-                          </label>
-                          <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
-                            {SCHEDULE_WEEK_DAYS.map((day) => {
-                              const isSelected = s.selectedDays.includes(day.id);
-                              return (
-                                <button
-                                  type="button"
-                                  key={day.id}
-                                  onClick={() =>
-                                    updateActivityScheduleItem(sIdx, {
-                                      selectedDays: isSelected
-                                        ? s.selectedDays.filter((d) => d !== day.id)
-                                        : [...s.selectedDays, day.id],
-                                    })
-                                  }
-                                  aria-pressed={isSelected}
-                                  aria-label={`روز ${day.label}`}
-                                  className={`inline-flex items-center justify-center min-h-11 py-1.5 rounded-xl text-xs font-bold border transition ${
-                                    isSelected
-                                      ? "bg-care-700 text-white border-care-700 shadow-xs"
-                                      : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100"
-                                  }`}
-                                >
-                                  {day.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                            با انتخاب هر ۷ روز، نوبت به صورت «هر روز» ذخیره می‌شود.
-                          </p>
-                        </div>
-
-                        {/* End date: empty = no end; a date ends at Tehran end of day */}
-                        <div className="p-2.5 rounded-2xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="block text-[11px] font-black text-amber-950 dark:text-amber-200">
-                              تاریخ پایان (خالی = بدون پایان)
-                            </label>
-                            <span className="text-[10px] font-bold text-amber-800 dark:text-amber-400">
-                              {s.endDate ? "محدود" : "دائمی و پیوسته"}
-                            </span>
-                          </div>
-                          <input
-                            type="date"
-                            value={s.endDate}
-                            onChange={(e) => updateActivityScheduleItem(sIdx, { endDate: e.target.value })}
-                            className="w-full px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold text-xs"
-                          />
-                          <p className="text-[10px] font-bold text-amber-800/90 dark:text-amber-400/90 leading-relaxed">
-                            اگر خالی بماند، نوبت تا زمان غیرفعال‌سازی ادامه دارد. با انتخاب تاریخ، آخرین اجرا در همان روز (پایان روز به وقت تهران) خواهد بود.
-                          </p>
-                          {s.endDate && (
-                            <div className="text-[10px] font-bold text-amber-900 dark:text-amber-300">
-                              پایان دوره: {formatJalaliDate(buildTehranEndOfDay(s.endDate))}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Requires Note checkbox */}
-                        <label className="flex items-center gap-2 cursor-pointer pt-1 border-t border-slate-100 dark:border-slate-800">
-                          <input
-                            type="checkbox"
-                            checked={s.requiresNote}
-                            onChange={(e) => updateActivityScheduleItem(sIdx, { requiresNote: e.target.checked })}
-                            className="w-3.5 h-3.5 rounded text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                            پرستار هنگام ثبت این تسک باید یادداشت / گزارش وضعیت وارد کند
-                          </span>
-                        </label>
-
-                        {/* Recurrence summary */}
-                        <div className="text-xs font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5 pt-1 bg-indigo-50/50 dark:bg-indigo-950/20 p-2 rounded-xl">
-                          <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                          <span>خلاصه نوبت: {getSchedSentence(s, mealSlots)}</span>
-                        </div>
-                      </div>
-                    ))}
-
+                          }
+                        />
+                      );
+                    })}
                     <button
                       type="button"
                       onClick={addActivityScheduleItem}

@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "crypto";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { buildPrescriptionNarrative, buildMedicationStoppedNarrative } from "@/lib/medicationHistory";
 import { formatMedName } from "@/lib/medicationCode";
+import { SCHEDULE_TIME_REGEX, findDuplicateTimingSignature } from "@/lib/scheduleForm";
+
+const INTERVAL_UNITS = ["ONCE", "HOURS", "DAYS", "WEEKS"];
 
 /**
  * ثبت فعالیت دارو (ثبت نسخه و زمان‌بندی دارو)
@@ -79,6 +83,7 @@ export async function POST(request: NextRequest) {
       prescribedAt,
       notes, // توضیحات نسخه / نکات بالینی
       schedules = [],
+      blocks,
       replacePreviousPrescription = false,
       discontinueMedIds = [],
       discontinueReason,
@@ -96,9 +101,119 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
     }
 
-    const rxDate = prescribedAt ? new Date(prescribedAt) : new Date();
+    const hasPrescribedAt =
+      prescribedAt !== undefined &&
+      prescribedAt !== null &&
+      String(prescribedAt).trim() !== "";
+    const rxDate = hasPrescribedAt ? new Date(prescribedAt) : new Date();
+    if (isNaN(rxDate.getTime())) {
+      return NextResponse.json({ error: "تاریخ نسخه نامعتبر است." }, { status: 400 });
+    }
     const docName = doctorName ? String(doctorName).trim() : null;
     const notesText = notes ? String(notes).trim() : null;
+
+    // "blocks" is the per-time payload from the shared TimingBlock form;
+    // "schedules" remains supported for older clients. Every item takes the
+    // same guards as the schedules API before anything is written.
+    const rawScheduleItems: any[] = Array.isArray(blocks)
+      ? blocks
+      : (Array.isArray(schedules) ? schedules : []);
+    const scheduleItems: any[] = [];
+
+    for (const s of rawScheduleItems) {
+      if (!s || typeof s !== "object" || !s.targetTime) continue;
+
+      const targetTime = String(s.targetTime).trim();
+      if (!SCHEDULE_TIME_REGEX.test(targetTime)) {
+        return NextResponse.json(
+          { error: "ساعت انجام باید در قالب HH:MM باشد." },
+          { status: 400 }
+        );
+      }
+
+      const parsedIntervalValue = Number(s.intervalValue);
+      if (
+        !Number.isFinite(parsedIntervalValue) ||
+        parsedIntervalValue < 1 ||
+        parsedIntervalValue > 1000
+      ) {
+        return NextResponse.json(
+          { error: "تعداد تکرار باید عددی بین ۱ تا ۱۰۰۰ باشد." },
+          { status: 400 }
+        );
+      }
+
+      const intervalUnit = String(s.intervalUnit || "DAYS").trim().toUpperCase();
+      if (!INTERVAL_UNITS.includes(intervalUnit)) {
+        return NextResponse.json(
+          { error: "بازه تکرار فعالیت نامعتبر است." },
+          { status: 400 }
+        );
+      }
+
+      const rawStart =
+        s.startDate === undefined ||
+        s.startDate === null ||
+        String(s.startDate).trim() === ""
+          ? null
+          : s.startDate;
+      const startDate = rawStart ? new Date(rawStart) : rxDate;
+      if (isNaN(startDate.getTime())) {
+        return NextResponse.json({ error: "تاریخ شروع نامعتبر است." }, { status: 400 });
+      }
+
+      const rawEnd =
+        s.endDate === undefined ||
+        s.endDate === null ||
+        String(s.endDate).trim() === ""
+          ? null
+          : s.endDate;
+      const endDate = rawEnd ? new Date(rawEnd) : null;
+      if (endDate && isNaN(endDate.getTime())) {
+        return NextResponse.json({ error: "تاریخ پایان نامعتبر است." }, { status: 400 });
+      }
+      if (endDate && endDate.getTime() <= startDate.getTime()) {
+        return NextResponse.json(
+          { error: "تاریخ پایان باید بعد از تاریخ شروع باشد." },
+          { status: 400 }
+        );
+      }
+
+      scheduleItems.push({
+        ...s,
+        targetTime,
+        startDateValue: startDate,
+        endDateValue: endDate,
+        intervalUnit,
+        intervalValue: Math.round(parsedIntervalValue),
+        daysOfWeek:
+          typeof s.daysOfWeek === "string" && s.daysOfWeek.trim()
+            ? s.daysOfWeek.trim()
+            : "ALL",
+      });
+    }
+
+    // If the caller sent entries but none survived filtering, do not silently
+    // create a prescription with no schedules.
+    if (rawScheduleItems.length > 0 && scheduleItems.length === 0) {
+      return NextResponse.json(
+        { error: "حداقل یک نوبت معتبر برای ثبت نسخه لازم است." },
+        { status: 400 }
+      );
+    }
+
+    // Same duplicate rule as the schedules API: time + weekdays + interval.
+    if (findDuplicateTimingSignature(scheduleItems) !== null) {
+      return NextResponse.json(
+        { error: "ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد." },
+        { status: 400 }
+      );
+    }
+
+    // Every row created by one activity registration shares one group. The id
+    // is generated on the server: a client-supplied groupId is never trusted.
+    // A single row stays ungrouped.
+    const sharedGroupId = scheduleItems.length > 1 ? randomUUID() : null;
 
     // Every write of this registration commits together: a failure must not
     // leave a prescription without its schedules, or a stop without its history.
@@ -158,24 +273,23 @@ export async function POST(request: NextRequest) {
       const createdSchedules: any[] = [];
       const baseScheduleTitle = formatMedName(medication, { withDosage: true });
 
-      if (Array.isArray(schedules) && schedules.length > 0) {
-        for (const s of schedules) {
-          if (!s.targetTime) continue;
+      if (scheduleItems.length > 0) {
+        for (const s of scheduleItems) {
+          if (!s || !s.targetTime) continue;
           const cr = await tx.schedule.create({
             data: {
               itemType: "medication",
               category: "medication",
-              // P3: carry the group of a multi-time drug schedule across a
-              // prescription rebuild so its rows stay grouped.
-              groupId: s.groupId ? String(s.groupId) : null,
+              // Server-generated above; client-supplied group ids are ignored.
+              groupId: sharedGroupId,
               title: s.title ? String(s.title).trim() : baseScheduleTitle,
-              targetTime: String(s.targetTime).trim(),
+              targetTime: s.targetTime,
               mealRelation: s.mealRelation === "NONE" ? null : (s.mealRelation || null),
-              startDate: s.startDate ? new Date(s.startDate) : rxDate,
-              endDate: s.endDate ? new Date(s.endDate) : null,
-              intervalUnit: s.intervalUnit || "DAYS",
-              intervalValue: Number(s.intervalValue) || 1,
-              daysOfWeek: s.daysOfWeek || "ALL",
+              startDate: s.startDateValue,
+              endDate: s.endDateValue,
+              intervalUnit: s.intervalUnit,
+              intervalValue: s.intervalValue,
+              daysOfWeek: s.daysOfWeek,
               rulesJson: s.rulesJson || null,
               requiresNote: Boolean(s.requiresNote),
               medicationId: medication.id,

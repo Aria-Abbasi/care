@@ -255,3 +255,167 @@ export function loadSelectedWeekDays(daysOfWeek: string | null | undefined): str
   if (SCHEDULE_WEEK_DAY_IDS.every((id) => stored.has(id))) return [...SCHEDULE_WEEK_DAY_IDS];
   return parts;
 }
+
+/** Valid HH:mm clock time, shared by the forms and the API. */
+export const SCHEDULE_TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * One timing block: exactly one clock time plus its own repeat window.
+ *
+ * This is the single shape shared by the schedules form and the medication
+ * activity modal. Each block is persisted as its own Schedule row; rows created
+ * together share a server-generated groupId.
+ */
+export interface ScheduleTimingBlock {
+  /** Stored row id when editing an existing block, absent for a new block. */
+  id?: string;
+  /** Exactly one clock time per block ("HH:mm"). */
+  targetTime: string;
+  /** Start date as a `YYYY-MM-DD` date input value (custom date only). */
+  startDate: string;
+  /** Optional end date as a `YYYY-MM-DD` date input value; "" = no end. */
+  endDate: string;
+  repeatMode: ScheduleRepeatMode;
+  intervalUnit: ScheduleIntervalUnit;
+  intervalValue: number;
+  selectedDays: string[];
+}
+
+/** Subset of a stored Schedule row needed to rebuild a timing block. */
+export interface ScheduleTimingSource {
+  id?: string;
+  targetTime?: string | null;
+  startDate?: string | Date | null;
+  endDate?: string | Date | null;
+  intervalUnit?: string | null;
+  intervalValue?: number | string | null;
+  daysOfWeek?: string | null;
+}
+
+/** A new block with sensible defaults: today, every day, daily, no end. */
+export function createTimingBlock(overrides: Partial<ScheduleTimingBlock> = {}): ScheduleTimingBlock {
+  return {
+    targetTime: "08:00",
+    startDate: tehranDateInput(),
+    endDate: "",
+    repeatMode: "RECURRING",
+    intervalUnit: "DAYS",
+    intervalValue: 1,
+    selectedDays: [...SCHEDULE_WEEK_DAY_IDS],
+    ...overrides,
+  };
+}
+
+/** Stored Schedule row -> editable block (dates become Tehran date inputs). */
+export function timingBlockFromSchedule(s: ScheduleTimingSource): ScheduleTimingBlock {
+  const interval = loadIntervalFromSchedule(s.intervalUnit, s.intervalValue);
+  return {
+    id: s.id,
+    targetTime: normalizeClockTime(s.targetTime || "08:00"),
+    startDate: s.startDate ? tehranDateInput(s.startDate) : tehranDateInput(),
+    endDate: s.endDate ? tehranDateInput(s.endDate) : "",
+    repeatMode: interval.repeatMode,
+    intervalUnit: interval.unit,
+    intervalValue: interval.value,
+    selectedDays: loadSelectedWeekDays(s.daysOfWeek),
+  };
+}
+
+/** Block -> the exact Tehran start instant, using the block's own time. */
+export function timingBlockStartDate(block: Pick<ScheduleTimingBlock, "targetTime" | "startDate">): Date {
+  return buildTehranDateTime(block.startDate || tehranDateInput(), block.targetTime || "08:00");
+}
+
+/** Block -> optional Tehran end-of-day instant. */
+export function timingBlockEndDate(
+  block: Pick<ScheduleTimingBlock, "targetTime" | "startDate" | "endDate">
+): Date | null {
+  return block.endDate ? buildTehranEndDateTime(block.endDate) : null;
+}
+
+export interface TimingBlockPayload {
+  id?: string;
+  targetTime: string;
+  startDate: string;
+  endDate: string | null;
+  intervalUnit: ScheduleIntervalPayloadUnit;
+  intervalValue: number;
+  daysOfWeek: string;
+}
+
+/**
+ * Block -> API payload. Used by both forms so a block's time, custom start
+ * date, interval and end date are always translated the same way.
+ */
+export function timingBlockToPayload(
+  block: ScheduleTimingBlock,
+  mealRelative: boolean = false
+): TimingBlockPayload {
+  const { unit, value } = resolveFormInterval({
+    repeatMode: block.repeatMode,
+    unit: block.intervalUnit,
+    value: block.intervalValue,
+    mealRelative,
+  });
+  const endDate = timingBlockEndDate(block);
+  return {
+    ...(block.id ? { id: block.id } : {}),
+    targetTime: normalizeClockTime(block.targetTime),
+    startDate: timingBlockStartDate(block).toISOString(),
+    endDate: endDate ? endDate.toISOString() : null,
+    intervalUnit: unit,
+    intervalValue: value,
+    daysOfWeek: resolveDaysOfWeek(block.selectedDays),
+  };
+}
+
+/** Minimal timing shape used by the duplicate-block rule. */
+export interface TimingSignatureInput {
+  targetTime: string;
+  daysOfWeek?: string | null;
+  intervalUnit?: string | null;
+  intervalValue?: number | string | null;
+}
+
+/**
+ * Canonical weekday key: "ALL" for the complete week, otherwise the selected
+ * days in the canonical weekday order. Ordering the ids makes
+ * "شنبه,دوشنبه" and "دوشنبه,شنبه" the same block.
+ */
+export function normalizeDaysOfWeekKey(daysOfWeek?: string | null): string {
+  const selected = loadSelectedWeekDays(daysOfWeek);
+  const ordered = SCHEDULE_WEEK_DAY_IDS.filter((id) => selected.includes(id));
+  return resolveDaysOfWeek(ordered);
+}
+
+/**
+ * Duplicate-block signature: one clock time + the active weekdays + the repeat
+ * interval. Two blocks may share a time when their days or interval differ;
+ * only a truly identical timing combination is duplicate.
+ */
+export function timingSignature(input: TimingSignatureInput): string {
+  const time = normalizeClockTime(input.targetTime);
+  const days = normalizeDaysOfWeekKey(input.daysOfWeek);
+  const rawUnit = String(input.intervalUnit || "DAYS").trim().toUpperCase();
+  const unit = rawUnit === "ONCE" ? "ONCE" : rawUnit || "DAYS";
+  const value =
+    unit === "ONCE" ? 1 : Math.max(1, Math.round(Number(input.intervalValue) || 1));
+  return `${time}|${days}|${unit}:${value}`;
+}
+
+/**
+ * Index of the first block whose signature repeats an earlier block, or null
+ * when every timing combination is unique. Shared by both client forms and
+ * both server routes so the rule cannot drift.
+ */
+export function findDuplicateTimingSignature(
+  inputs: TimingSignatureInput[]
+): number | null {
+  const seen = new Set<string>();
+  for (let index = 0; index < inputs.length; index++) {
+    const signature = timingSignature(inputs[index]);
+    if (seen.has(signature)) return index;
+    seen.add(signature);
+  }
+  return null;
+}

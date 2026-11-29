@@ -4,8 +4,9 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { getTehranTodayStart, getTehranTodayEnd, formatRecurrenceText, tehranMoment } from "@/lib/jalali";
+import { SCHEDULE_TIME_REGEX, findDuplicateTimingSignature } from "@/lib/scheduleForm";
 
-const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+const TIME_REGEX = SCHEDULE_TIME_REGEX;
 const SCHEDULE_CATEGORIES = ["medication", "meal", "vital", "dvt_care", "routine"];
 const INTERVAL_UNITS = ["ONCE", "HOURS", "DAYS", "WEEKS"];
 const ITEM_TYPES = ["medication", "vital", "dvt_care", "routine_task", "meal"];
@@ -26,6 +27,97 @@ function parseOptionalDate(value: unknown, fieldLabel: string): { ok: true; date
   const date = new Date(value as string | number | Date);
   if (isNaN(date.getTime())) return { ok: false, error: `${fieldLabel} نامعتبر است` };
   return { ok: true, date };
+}
+
+type ParsedTimingFields =
+  | { ok: true; data: Record<string, any> }
+  | { ok: false; error: string };
+
+/**
+ * Validate the timing fields that may be carried by one per-time block.
+ * Only keys explicitly present are returned, so callers can merge them over
+ * their shared defaults / stored row without clobbering untouched fields.
+ */
+function parseTimingFields(source: Record<string, unknown>): ParsedTimingFields {
+  const data: Record<string, any> = {};
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(source, key);
+
+  if (has("targetTime")) {
+    const cleanTargetTime = normalizeTargetTime(source.targetTime);
+    if (!cleanTargetTime) {
+      return { ok: false, error: "ساعت انجام باید در قالب HH:MM باشد." };
+    }
+    data.targetTime = cleanTargetTime;
+  }
+
+  if (has("startDate")) {
+    const startParsed = parseOptionalDate(source.startDate, "تاریخ شروع");
+    if (!startParsed.ok) return { ok: false, error: startParsed.error };
+    if (!startParsed.date) return { ok: false, error: "تاریخ شروع الزامی است." };
+    data.startDate = startParsed.date;
+  }
+
+  if (has("endDate")) {
+    const endParsed = parseOptionalDate(source.endDate, "تاریخ پایان");
+    if (!endParsed.ok) return { ok: false, error: endParsed.error };
+    data.endDate = endParsed.date;
+  }
+
+  if (has("intervalUnit")) {
+    if (!INTERVAL_UNITS.includes(String(source.intervalUnit))) {
+      return { ok: false, error: "بازه تکرار فعالیت نامعتبر است." };
+    }
+    data.intervalUnit = source.intervalUnit;
+  }
+
+  if (has("intervalValue")) {
+    const parsedIntervalValue = Number(source.intervalValue);
+    if (!Number.isFinite(parsedIntervalValue) || parsedIntervalValue < 1 || parsedIntervalValue > 1000) {
+      return { ok: false, error: "تعداد تکرار باید عددی بین ۱ تا ۱۰۰۰ باشد." };
+    }
+    data.intervalValue = Math.round(parsedIntervalValue);
+  }
+
+  if (has("requiresNote")) {
+    data.requiresNote = Boolean(source.requiresNote);
+  }
+
+  if (has("vitalType")) {
+    data.vitalType = source.vitalType ? String(source.vitalType) : null;
+  }
+
+  if (has("mealRelation")) {
+    data.mealRelation = source.mealRelation ? String(source.mealRelation) : null;
+  }
+
+  if (has("daysOfWeek")) {
+    data.daysOfWeek =
+      typeof source.daysOfWeek === "string" && source.daysOfWeek.trim()
+        ? source.daysOfWeek.trim()
+        : "ALL";
+  }
+
+  if (has("rulesJson")) {
+    if (source.rulesJson === null || source.rulesJson === undefined || !String(source.rulesJson).trim()) {
+      data.rulesJson = null;
+    } else {
+      const rawRules =
+        typeof source.rulesJson === "string" ? source.rulesJson : JSON.stringify(source.rulesJson);
+      try {
+        JSON.parse(rawRules);
+        data.rulesJson = rawRules;
+      } catch {
+        return { ok: false, error: "تنظیمات زمان‌بندی فعالیت نامعتبر است." };
+      }
+    }
+  }
+
+  return { ok: true, data };
+}
+
+/** Shared cross-field guard for a start/end pair. */
+function invalidDateOrder(start: Date | null | undefined, end: Date | null | undefined): boolean {
+  return Boolean(start && end && end.getTime() <= start.getTime());
 }
 
 function prismaErrorResponse(error: unknown) {
@@ -158,6 +250,7 @@ export async function POST(request: NextRequest) {
       itemType,
       targetTime,
       times,
+      blocks,
       startDate,
       intervalUnit = "DAYS",
       intervalValue = 1,
@@ -184,33 +277,27 @@ export async function POST(request: NextRequest) {
     if (!SCHEDULE_CATEGORIES.includes(category)) {
       return badRequest("دسته‌بندی فعالیت نامعتبر است.");
     }
-    // P3: a multi-time block posts every clock time in `times`; the legacy
-    // single-time payload keeps using `targetTime` and creates no group.
-    const requestedTimes = Array.isArray(times) ? times : [];
-    const scheduleTimes: string[] = [];
-    if (requestedTimes.length > 0) {
-      for (const rawTime of requestedTimes) {
-        const cleanTime = normalizeTargetTime(rawTime);
-        if (!cleanTime) {
-          return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
-        }
-        scheduleTimes.push(cleanTime);
+    // P4: `blocks` carries the full per-time fields. The legacy `times` and
+    // single `targetTime` payloads stay supported for older clients.
+    const rawBlocks: unknown[] | null = Array.isArray(blocks) ? blocks : null;
+    const rawBlockInputs: Record<string, unknown>[] = [];
+    if (rawBlocks) {
+      if (rawBlocks.length === 0) {
+        return badRequest("حداقل یک زمان اجرا لازم است.");
       }
-      if (new Set(scheduleTimes).size !== scheduleTimes.length) {
-        return badRequest("ساعت‌های انجام نباید تکراری باشند.");
+      for (const rawBlock of rawBlocks) {
+        if (!rawBlock || typeof rawBlock !== "object") {
+          return badRequest("بلوک زمانی نامعتبر است.");
+        }
+        rawBlockInputs.push(rawBlock as Record<string, unknown>);
+      }
+    } else if (Array.isArray(times) && times.length > 0) {
+      for (const rawTime of times) {
+        rawBlockInputs.push({ targetTime: rawTime });
       }
     } else {
-      const cleanTargetTime = normalizeTargetTime(targetTime);
-      if (!cleanTargetTime) {
-        return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
-      }
-      scheduleTimes.push(cleanTargetTime);
+      rawBlockInputs.push({ targetTime });
     }
-
-    // One server-generated group id for all rows of a multi-time block. A
-    // single block stays ungrouped (backward compatible); a client-supplied
-    // groupId is never trusted.
-    const sharedGroupId = scheduleTimes.length > 1 ? randomUUID() : null;
     if (!INTERVAL_UNITS.includes(String(intervalUnit))) {
       return badRequest("بازه تکرار فعالیت نامعتبر است.");
     }
@@ -245,6 +332,68 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Resolve every block: per-block timing fields override the shared
+    // defaults, while omitted fields inherit the shared payload.
+    const scheduleBlocks: Array<Record<string, any>> = [];
+    for (const rawBlock of rawBlockInputs) {
+      const parsedBlock = parseTimingFields(rawBlock);
+      if (!parsedBlock.ok) return badRequest(parsedBlock.error);
+      const blockData = parsedBlock.data;
+      if (!blockData.targetTime) {
+        return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
+      }
+
+      const blockStartDate: Date =
+        "startDate" in blockData ? blockData.startDate : parsedStartDate;
+      const blockEndDate: Date | null =
+        "endDate" in blockData ? blockData.endDate : parsedEndDate;
+      if (invalidDateOrder(blockStartDate, blockEndDate)) {
+        return badRequest("تاریخ پایان باید بعد از تاریخ شروع باشد.");
+      }
+
+      scheduleBlocks.push({
+        targetTime: blockData.targetTime,
+        startDate: blockStartDate,
+        endDate: blockEndDate,
+        intervalUnit:
+          "intervalUnit" in blockData ? blockData.intervalUnit : intervalUnit,
+        intervalValue:
+          "intervalValue" in blockData
+            ? blockData.intervalValue
+            : Math.round(parsedIntervalValue),
+        requiresNote:
+          "requiresNote" in blockData ? blockData.requiresNote : Boolean(requiresNote),
+        vitalType: "vitalType" in blockData ? blockData.vitalType : (vitalType || null),
+        mealRelation:
+          "mealRelation" in blockData ? blockData.mealRelation : (mealRelation || null),
+        daysOfWeek:
+          "daysOfWeek" in blockData
+            ? blockData.daysOfWeek
+            : (typeof daysOfWeek === "string" && daysOfWeek.trim() ? daysOfWeek.trim() : "ALL"),
+        rulesJson: "rulesJson" in blockData ? blockData.rulesJson : cleanRulesJson,
+      });
+    }
+
+    // Same-time blocks are allowed when their weekday set or interval differs;
+    // only an identical time+days+interval combination is a duplicate.
+    if (
+      findDuplicateTimingSignature(
+        scheduleBlocks.map((block) => ({
+          targetTime: String(block.targetTime),
+          daysOfWeek: block.daysOfWeek,
+          intervalUnit: block.intervalUnit,
+          intervalValue: block.intervalValue,
+        }))
+      ) !== null
+    ) {
+      return badRequest("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد.");
+    }
+
+    // One server-generated group id for all rows of a multi-time block. A
+    // single block stays ungrouped (backward compatible); a client-supplied
+    // groupId is never trusted.
+    const sharedGroupId = scheduleBlocks.length > 1 ? randomUUID() : null;
+
     // Verify linked medication is active
     if (medicationId) {
       const linkedMed = await prisma.medication.findUnique({ where: { id: medicationId } });
@@ -278,24 +427,16 @@ export async function POST(request: NextRequest) {
         title: title.trim(),
         category,
         itemType: itemType || (category === "medication" ? "medication" : "routine_task"),
-        startDate: parsedStartDate,
-        intervalUnit,
-        intervalValue: Math.round(parsedIntervalValue),
-        endDate: parsedEndDate,
-        requiresNote: Boolean(requiresNote),
-        vitalType: vitalType || null,
-        mealRelation: mealRelation || null,
-        daysOfWeek: typeof daysOfWeek === "string" && daysOfWeek.trim() ? daysOfWeek.trim() : "ALL",
         medicationId: medicationId || null,
-        rulesJson: cleanRulesJson,
         isActive: true,
         groupId: sharedGroupId,
       };
 
-      // All rows of the block are created inside this same transaction.
-      for (const time of scheduleTimes) {
+      // Every block carries its own time, start/end date, interval, weekdays,
+      // meal relation and rules; the whole block set commits atomically.
+      for (const block of scheduleBlocks) {
         const row = await tx.schedule.create({
-          data: { ...sharedData, targetTime: time },
+          data: { ...sharedData, ...block, targetTime: block.targetTime },
           include: {
             medication: true,
           },
@@ -418,26 +559,24 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "تسک یافت نشد." }, { status: 404 });
     }
 
-    // P3 group edits: `blocks` carries one entry per time slot. Entries with an
-    // id are updated, entries without an id are created and members missing
-    // from the list are deleted. The field whitelist below stays untouched.
+    // P4 group edits: `blocks` carries one entry per time slot, each with its
+    // own full timing fields. Entries with an id are updated, entries without
+    // an id are created and members missing from the list are deleted.
     const rawBlocks: unknown[] | null = Array.isArray(body.blocks) ? body.blocks : null;
-    const hasBlocks = Boolean(rawBlocks && rawBlocks.length > 0);
-    let parsedBlocks: Array<{ id: string | null; targetTime: string }> | null = null;
-    if (rawBlocks && hasBlocks) {
+    if (rawBlocks && rawBlocks.length === 0) {
+      return badRequest("حداقل یک بلوک زمانی لازم است.");
+    }
+    let parsedBlocks: Array<{ id: string | null; data: Record<string, any> }> | null = null;
+    if (rawBlocks) {
       const seenBlockIds = new Set<string>();
-      const seenBlockTimes = new Set<string>();
       parsedBlocks = [];
       for (const rawBlock of rawBlocks) {
         const block = rawBlock && typeof rawBlock === "object" ? (rawBlock as Record<string, unknown>) : {};
-        const cleanBlockTime = normalizeTargetTime(block.targetTime);
-        if (!cleanBlockTime) {
+        const parsedBlock = parseTimingFields(block);
+        if (!parsedBlock.ok) return badRequest(parsedBlock.error);
+        if (!parsedBlock.data.targetTime) {
           return badRequest("ساعت انجام باید در قالب HH:MM باشد.");
         }
-        if (seenBlockTimes.has(cleanBlockTime)) {
-          return badRequest("ساعت‌های انجام نباید تکراری باشند.");
-        }
-        seenBlockTimes.add(cleanBlockTime);
         const blockId = typeof block.id === "string" && block.id.trim() ? block.id.trim() : null;
         if (blockId) {
           if (seenBlockIds.has(blockId)) {
@@ -445,7 +584,7 @@ export async function PATCH(request: NextRequest) {
           }
           seenBlockIds.add(blockId);
         }
-        parsedBlocks.push({ id: blockId, targetTime: cleanBlockTime });
+        parsedBlocks.push({ id: blockId, data: parsedBlock.data });
       }
     }
 
@@ -608,6 +747,7 @@ export async function PATCH(request: NextRequest) {
             orderBy: { targetTime: "asc" },
           })
         : [existingSchedule];
+      const groupRowsById = new Map(groupRows.map((row) => [row.id, row]));
       const memberIds = new Set(groupRows.map((row) => row.id));
       for (const block of parsedBlocks) {
         if (block.id && !memberIds.has(block.id)) {
@@ -642,6 +782,58 @@ export async function PATCH(request: NextRequest) {
         groupId,
       };
 
+      // Per-block date guard: each block may override the shared start/end, so
+      // validate the effective pair for that row (stored row for existing
+      // blocks, inherited create base for new blocks).
+      for (const block of parsedBlocks) {
+        const storedRow = block.id ? groupRowsById.get(block.id) : undefined;
+        const effectiveStart: Date | null =
+          block.data.startDate ??
+          data.startDate ??
+          storedRow?.startDate ??
+          createBase.startDate;
+        const effectiveEnd: Date | null =
+          "endDate" in block.data
+            ? block.data.endDate
+            : ("endDate" in data
+                ? data.endDate
+                : (storedRow ? storedRow.endDate : createBase.endDate));
+        if (invalidDateOrder(effectiveStart, effectiveEnd)) {
+          return badRequest("تاریخ پایان باید بعد از تاریخ شروع باشد.");
+        }
+      }
+
+      // Same-time blocks are allowed when their weekday set or interval differs.
+      // Resolve each block's effective signature (block override -> shared
+      // payload -> stored row -> inherited create base) before writing.
+      const effectiveSignatures = parsedBlocks.map((block) => {
+        const storedRow = block.id ? groupRowsById.get(block.id) : undefined;
+        return {
+          targetTime: block.data.targetTime,
+          daysOfWeek:
+            "daysOfWeek" in block.data
+              ? block.data.daysOfWeek
+              : ("daysOfWeek" in data
+                  ? data.daysOfWeek
+                  : (storedRow ? storedRow.daysOfWeek : createBase.daysOfWeek)),
+          intervalUnit:
+            "intervalUnit" in block.data
+              ? block.data.intervalUnit
+              : ("intervalUnit" in data
+                  ? data.intervalUnit
+                  : (storedRow ? storedRow.intervalUnit : createBase.intervalUnit)),
+          intervalValue:
+            "intervalValue" in block.data
+              ? block.data.intervalValue
+              : ("intervalValue" in data
+                  ? data.intervalValue
+                  : (storedRow ? storedRow.intervalValue : createBase.intervalValue)),
+        };
+      });
+      if (findDuplicateTimingSignature(effectiveSignatures) !== null) {
+        return badRequest("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد.");
+      }
+
       const groupSchedules = await prisma.$transaction(async (tx) => {
         const rows: any[] = [];
         for (const block of parsedBlocks) {
@@ -649,14 +841,20 @@ export async function PATCH(request: NextRequest) {
             rows.push(
               await tx.schedule.update({
                 where: { id: block.id },
-                data: { ...data, targetTime: block.targetTime, groupId },
+                data: { ...data, ...block.data, groupId },
                 include: { medication: true },
               })
             );
           } else {
             rows.push(
               await tx.schedule.create({
-                data: { ...createBase, ...data, targetTime: block.targetTime, groupId },
+                data: {
+                  ...createBase,
+                  ...data,
+                  ...block.data,
+                  targetTime: String(block.data.targetTime),
+                  groupId,
+                },
                 include: { medication: true },
               })
             );
