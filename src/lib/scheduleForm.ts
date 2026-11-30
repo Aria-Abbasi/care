@@ -9,7 +9,7 @@
  * needs.
  */
 
-import { tehranMoment } from "@/lib/jalali";
+import { formatJalaliDate, isValidDate, tehranMoment, toPersianDigits } from "@/lib/jalali";
 
 /** Interval units the form can express. */
 export type ScheduleIntervalUnit = "HOURS" | "DAYS" | "WEEKS";
@@ -582,6 +582,175 @@ export function timingBlockToPayload(
     daysOfWeek: resolveDaysOfWeek(block.selectedDays),
     rulesJson: mealTimingRulesFromBlock(block, mealSlots),
   };
+}
+
+/** Fields read by `formatBlockSummary`; a form block and a stored row both fit. */
+export interface BlockSummarySource {
+  /** Row's own timing mode; a stored rulesJson always wins when present. */
+  timingMode?: string | null;
+  targetTime?: string | null;
+  startDate?: string | Date | null;
+  endDate?: string | Date | null;
+  /** "ONCE" when the block runs a single time (intervalUnit may also be "ONCE"). */
+  repeatMode?: string | null;
+  intervalUnit?: string | null;
+  intervalValue?: number | string | null;
+  /** Stored daysOfWeek string; form blocks pass selectedDays instead. */
+  daysOfWeek?: string | string[] | null;
+  selectedDays?: readonly string[] | null;
+  /** Persisted meal rules: their stored label wins over recomputation. */
+  rulesJson?: string | null;
+  mealSlot?: string | null;
+  mealOffsetRelation?: MealRelationDirection | null;
+  mealOffsetHours?: number | string | null;
+  mealOffsetMinutes?: number | string | null;
+  /** Meal reference slots (label + base time) used to rebuild a meal label. */
+  mealSlots?: MealSlotLike[];
+}
+
+/** "الف، ب و ج" — the Persian list form used in the one-line summary. */
+function joinPersianList(items: string[]): string {
+  const list = items.filter(Boolean);
+  if (list.length <= 1) return list[0] || "";
+  if (list.length === 2) return list[0] + " و " + list[1];
+  return list.slice(0, -1).join("، ") + " و " + list[list.length - 1];
+}
+
+/**
+ * Occurrences of an every-N-hours block, anchored at its own target time — the
+ * exact rule the nurse timeline applies (08:00 + 6h -> 02:00/08:00/14:00/20:00).
+ * Returned in ascending clock order so the summary never looks shuffled.
+ */
+function hourIntervalClockTimes(targetTime: string, intervalHours: number): string[] {
+  const stepMinutes = intervalHours * 60;
+  const [h, m] = normalizeClockTime(targetTime || "08:00").split(":").map(Number);
+  const baseMinutes = (h || 0) * 60 + (m || 0);
+  const firstMinutes = ((baseMinutes % stepMinutes) + stepMinutes) % stepMinutes;
+  const times: string[] = [];
+  for (let mins = firstMinutes; mins < 1440; mins += stepMinutes) {
+    times.push(
+      String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0")
+    );
+  }
+  return times;
+}
+
+/**
+ * Human meal phrase of a meal-relative block ("۱ ساعت بعد از ناهار").
+ *
+ * A persisted row carries its label inside rulesJson; using that stored text
+ * (never the computed clock time) is what keeps an old row from showing a time
+ * that drifted when the meal reference times changed. Form-only blocks have no
+ * rulesJson yet, so their label is rebuilt from their own meal fields.
+ */
+function mealSummaryLabel(source: BlockSummarySource): string | null {
+  const stored = readMealTimingRules(source.rulesJson);
+  const relation = (stored?.relation ||
+    source.mealOffsetRelation ||
+    "AFTER") as MealRelationDirection;
+  const mealSlot = stored?.mealSlot || source.mealSlot || "LUNCH";
+  if (stored?.label) return stored.label;
+  const offsetMinutes = stored
+    ? stored.offsetMinutes
+    : Math.max(
+        0,
+        Math.round(
+          (Number(source.mealOffsetHours) || 0) * 60 + (Number(source.mealOffsetMinutes) || 0)
+        )
+      );
+  const { label } = computeMealRelativeTargetTime(
+    mealSlot,
+    relation,
+    Math.floor(offsetMinutes / 60),
+    offsetMinutes % 60,
+    source.mealSlots || []
+  );
+  return label;
+}
+
+/**
+ * One-line Persian summary of a whole timing block, shared by both forms, the
+ * medication cards and any other surface that must describe a block identically.
+ *
+ * Examples: `هر روز ساعت ۰۸:۰۰ (دائمی)`،
+ * `هر ۶ ساعت: ۰۲:۰۰، ۰۸:۰۰، ۱۴:۰۰، ۲۰:۰۰ (دائمی)`،
+ * `هر روز ۱ ساعت بعد از ناهار (دائمی)`،
+ * `یک‌باره در ۱۴۰۵/۰۹/۱۰ ساعت ۰۸:۰۰`.
+ *
+ * Meal blocks describe the meal relation textually (never a computed clock
+ * time), and "every N hours" blocks list their anchored times only when the
+ * interval divides a day into at most four slots; otherwise the previous
+ * interval phrase is kept. Everything is rendered with Persian digits.
+ */
+export function formatBlockSummary(source: BlockSummarySource): string {
+  const storedMeal = readMealTimingRules(source.rulesJson);
+  const mealTimed =
+    Boolean(storedMeal) || String(source.timingMode || "").toUpperCase() === "MEAL_RELATIVE";
+  const mealLabel = mealTimed ? mealSummaryLabel(source) : null;
+
+  const rawUnit = String(source.intervalUnit || "").trim().toUpperCase();
+  const once =
+    String(source.repeatMode || "").trim().toUpperCase() === "ONCE" || rawUnit === "ONCE";
+  const unit: ScheduleIntervalUnit =
+    rawUnit === "HOURS" || rawUnit === "WEEKS" ? rawUnit : "DAYS";
+  const value = once ? 1 : Math.max(1, Math.round(Number(source.intervalValue) || 1));
+
+  // Stored rows carry daysOfWeek as a string; form blocks carry selectedDays.
+  const dayIdsSource =
+    typeof source.daysOfWeek === "string"
+      ? source.daysOfWeek
+      : Array.isArray(source.daysOfWeek)
+        ? source.daysOfWeek.join(",")
+        : source.selectedDays && source.selectedDays.length > 0
+          ? source.selectedDays.join(",")
+          : "";
+  const selectedDayIds = loadSelectedWeekDays(dayIdsSource);
+  const orderedDayIds = SCHEDULE_WEEK_DAY_IDS.filter((id) => selectedDayIds.includes(id));
+  const allDays =
+    orderedDayIds.length === SCHEDULE_WEEK_DAY_IDS.length &&
+    SCHEDULE_WEEK_DAY_IDS.every((id) => selectedDayIds.includes(id));
+  const daySuffix = allDays ? "" : " (روزهای " + joinPersianList(orderedDayIds) + ")";
+
+  const fixedTime = normalizeClockTime(source.targetTime || "08:00");
+  const timeClause = mealLabel ? mealLabel : "ساعت " + fixedTime;
+
+  // A "whole day split into few slots" interval is clearer as explicit times.
+  const hourTimes =
+    !once && !mealTimed && unit === "HOURS" && 24 % value === 0 && 24 / value <= 4
+      ? hourIntervalClockTimes(fixedTime, value)
+      : null;
+
+  let text: string;
+  if (once) {
+    const startStr =
+      source.startDate && isValidDate(source.startDate) ? formatJalaliDate(source.startDate) : "";
+    text = (startStr ? "یک‌باره در " + startStr : "یک‌باره") + " " + timeClause;
+  } else if (hourTimes) {
+    text = "هر " + value + " ساعت: " + hourTimes.join("، ") + daySuffix;
+  } else if (unit === "HOURS") {
+    // Keep the historical interval phrase when the slots cannot be listed.
+    text = "هر " + value + " ساعت یک‌بار (از " + fixedTime + ")" + daySuffix;
+  } else {
+    const frequency =
+      unit === "WEEKS"
+        ? value === 1
+          ? "هفتگی"
+          : "هر " + value + " هفته یک‌بار"
+        : value === 1
+          ? "هر روز"
+          : "هر " + value + " روز یک‌بار";
+    if (allDays) text = frequency + " " + timeClause;
+    else if (unit === "DAYS" && value === 1)
+      text = "روزهای " + joinPersianList(orderedDayIds) + " " + timeClause;
+    else text = frequency + daySuffix + " " + timeClause;
+  }
+
+  const endStr =
+    source.endDate && isValidDate(source.endDate) ? formatJalaliDate(source.endDate) : "";
+  if (endStr) text += " تا " + endStr;
+  else if (!once) text += " (دائمی)";
+
+  return toPersianDigits(text);
 }
 
 /** Minimal timing shape used by the duplicate-block rule. */

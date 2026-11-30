@@ -10,7 +10,7 @@ import {
 import { formatMedName, formatMedCode } from "@/lib/medicationCode";
 import {
   toPersianDigits, toEnglishDigits, formatJalaliDate, formatJalaliDateTime,
-  formatJalaliFromNow, formatRecurrenceText, getJalaliToday
+  formatJalaliFromNow, getJalaliToday
 } from "@/lib/jalali";
 import {
   SCHEDULE_WEEK_DAYS,
@@ -18,6 +18,8 @@ import {
   buildTehranEndOfDay,
   computeMealRelativeTargetTime,
   findDuplicateTimingSignature,
+  formatBlockSummary,
+  readMealTimingRules,
   loadIntervalFromSchedule,
   loadSelectedWeekDays,
   normalizeClockTime,
@@ -266,17 +268,6 @@ function convertEditableToApiPayload(
     rulesJson,
     requiresNote: Boolean(s.requiresNote),
   };
-}
-
-function getSchedSentence(s: EditableMedSchedule, slotsList: MealSlotItem[]) {
-  const payload = convertEditableToApiPayload(s, "دارو", null, slotsList);
-  return formatRecurrenceText(
-    payload.intervalUnit,
-    payload.intervalValue,
-    payload.targetTime,
-    payload.endDate ? new Date(payload.endDate) : null,
-    new Date(payload.startDate)
-  );
 }
 
 interface Medication {
@@ -1261,22 +1252,30 @@ export default function AdminMedicationsPage() {
                         )}
 
                         {med.schedules && med.schedules.length > 0 && (
-                          <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                          <div className="flex items-start gap-1.5 flex-wrap pt-1">
                             <span className="text-xs font-bold text-slate-500 dark:text-slate-400">زمان‌بندی:</span>
-                            {med.schedules.map((sc) => (
-                              <span
-                                key={sc.id}
-                                className="px-2 py-0.5 rounded-lg bg-care-50 dark:bg-emerald-950/40 text-care-800 dark:text-emerald-300 border border-care-200 dark:border-emerald-800 text-xs font-bold flex items-center gap-1"
-                              >
-                                <CalendarClock className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                                <span>ساعت {toPersianDigits(sc.targetTime)}</span>
-                                {sc.intervalUnit && (
-                                  <span className="text-xs opacity-75">
-                                    ({sc.intervalUnit === "HOURS" ? `هر ${toPersianDigits(sc.intervalValue)}س` : "روزانه"})
+                            {med.schedules.map((sc) => {
+                              // Meal rows describe their relation textually (stored
+                              // label), never a computed clock time.
+                              const mealTimed = Boolean(readMealTimingRules(sc.rulesJson));
+                              return (
+                                <span
+                                  key={sc.id}
+                                  className="max-w-full px-2 py-0.5 rounded-lg bg-care-50 dark:bg-emerald-950/40 text-care-800 dark:text-emerald-300 border border-care-200 dark:border-emerald-800 text-xs font-bold flex items-start gap-1 whitespace-normal break-words"
+                                >
+                                  <CalendarClock className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                  {mealTimed && (
+                                    <span className="inline-flex items-center gap-0.5 px-1 mt-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-700 text-[10px] font-black shrink-0">
+                                      <Utensils className="w-2.5 h-2.5" />
+                                      وعده
+                                    </span>
+                                  )}
+                                  <span className="leading-relaxed">
+                                    {formatBlockSummary({ ...sc, mealSlots: effectiveMealSlots(mealSlots) })}
                                   </span>
-                                )}
-                              </span>
-                            ))}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -2101,11 +2100,6 @@ export default function AdminMedicationsPage() {
                                   پرستار هنگام ثبت این تسک باید یادداشت / گزارش وضعیت وارد کند
                                 </span>
                               </label>
-
-                              <div className="text-xs font-bold text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5 pt-1 bg-indigo-50/50 dark:bg-indigo-950/20 p-2 rounded-xl">
-                                <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                                <span>خلاصه نوبت: {getSchedSentence(s, mealSlots)}</span>
-                              </div>
                             </div>
                           }
                         />

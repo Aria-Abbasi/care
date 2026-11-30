@@ -10,7 +10,25 @@ import {
   Calendar, CheckCircle, ShieldAlert, Sparkles, RefreshCw, Eye, Image as ImageIcon,
   FolderArchive, ChevronRight, ChevronLeft, X, Filter, Loader2, Package, Pill, User
 } from "lucide-react";
-import { toPersianDigits, formatJalaliDateTime } from "@/lib/jalali";
+import {
+  toPersianDigits, toEnglishDigits, formatJalaliDate, formatJalaliDateTime, isValidDate
+} from "@/lib/jalali";
+
+/**
+ * Purchase dates are stored in two shapes: a Jalali value ("۱۴۰۵/۰۹/۱۰", the
+ * restock form's default) or a Gregorian "YYYY-MM-DD" date-input value. A stored
+ * Jalali value is shown as-is; a Gregorian one is converted; an unparseable
+ * string never reaches moment's "Invalid date" text.
+ */
+function formatPurchaseDate(value?: string | null): string {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const latin = toEnglishDigits(raw);
+  if (/^1[34]\d{2}[/-]\d{1,2}[/-]\d{1,2}$/.test(latin)) {
+    return toPersianDigits(latin);
+  }
+  return isValidDate(raw) ? formatJalaliDate(raw) : "—";
+}
 
 interface AnalyticsData {
   range: string;
@@ -687,7 +705,9 @@ export default function AdminDashboardPage() {
                     </div>
                   )}
                   <div className="font-mono text-[11px]">
-                    {purchase.purchaseDate ? `تاریخ خرید: ${purchase.purchaseDate}` : formatJalaliDateTime(purchase.createdAt)}
+                    {purchase.purchaseDate
+                      ? `تاریخ خرید: ${formatPurchaseDate(purchase.purchaseDate)}`
+                      : formatJalaliDateTime(purchase.createdAt)}
                   </div>
                 </div>
               </div>

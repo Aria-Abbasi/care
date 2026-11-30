@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import {
   CheckCircle2, Clock, Pill, Check,
   AlertCircle, Droplets, Activity, Heart, RefreshCw, ListFilter, Sparkles,
-  FileText, X, Stethoscope, Timer, Smile, Camera, HeartPulse, RotateCcw, Edit3
+  FileText, X, Stethoscope, Timer, Smile, Camera, HeartPulse, RotateCcw, Edit3, Utensils
 } from "lucide-react";
 import { toPersianDigits, formatJalaliTime } from "@/lib/jalali";
 import QuickActionFAB, { ActiveActionTrigger, QuickModalType } from "@/components/nurse/QuickActionFAB";
@@ -30,6 +30,10 @@ interface ScheduleItem {
   } | null;
   requiresNote?: boolean;
   vitalType?: string | null;
+  /** Per-row timing rules; carries the row's own MEAL_RELATIVE mode. */
+  rulesJson?: string | null;
+  /** Stored meal phrase ("۱ ساعت بعد از ناهار") for a meal-relative row. */
+  mealRelativeLabel?: string | null;
   isCompleted: boolean;
   completedAt?: string | null;
   completedBy?: string | null;
@@ -84,6 +88,25 @@ const MEAL_TAG_LABELS: Record<string, string> = {
 function mealTagLabel(tag?: string | null): string {
   if (!tag) return "بدون نوبت";
   return MEAL_TAG_LABELS[tag] || tag;
+}
+
+/**
+ * Small meal badge rendered next to a scheduled time. It shows the row's stored
+ * meal phrase (e.g. "۱ ساعت بعد از ناهار") in Persian digits and never a
+ * computed clock time, so the time badge itself stays untouched.
+ */
+function MealTimingBadge({ label }: { label?: string | null }) {
+  const text = toPersianDigits(String(label || "").trim());
+  if (!text) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 text-[10px] font-bold shrink-0 max-w-36 leading-tight"
+      title={text}
+    >
+      <Utensils className="w-3 h-3 shrink-0" />
+      <span className="truncate">{text}</span>
+    </span>
+  );
 }
 
 const VITAL_META: Record<string, {
@@ -1058,6 +1081,7 @@ export default function NurseTimelinePage() {
                       >
                         {toPersianDigits(item.targetTime)}
                       </button>
+                      <MealTimingBadge label={item.mealRelativeLabel} />
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1107,6 +1131,7 @@ export default function NurseTimelinePage() {
                       >
                         {toPersianDigits(item.targetTime)}
                       </button>
+                      <MealTimingBadge label={item.mealRelativeLabel} />
 
                       <div className="min-w-0 flex-1">
                         {/* Line 1: [کد دارو] نام دارو یا عنوان فعالیت */}

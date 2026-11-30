@@ -1,9 +1,10 @@
 "use client";
 
-import { CalendarDays, Clock, Repeat, Trash2, Utensils } from "lucide-react";
-import { toPersianDigits } from "@/lib/jalali";
+import { CalendarDays, Clock, Repeat, Sparkles, Trash2, Utensils } from "lucide-react";
+import { formatJalaliDate, toPersianDigits } from "@/lib/jalali";
 import {
   computeMealRelativeTargetTime,
+  formatBlockSummary,
   SCHEDULE_WEEK_DAYS,
   type MealRelationDirection,
   type MealSlotLike,
@@ -80,6 +81,8 @@ export function TimingBlock({
     availableMealSlots
   );
   const displayedTime = mealRelative ? mealComputation.time : value.targetTime;
+  // One shared one-line description, rendered under every block in both forms.
+  const blockSummary = formatBlockSummary({ ...value, mealSlots: availableMealSlots });
 
   /** Patch this block's meal fields and keep its derived clock time in sync. */
   function changeMealFields(patch: Partial<ScheduleTimingBlock>) {
@@ -305,6 +308,10 @@ export function TimingBlock({
               className="w-full min-h-9 pl-3 pr-9 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-care-500 disabled:opacity-50"
             />
           </div>
+          {/* Live Jalali hint: the raw input value is Gregorian. */}
+          <p className="mt-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+            تاریخ شمسی: {value.startDate ? formatJalaliDate(value.startDate) : "—"}
+          </p>
         </div>
       </div>
 
@@ -405,6 +412,10 @@ export function TimingBlock({
             aria-label={`تاریخ پایان نوبت ${blockNumber}`}
             className="w-full min-h-9 px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold text-xs focus:outline-none focus:border-amber-500 disabled:opacity-50"
           />
+          {/* Live Jalali hint: the raw input value is Gregorian. */}
+          <p className="text-[10px] font-bold text-amber-800/90 dark:text-amber-400/90">
+            تاریخ شمسی: {value.endDate ? formatJalaliDate(value.endDate) : "—"}
+          </p>
           <p className="text-[10px] font-bold text-amber-800/90 dark:text-amber-400/90 leading-relaxed">
             اگر خالی بماند، نوبت تا زمان غیرفعال‌سازی ادامه دارد.
           </p>
@@ -447,6 +458,15 @@ export function TimingBlock({
         <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
           با انتخاب هر ۷ روز، نوبت به صورت «هر روز» ذخیره می‌شود.
         </p>
+      </div>
+
+      {/* Shared one-line summary of this block (same helper everywhere). */}
+      <div className="flex items-start gap-1.5 p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-900/50 text-[11px] font-bold text-indigo-950 dark:text-indigo-200">
+        <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+        <span className="leading-relaxed">
+          <span className="font-black">خلاصه نوبت {blockNumber}: </span>
+          {blockSummary}
+        </span>
       </div>
 
       {footer}
