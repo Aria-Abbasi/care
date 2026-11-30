@@ -1081,7 +1081,6 @@ export default function NurseTimelinePage() {
                       >
                         {toPersianDigits(item.targetTime)}
                       </button>
-                      <MealTimingBadge label={item.mealRelativeLabel} />
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1091,6 +1090,7 @@ export default function NurseTimelinePage() {
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-100 dark:bg-teal-950 text-teal-900 dark:text-teal-200 border border-teal-300">
                             مراقبت DVT
                           </span>
+                          <MealTimingBadge label={item.mealRelativeLabel} />
                           {isOverdue && (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-200 border border-amber-300">
                               موعد گذشته
@@ -1131,7 +1131,6 @@ export default function NurseTimelinePage() {
                       >
                         {toPersianDigits(item.targetTime)}
                       </button>
-                      <MealTimingBadge label={item.mealRelativeLabel} />
 
                       <div className="min-w-0 flex-1">
                         {/* Line 1: [کد دارو] نام دارو یا عنوان فعالیت */}
@@ -1144,6 +1143,7 @@ export default function NurseTimelinePage() {
                           <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 leading-snug line-clamp-2 break-words">
                             {item.title}
                           </h2>
+                          <MealTimingBadge label={item.mealRelativeLabel} />
 
                           {isOverdue && (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-900 dark:text-amber-200 border border-amber-300">
