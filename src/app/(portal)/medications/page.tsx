@@ -31,6 +31,7 @@ import {
   type ScheduleTimingBlock,
 } from "@/lib/scheduleForm";
 import TimingBlock from "@/components/admin/TimingBlock";
+import JalaliDatePicker from "@/components/JalaliDatePicker";
 
 interface MealSlotItem {
   id: string;
@@ -1578,11 +1579,11 @@ export default function AdminMedicationsPage() {
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   تاریخ فعال‌سازی مجدد:
                 </label>
-                <input
-                  type="date"
+                <JalaliDatePicker
                   value={reactivateDate}
-                  onChange={(e) => setReactivateDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none"
+                  onChange={setReactivateDate}
+                  ariaLabel="تاریخ فعال‌سازی مجدد"
+                  placeholder="انتخاب تاریخ"
                 />
               </div>
 
@@ -1733,11 +1734,11 @@ export default function AdminMedicationsPage() {
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                     تاریخ اعمال توقف:
                   </label>
-                  <input
-                    type="date"
+                  <JalaliDatePicker
                     value={stopDate}
-                    onChange={(e) => setStopDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none"
+                    onChange={setStopDate}
+                    ariaLabel="تاریخ اعمال توقف"
+                    placeholder="انتخاب تاریخ"
                   />
                 </div>
               </div>
@@ -1971,11 +1972,11 @@ export default function AdminMedicationsPage() {
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       تاریخ تجویز نسخه:
                     </label>
-                    <input
-                      type="date"
+                    <JalaliDatePicker
                       value={activityPrescribedAt}
-                      onChange={(e) => setActivityPrescribedAt(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none"
+                      onChange={setActivityPrescribedAt}
+                      ariaLabel="تاریخ تجویز نسخه"
+                      placeholder="انتخاب تاریخ"
                     />
                   </div>
                 </div>

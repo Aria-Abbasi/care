@@ -1,7 +1,8 @@
 "use client";
 
-import { CalendarDays, Clock, Repeat, Sparkles, Trash2, Utensils } from "lucide-react";
-import { formatJalaliDate, toPersianDigits } from "@/lib/jalali";
+import { Clock, Repeat, Sparkles, Trash2, Utensils } from "lucide-react";
+import { toPersianDigits } from "@/lib/jalali";
+import JalaliDatePicker from "@/components/JalaliDatePicker";
 import {
   computeMealRelativeTargetTime,
   formatBlockSummary,
@@ -296,22 +297,14 @@ export function TimingBlock({
           <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300 mb-1">
             تاریخ شروع (دلخواه): <span className="text-rose-500">*</span>
           </label>
-          <div className="relative">
-            <CalendarDays className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-            <input
-              type="date"
-              required
-              disabled={disabled}
-              value={value.startDate}
-              onChange={(e) => onChange({ startDate: e.target.value })}
-              aria-label={`تاریخ شروع نوبت ${blockNumber}`}
-              className="w-full min-h-9 pl-3 pr-9 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-care-500 disabled:opacity-50"
-            />
-          </div>
-          {/* Live Jalali hint: the raw input value is Gregorian. */}
-          <p className="mt-1 text-[10px] font-bold text-slate-500 dark:text-slate-400">
-            تاریخ شمسی: {value.startDate ? formatJalaliDate(value.startDate) : "—"}
-          </p>
+          <JalaliDatePicker
+            value={value.startDate}
+            onChange={(startDate) => onChange({ startDate })}
+            disabled={disabled}
+            required
+            ariaLabel={`تاریخ شروع نوبت ${blockNumber}`}
+            placeholder="انتخاب تاریخ شروع"
+          />
         </div>
       </div>
 
@@ -404,18 +397,13 @@ export function TimingBlock({
               {value.endDate ? "محدود" : "دائمی"}
             </span>
           </div>
-          <input
-            type="date"
-            disabled={disabled}
+          <JalaliDatePicker
             value={value.endDate}
-            onChange={(e) => onChange({ endDate: e.target.value })}
-            aria-label={`تاریخ پایان نوبت ${blockNumber}`}
-            className="w-full min-h-9 px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold text-xs focus:outline-none focus:border-amber-500 disabled:opacity-50"
+            onChange={(endDate) => onChange({ endDate })}
+            disabled={disabled}
+            ariaLabel={`تاریخ پایان نوبت ${blockNumber}`}
+            placeholder="بدون پایان (خالی)"
           />
-          {/* Live Jalali hint: the raw input value is Gregorian. */}
-          <p className="text-[10px] font-bold text-amber-800/90 dark:text-amber-400/90">
-            تاریخ شمسی: {value.endDate ? formatJalaliDate(value.endDate) : "—"}
-          </p>
           <p className="text-[10px] font-bold text-amber-800/90 dark:text-amber-400/90 leading-relaxed">
             اگر خالی بماند، نوبت تا زمان غیرفعال‌سازی ادامه دارد.
           </p>
