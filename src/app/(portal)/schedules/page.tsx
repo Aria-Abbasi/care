@@ -13,6 +13,7 @@ import {
 import {
   createTimingBlock,
   findDuplicateTimingSignature,
+  formatBlockSummary,
   normalizeClockTime,
   timingBlockFromSchedule,
   timingBlockToPayload,
@@ -91,6 +92,25 @@ interface ScheduleGroup {
   groupId: string | null;
   rows: ScheduleItem[];
   primary: ScheduleItem;
+}
+
+/**
+ * One compact summary line for a stored block, built at render time from that
+ * row’s own timing fields (meal text for meal-relative blocks, the explicit
+ * time list for fixed ones). The persisted `recurrenceText` is left untouched
+ * and keeps powering the search filter only.
+ */
+function scheduleBlockSummary(row: ScheduleItem, mealSlots: MealSlotItem[]): string {
+  return formatBlockSummary({
+    targetTime: row.targetTime,
+    startDate: row.startDate,
+    endDate: row.endDate,
+    intervalUnit: row.intervalUnit,
+    intervalValue: row.intervalValue,
+    daysOfWeek: row.daysOfWeek,
+    rulesJson: row.rulesJson,
+    mealSlots,
+  });
 }
 
 export default function AdminSchedulesPage() {
@@ -1147,6 +1167,11 @@ export default function AdminSchedulesPage() {
               0
             );
             const groupHasCompletion = groupRows.some((row) => row.isCompletedToday);
+            // One summary line per member block, from each row’s own data.
+            const blockSummaryLines = groupRows.map((row) => ({
+              id: row.id,
+              text: scheduleBlockSummary(row, mealSlots),
+            }));
 
             return (
               <div
@@ -1236,12 +1261,17 @@ export default function AdminSchedulesPage() {
                         )}
                       </div>
 
-                      {/* Recurrence sentence */}
+                      {/* Recurrence: one compact line per block (grouped cards
+                          list every member, single cards list their one block) */}
                       <div className="mt-1 flex items-center gap-2 text-xs font-bold text-care-800 dark:text-emerald-400 flex-wrap">
-                        <span className="flex items-center gap-1">
-                          <RefreshCw className="w-3 h-3 text-care-600 dark:text-emerald-400" />
-                          {s.recurrenceText}
-                        </span>
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          {blockSummaryLines.map((line) => (
+                            <span key={line.id} className="flex items-start gap-1 leading-relaxed">
+                              <RefreshCw className="w-3 h-3 mt-0.5 shrink-0 text-care-600 dark:text-emerald-400" />
+                              <span className="break-words">{line.text}</span>
+                            </span>
+                          ))}
+                        </div>
 
                         {groupHasCompletion && (
                           <span className="text-emerald-700 dark:text-emerald-400 flex items-center gap-1 text-[11px]">
