@@ -70,6 +70,7 @@ interface ScheduleItem {
 
 interface EditableMedSchedule {
   id?: string;
+  clientKey?: string;
   groupId?: string | null;
   title?: string;
   category: string;
@@ -128,6 +129,7 @@ function createDefaultMedSchedule(index = 0): EditableMedSchedule {
   const defaultTimes = ["08:00", "14:00", "20:00", "23:00"];
 
   return {
+    clientKey: `new-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`,
     category: "medication",
     timingMode: "FIXED",
     targetTime: defaultTimes[index % defaultTimes.length],
@@ -424,7 +426,7 @@ export default function AdminMedicationsPage() {
   const [activityDoctorName, setActivityDoctorName] = useState("");
   const [activityPrescribedAt, setActivityPrescribedAt] = useState(() => new Date().toISOString().split("T")[0]);
   const [activityNotes, setActivityNotes] = useState("");
-  const [activityReplacePrevious, setActivityReplacePrevious] = useState(true);
+  const [activityReplacePrevious, setActivityReplacePrevious] = useState(false);
   const [activityMedSchedules, setActivityMedSchedules] = useState<EditableMedSchedule[]>([]);
   const [activityDiscontinueOther, setActivityDiscontinueOther] = useState(false);
   const [activitySelectedDiscontinueIds, setActivitySelectedDiscontinueIds] = useState<string[]>([]);
@@ -577,12 +579,12 @@ export default function AdminMedicationsPage() {
     setActivityDoctorName(activeRx?.doctorName || med.doctorName || "");
     setActivityPrescribedAt(new Date().toISOString().split("T")[0]);
     setActivityNotes(activeRx?.notes || med.instructions || "");
-    setActivityReplacePrevious(true);
+    setActivityReplacePrevious(false);
 
     if (med.schedules && med.schedules.length > 0) {
       setActivityMedSchedules(med.schedules.map((s) => convertScheduleToEditable(s, mealSlots)));
     } else {
-      setActivityMedSchedules([createDefaultMedSchedule(0)]);
+      setActivityMedSchedules([]);
     }
 
     setActivityDiscontinueOther(false);
@@ -805,7 +807,7 @@ export default function AdminMedicationsPage() {
       }
 
       const res = await fetch("/api/admin/medications/activity", {
-        method: "POST",
+        method: activityReplacePrevious ? "POST" : "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
@@ -883,7 +885,7 @@ export default function AdminMedicationsPage() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-20 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-2rem)] sm:max-w-md px-5 py-3 rounded-2xl bg-emerald-900/90 backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-start sm:items-center gap-2 border border-emerald-500/40 animate-bounce"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-2rem)] sm:max-w-md px-5 py-3 rounded-2xl bg-emerald-900/90 backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-start sm:items-center gap-2 border border-emerald-500/40 animate-bounce"
         >
           <Check className="w-4 h-4 text-emerald-400 flex-shrink-0" />
           <span className="min-w-0 break-words">{toastMessage}</span>
@@ -2002,7 +2004,7 @@ export default function AdminMedicationsPage() {
                     className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
                   />
                   <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                    نسخه‌ها و نوبت‌های قبلی این دارو غیرفعال و این نسخه جایگزین آنها شود
+                    ثبت به عنوان نسخه جدید و بستن نسخه قبلی
                   </span>
                 </label>
               </div>
@@ -2058,12 +2060,13 @@ export default function AdminMedicationsPage() {
                       };
                       return (
                         <TimingBlock
-                          key={s.id || "act-sched-" + sIdx}
+                          key={s.id || s.clientKey || "act-sched-" + sIdx}
                           value={blockValue}
                           onChange={(patch) => updateActivityScheduleItem(sIdx, patch)}
                           index={sIdx}
                           total={activityMedSchedules.length}
-                          onRemove={activityMedSchedules.length > 1 ? () => removeActivityScheduleItem(sIdx) : undefined}
+                          allowEmpty={true}
+                          onRemove={() => removeActivityScheduleItem(sIdx)}
                           mealSlots={effectiveMealSlots(mealSlots)}
                           timeLabel="ساعت مصرف"
                           extra={

@@ -36,8 +36,9 @@ export interface TimingBlockProps {
   onChange: (patch: Partial<ScheduleTimingBlock>) => void;
   /** Zero-based position inside the form (used for labels). */
   index?: number;
-  /** Number of blocks in the form; a block can be removed only when > 1. */
+  /** Number of blocks in the form; a block can be removed only when > 1 unless allowEmpty is true. */
   total?: number;
+  allowEmpty?: boolean;
   onRemove?: () => void;
   /** Reference meal slots used by this block's own meal-relative mode. */
   mealSlots?: MealSlotLike[];
@@ -63,6 +64,7 @@ export function TimingBlock({
   onChange,
   index = 0,
   total = 1,
+  allowEmpty = false,
   onRemove,
   mealSlots = [],
   timeLabel = "ساعت اجرا",
@@ -71,7 +73,7 @@ export function TimingBlock({
   disabled = false,
 }: TimingBlockProps) {
   const blockNumber = toPersianDigits(index + 1);
-  const canRemove = Boolean(onRemove) && total > 1;
+  const canRemove = Boolean(onRemove) && (allowEmpty || total > 1);
   const availableMealSlots = mealSlots.length > 0 ? mealSlots : FALLBACK_MEAL_SLOTS;
   const mealRelative = value.timingMode === "MEAL_RELATIVE";
   const mealComputation = computeMealRelativeTargetTime(

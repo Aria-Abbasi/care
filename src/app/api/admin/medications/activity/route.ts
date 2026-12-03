@@ -105,6 +105,17 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
     }
 
+    const rawScheduleItems: any[] = Array.isArray(blocks)
+      ? blocks
+      : (Array.isArray(schedules) ? schedules : []);
+
+    if (!medication.isActive && rawScheduleItems.length > 0) {
+      return NextResponse.json(
+        { error: "امکان ثبت یا فعال‌سازی فعالیت برای داروی غیرفعال وجود ندارد. ابتدا وضعیت دارو را به فعال تغییر دهید." },
+        { status: 400 }
+      );
+    }
+
     const hasPrescribedAt =
       prescribedAt !== undefined &&
       prescribedAt !== null &&
@@ -116,111 +127,11 @@ export async function POST(request: NextRequest) {
     const docName = doctorName ? String(doctorName).trim() : null;
     const notesText = notes ? String(notes).trim() : null;
 
-    // "blocks" is the per-time payload from the shared TimingBlock form;
-    // "schedules" remains supported for older clients. Every item takes the
-    // same guards as the schedules API before anything is written.
-    const rawScheduleItems: any[] = Array.isArray(blocks)
-      ? blocks
-      : (Array.isArray(schedules) ? schedules : []);
-    const scheduleItems: any[] = [];
-
-    for (const s of rawScheduleItems) {
-      if (!s || typeof s !== "object" || !s.targetTime) continue;
-
-      const targetTime = String(s.targetTime).trim();
-      if (!SCHEDULE_TIME_REGEX.test(targetTime)) {
-        return NextResponse.json(
-          { error: "ساعت انجام باید در قالب HH:MM باشد." },
-          { status: 400 }
-        );
-      }
-
-      const parsedIntervalValue = Number(s.intervalValue);
-      if (
-        !Number.isFinite(parsedIntervalValue) ||
-        parsedIntervalValue < 1 ||
-        parsedIntervalValue > 1000
-      ) {
-        return NextResponse.json(
-          { error: "تعداد تکرار باید عددی بین ۱ تا ۱۰۰۰ باشد." },
-          { status: 400 }
-        );
-      }
-
-      const intervalUnit = String(s.intervalUnit || "DAYS").trim().toUpperCase();
-      if (!INTERVAL_UNITS.includes(intervalUnit)) {
-        return NextResponse.json(
-          { error: "بازه تکرار فعالیت نامعتبر است." },
-          { status: 400 }
-        );
-      }
-
-      const rawStart =
-        s.startDate === undefined ||
-        s.startDate === null ||
-        String(s.startDate).trim() === ""
-          ? null
-          : s.startDate;
-      const startDate = rawStart ? new Date(rawStart) : rxDate;
-      if (isNaN(startDate.getTime())) {
-        return NextResponse.json({ error: "تاریخ شروع نامعتبر است." }, { status: 400 });
-      }
-
-      const rawEnd =
-        s.endDate === undefined ||
-        s.endDate === null ||
-        String(s.endDate).trim() === ""
-          ? null
-          : s.endDate;
-      const endDate = rawEnd ? new Date(rawEnd) : null;
-      if (endDate && isNaN(endDate.getTime())) {
-        return NextResponse.json({ error: "تاریخ پایان نامعتبر است." }, { status: 400 });
-      }
-      if (endDate && endDate.getTime() <= startDate.getTime()) {
-        return NextResponse.json(
-          { error: "تاریخ پایان باید بعد از تاریخ شروع باشد." },
-          { status: 400 }
-        );
-      }
-
-      // Each entry keeps its OWN timing mode: the stored rulesJson of this
-      // block only, never a value borrowed from a sibling block.
-      const timingModePatch = resolveTimingModePatch(s);
-      if (!timingModePatch.ok) {
-        return NextResponse.json({ error: timingModePatch.error }, { status: 400 });
-      }
-
-      scheduleItems.push({
-        ...s,
-        targetTime,
-        startDateValue: startDate,
-        endDateValue: endDate,
-        intervalUnit,
-        intervalValue: Math.round(parsedIntervalValue),
-        daysOfWeek:
-          typeof s.daysOfWeek === "string" && s.daysOfWeek.trim()
-            ? s.daysOfWeek.trim()
-            : "ALL",
-        rulesJson: timingModePatch.handled ? timingModePatch.rulesJson : (s.rulesJson ?? null),
-      });
+    const validated = validateAndNormalizeScheduleItems(rawScheduleItems, rxDate);
+    if (!validated.ok) {
+      return NextResponse.json({ error: validated.error }, { status: 400 });
     }
-
-    // If the caller sent entries but none survived filtering, do not silently
-    // create a prescription with no schedules.
-    if (rawScheduleItems.length > 0 && scheduleItems.length === 0) {
-      return NextResponse.json(
-        { error: "حداقل یک نوبت معتبر برای ثبت نسخه لازم است." },
-        { status: 400 }
-      );
-    }
-
-    // Same duplicate rule as the schedules API: time + weekdays + interval.
-    if (findDuplicateTimingSignature(scheduleItems) !== null) {
-      return NextResponse.json(
-        { error: "ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد." },
-        { status: 400 }
-      );
-    }
+    const scheduleItems = validated.items;
 
     // Every row created by one activity registration shares one group. The id
     // is generated on the server: a client-supplied groupId is never trusted.
@@ -231,7 +142,7 @@ export async function POST(request: NextRequest) {
     // leave a prescription without its schedules, or a stop without its history.
     const { prescription, createdSchedules } = await prisma.$transaction(async (tx) => {
       // 1. If replacing previous prescription of THIS medication:
-      // Deactivate previous active prescriptions and their active schedules
+      // Deactivate previous active prescriptions and ALL active schedules of this medication
       if (replacePreviousPrescription) {
         const activeRxList = await tx.prescription.findMany({
           where: { medicationId, isActive: true },
@@ -248,24 +159,16 @@ export async function POST(request: NextRequest) {
               endedReason: "جایگزینی با نسخه جدید",
             },
           });
-
-          await tx.schedule.updateMany({
-            where: {
-              prescriptionId: { in: rxIds },
-              isActive: true,
-            },
-            data: { isActive: false },
-          });
         }
 
-        // Also deactivate any legacy active schedules for this med that weren't assigned a prescription
+        // Deactivate every active schedule of this medication (including legacy,
+        // reactivated, or /schedules-edited rows linked to older prescriptions).
         await tx.schedule.updateMany({
           where: {
             medicationId,
             isActive: true,
-            prescriptionId: null,
           },
-          data: { isActive: false },
+          data: { isActive: false, groupId: null },
         });
       }
 
@@ -315,81 +218,14 @@ export async function POST(request: NextRequest) {
 
       // 4. Handle discontinuation of other medications if requested
       if (Array.isArray(discontinueMedIds) && discontinueMedIds.length > 0) {
-        const reasonText =
-          discontinueReason || `به دستور پزشک متوقف و داروی ${formatMedName(medication)} جایگزین شد`;
-
-        const discMeds = await tx.medication.findMany({
-          where: { id: { in: discontinueMedIds } },
+        await discontinueOtherMedications(tx, {
+          medication,
+          discontinueMedIds,
+          discontinueReason,
+          docName,
+          rxDate,
+          performedBy: user.fullName || "سرپرست پرونده",
         });
-
-        await tx.medication.updateMany({
-          where: { id: { in: discontinueMedIds } },
-          data: {
-            isActive: false,
-            discontinuedAt: rxDate,
-            discontinuedReason: reasonText,
-            discontinuedBy: docName || user.fullName,
-            replacedById: medication.id,
-          },
-        });
-
-        await tx.prescription.updateMany({
-          where: {
-            medicationId: { in: discontinueMedIds },
-            isActive: true,
-          },
-          data: {
-            isActive: false,
-            endedAt: rxDate,
-            endedReason: reasonText,
-          },
-        });
-
-        // Snapshot the active schedules of every replaced medication before
-        // deactivating them, so each STOPPED event carries precise schedule IDs.
-        const discSchedules = await tx.schedule.findMany({
-          where: {
-            medicationId: { in: discontinueMedIds },
-            isActive: true,
-          },
-          select: { id: true, medicationId: true },
-          orderBy: { targetTime: "asc" },
-        });
-
-        await tx.schedule.updateMany({
-          where: {
-            medicationId: { in: discontinueMedIds },
-            isActive: true,
-          },
-          data: { isActive: false },
-        });
-
-        for (const dm of discMeds) {
-          await tx.medicationHistory.create({
-            data: {
-              medicationId: dm.id,
-              medicationName: formatMedName(dm),
-              actionType: "STOPPED",
-              description: buildMedicationStoppedNarrative({
-                nameFa: formatMedName(dm),
-                reason: reasonText,
-              }),
-              reason: reasonText,
-              doctorName: docName || null,
-              performedBy: user.fullName || "سرپرست پرونده",
-              detailsJson: JSON.stringify({
-                reason: reasonText,
-                scheduleIds: discSchedules
-                  .filter((s) => s.medicationId === dm.id)
-                  .map((s) => s.id),
-                replacedById: medication.id,
-                source: "ACTIVITY_REPLACEMENT",
-                prescribedAt: rxDate,
-              }),
-              createdAt: rxDate,
-            },
-          });
-        }
       }
 
       // 5. Create narrative in MedicationHistory for the new prescription
@@ -428,5 +264,421 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error("Prescription create error:", error);
     return NextResponse.json({ error: "Failed to record medication activity" }, { status: 500 });
+  }
+}
+
+/**
+ * ویرایش درجای فعالیت دارو (حذف، ویرایش یا افزودن نوبت‌ها با حفظ شناسه نوبت‌های باقی‌مانده)
+ */
+export async function PUT(request: NextRequest) {
+  try {
+    const user = await getUserFromRequest(request);
+    if (!user || user.role !== "ADMIN") {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const body = await request.json();
+    const {
+      medicationId,
+      doctorName,
+      prescribedAt,
+      notes,
+      schedules = [],
+      blocks,
+      discontinueMedIds = [],
+      discontinueReason,
+    } = body;
+
+    if (!medicationId) {
+      return NextResponse.json({ error: "شناسه دارو الزامی است" }, { status: 400 });
+    }
+
+    const medication = await prisma.medication.findUnique({
+      where: { id: medicationId },
+    });
+
+    if (!medication) {
+      return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
+    }
+
+    const rawScheduleItems: any[] = Array.isArray(blocks)
+      ? blocks
+      : (Array.isArray(schedules) ? schedules : []);
+
+    if (!medication.isActive && rawScheduleItems.length > 0) {
+      return NextResponse.json(
+        { error: "امکان ثبت یا فعال‌سازی فعالیت برای داروی غیرفعال وجود ندارد. ابتدا وضعیت دارو را به فعال تغییر دهید." },
+        { status: 400 }
+      );
+    }
+
+    const hasPrescribedAt =
+      prescribedAt !== undefined &&
+      prescribedAt !== null &&
+      String(prescribedAt).trim() !== "";
+    const rxDate = hasPrescribedAt ? new Date(prescribedAt) : new Date();
+    if (isNaN(rxDate.getTime())) {
+      return NextResponse.json({ error: "تاریخ نسخه نامعتبر است." }, { status: 400 });
+    }
+    const docName = doctorName ? String(doctorName).trim() : null;
+    const notesText = notes ? String(notes).trim() : null;
+
+    const validated = validateAndNormalizeScheduleItems(rawScheduleItems, rxDate);
+    if (!validated.ok) {
+      return NextResponse.json({ error: validated.error }, { status: 400 });
+    }
+    const scheduleItems = validated.items;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const existingActive = await tx.schedule.findMany({
+        where: { medicationId, isActive: true },
+        select: { id: true, groupId: true, title: true },
+      });
+      const existingById = new Map(existingActive.map((s) => [s.id, s]));
+
+      for (const item of scheduleItems) {
+        if (item.id && !existingById.has(item.id)) {
+          return { invalidIdError: "نوبت ارسالی متعلق به این دارو نیست یا غیرفعال شده است." };
+        }
+      }
+
+      const keptIds = scheduleItems
+        .filter((item) => Boolean(item.id))
+        .map((item) => item.id as string);
+
+      // Deactivate all removed active schedules for this medication regardless of prescriptionId
+      // and clear groupId so /schedules group editing never pulls in inactive rows.
+      const deactivated = await tx.schedule.updateMany({
+        where: {
+          medicationId,
+          isActive: true,
+          ...(keptIds.length > 0 ? { id: { notIn: keptIds } } : {}),
+        },
+        data: { isActive: false, groupId: null },
+      });
+
+      let sharedGroupId: string | null = null;
+      if (scheduleItems.length > 1) {
+        const existingGroupId = keptIds
+          .map((id) => existingById.get(id)?.groupId)
+          .find((gid): gid is string => Boolean(gid));
+        sharedGroupId = existingGroupId || randomUUID();
+      }
+
+      // Update active prescription metadata in place, or create one if none is active
+      // and schedules/notes/doctor are being saved.
+      let activeRx = await tx.prescription.findFirst({
+        where: { medicationId, isActive: true },
+        orderBy: { prescribedAt: "desc" },
+      });
+
+      if (activeRx) {
+        if (activeRx.doctorName !== docName || activeRx.notes !== notesText) {
+          activeRx = await tx.prescription.update({
+            where: { id: activeRx.id },
+            data: {
+              doctorName: docName,
+              notes: notesText,
+            },
+          });
+        }
+      } else if (scheduleItems.length > 0 || docName || notesText) {
+        activeRx = await tx.prescription.create({
+          data: {
+            medicationId,
+            doctorName: docName,
+            prescribedAt: rxDate,
+            notes: notesText,
+            isActive: true,
+            createdBy: user.fullName || "سرپرست پرونده",
+          },
+        });
+      }
+
+      const targetPrescriptionId = activeRx?.id ?? null;
+      const baseScheduleTitle = formatMedName(medication, { withDosage: true });
+      const finalSchedules: any[] = [];
+
+      for (const s of scheduleItems) {
+        if (s.id) {
+          const updated = await tx.schedule.update({
+            where: { id: s.id },
+            data: {
+              groupId: sharedGroupId,
+              title: s.title ? String(s.title).trim() : existingById.get(s.id)!.title,
+              targetTime: s.targetTime,
+              mealRelation: s.mealRelation === "NONE" ? null : (s.mealRelation || null),
+              startDate: s.startDateValue,
+              endDate: s.endDateValue,
+              intervalUnit: s.intervalUnit,
+              intervalValue: s.intervalValue,
+              daysOfWeek: s.daysOfWeek,
+              rulesJson: s.rulesJson || null,
+              requiresNote: Boolean(s.requiresNote),
+              ...(targetPrescriptionId ? { prescriptionId: targetPrescriptionId } : {}),
+            },
+          });
+          finalSchedules.push(updated);
+        } else {
+          const created = await tx.schedule.create({
+            data: {
+              itemType: "medication",
+              category: "medication",
+              groupId: sharedGroupId,
+              title: s.title ? String(s.title).trim() : baseScheduleTitle,
+              targetTime: s.targetTime,
+              mealRelation: s.mealRelation === "NONE" ? null : (s.mealRelation || null),
+              startDate: s.startDateValue,
+              endDate: s.endDateValue,
+              intervalUnit: s.intervalUnit,
+              intervalValue: s.intervalValue,
+              daysOfWeek: s.daysOfWeek,
+              rulesJson: s.rulesJson || null,
+              requiresNote: Boolean(s.requiresNote),
+              medicationId: medication.id,
+              prescriptionId: targetPrescriptionId,
+              isActive: true,
+            },
+          });
+          finalSchedules.push(created);
+        }
+      }
+
+      if (Array.isArray(discontinueMedIds) && discontinueMedIds.length > 0) {
+        await discontinueOtherMedications(tx, {
+          medication,
+          discontinueMedIds,
+          discontinueReason,
+          docName,
+          rxDate,
+          performedBy: user.fullName || "سرپرست پرونده",
+        });
+      }
+
+      const narrative =
+        finalSchedules.length === 0
+          ? `برنامه زمانی داروی ${formatMedName(medication)} به‌روزرسانی شد (${deactivated.count} نوبت غیرفعال شد و هم‌اکنون بدون نوبت زمانی است).`
+          : buildPrescriptionNarrative({
+              nameFa: formatMedName(medication),
+              doctorName: docName,
+              prescribedAt: rxDate,
+              replacedPrevious: false,
+              schedules: finalSchedules,
+              notes: notesText,
+            });
+
+      await tx.medicationHistory.create({
+        data: {
+          medicationId: medication.id,
+          medicationName: formatMedName(medication),
+          actionType: "SCHEDULE_CHANGED",
+          description: narrative,
+          doctorName: docName || null,
+          performedBy: user.fullName || "سرپرست پرونده",
+          detailsJson: JSON.stringify({
+            prescriptionId: targetPrescriptionId,
+            schedulesCount: finalSchedules.length,
+            deactivatedCount: deactivated.count,
+            inPlaceUpdate: true,
+          }),
+          createdAt: rxDate,
+        },
+      });
+
+      return { prescription: activeRx, schedules: finalSchedules };
+    });
+
+    if ("invalidIdError" in result) {
+      return NextResponse.json({ error: result.invalidIdError }, { status: 400 });
+    }
+
+    return NextResponse.json({
+      success: true,
+      prescription: result.prescription,
+      schedules: result.schedules,
+    });
+  } catch (error) {
+    console.error("Prescription update error:", error);
+    return NextResponse.json({ error: "Failed to update medication activity" }, { status: 500 });
+  }
+}
+
+function validateAndNormalizeScheduleItems(
+  rawScheduleItems: any[],
+  rxDate: Date
+): { ok: true; items: any[] } | { ok: false; error: string } {
+  const scheduleItems: any[] = [];
+
+  for (const s of rawScheduleItems) {
+    if (!s || typeof s !== "object" || !s.targetTime) continue;
+
+    const targetTime = String(s.targetTime).trim();
+    if (!SCHEDULE_TIME_REGEX.test(targetTime)) {
+      return { ok: false, error: "ساعت انجام باید در قالب HH:MM باشد." };
+    }
+
+    const parsedIntervalValue = Number(s.intervalValue);
+    if (
+      !Number.isFinite(parsedIntervalValue) ||
+      parsedIntervalValue < 1 ||
+      parsedIntervalValue > 1000
+    ) {
+      return { ok: false, error: "تعداد تکرار باید عددی بین ۱ تا ۱۰۰۰ باشد." };
+    }
+
+    const intervalUnit = String(s.intervalUnit || "DAYS").trim().toUpperCase();
+    if (!INTERVAL_UNITS.includes(intervalUnit)) {
+      return { ok: false, error: "بازه تکرار فعالیت نامعتبر است." };
+    }
+
+    const rawStart =
+      s.startDate === undefined ||
+      s.startDate === null ||
+      String(s.startDate).trim() === ""
+        ? null
+        : s.startDate;
+    const startDate = rawStart ? new Date(rawStart) : rxDate;
+    if (isNaN(startDate.getTime())) {
+      return { ok: false, error: "تاریخ شروع نامعتبر است." };
+    }
+
+    const rawEnd =
+      s.endDate === undefined ||
+      s.endDate === null ||
+      String(s.endDate).trim() === ""
+        ? null
+        : s.endDate;
+    const endDate = rawEnd ? new Date(rawEnd) : null;
+    if (endDate && isNaN(endDate.getTime())) {
+      return { ok: false, error: "تاریخ پایان نامعتبر است." };
+    }
+    if (endDate && endDate.getTime() <= startDate.getTime()) {
+      return { ok: false, error: "تاریخ پایان باید بعد از تاریخ شروع باشد." };
+    }
+
+    // Each entry keeps its OWN timing mode: the stored rulesJson of this
+    // block only, never a value borrowed from a sibling block.
+    const timingModePatch = resolveTimingModePatch(s);
+    if (!timingModePatch.ok) {
+      return { ok: false, error: timingModePatch.error };
+    }
+
+    const normalizedId =
+      typeof s.id === "string" && s.id.trim().length > 0 ? s.id.trim() : undefined;
+
+    scheduleItems.push({
+      ...s,
+      id: normalizedId,
+      targetTime,
+      startDateValue: startDate,
+      endDateValue: endDate,
+      intervalUnit,
+      intervalValue: Math.round(parsedIntervalValue),
+      daysOfWeek:
+        typeof s.daysOfWeek === "string" && s.daysOfWeek.trim()
+          ? s.daysOfWeek.trim()
+          : "ALL",
+      rulesJson: timingModePatch.handled ? timingModePatch.rulesJson : (s.rulesJson ?? null),
+    });
+  }
+
+  // If the caller sent entries but none survived filtering, do not silently
+  // create a prescription with no schedules.
+  if (rawScheduleItems.length > 0 && scheduleItems.length === 0) {
+    return { ok: false, error: "حداقل یک نوبت معتبر برای ثبت نسخه لازم است." };
+  }
+
+  // Same duplicate rule as the schedules API: time + weekdays + interval.
+  if (findDuplicateTimingSignature(scheduleItems) !== null) {
+    return { ok: false, error: "ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد." };
+  }
+
+  return { ok: true, items: scheduleItems };
+}
+
+async function discontinueOtherMedications(
+  tx: any,
+  params: {
+    medication: any;
+    discontinueMedIds: string[];
+    discontinueReason?: string;
+    docName: string | null;
+    rxDate: Date;
+    performedBy: string;
+  }
+) {
+  const { medication, discontinueMedIds, discontinueReason, docName, rxDate, performedBy } = params;
+  const reasonText =
+    discontinueReason || `به دستور پزشک متوقف و داروی ${formatMedName(medication)} جایگزین شد`;
+
+  const discMeds = await tx.medication.findMany({
+    where: { id: { in: discontinueMedIds } },
+  });
+
+  await tx.medication.updateMany({
+    where: { id: { in: discontinueMedIds } },
+    data: {
+      isActive: false,
+      discontinuedAt: rxDate,
+      discontinuedReason: reasonText,
+      discontinuedBy: docName || performedBy,
+      replacedById: medication.id,
+    },
+  });
+
+  await tx.prescription.updateMany({
+    where: {
+      medicationId: { in: discontinueMedIds },
+      isActive: true,
+    },
+    data: {
+      isActive: false,
+      endedAt: rxDate,
+      endedReason: reasonText,
+    },
+  });
+
+  const discSchedules = await tx.schedule.findMany({
+    where: {
+      medicationId: { in: discontinueMedIds },
+      isActive: true,
+    },
+    select: { id: true, medicationId: true },
+    orderBy: { targetTime: "asc" },
+  });
+
+  await tx.schedule.updateMany({
+    where: {
+      medicationId: { in: discontinueMedIds },
+      isActive: true,
+    },
+    data: { isActive: false, groupId: null },
+  });
+
+  for (const dm of discMeds) {
+    await tx.medicationHistory.create({
+      data: {
+        medicationId: dm.id,
+        medicationName: formatMedName(dm),
+        actionType: "STOPPED",
+        description: buildMedicationStoppedNarrative({
+          nameFa: formatMedName(dm),
+          reason: reasonText,
+        }),
+        reason: reasonText,
+        doctorName: docName || null,
+        performedBy,
+        detailsJson: JSON.stringify({
+          reason: reasonText,
+          scheduleIds: discSchedules
+            .filter((s: any) => s.medicationId === dm.id)
+            .map((s: any) => s.id),
+          replacedById: medication.id,
+          source: "ACTIVITY_REPLACEMENT",
+          prescribedAt: rxDate,
+        }),
+        createdAt: rxDate,
+      },
+    });
   }
 }
