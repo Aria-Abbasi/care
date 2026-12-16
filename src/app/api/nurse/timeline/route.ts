@@ -47,7 +47,11 @@ export async function GET(request: NextRequest) {
       where: { isActive: true },
     });
     const mealSlotsMap = new Map<string, string>();
-    mealSlots.forEach((slot) => mealSlotsMap.set(slot.name, slot.defaultTime));
+    const mealSlotsLowerMap = new Map<string, string>();
+    mealSlots.forEach((slot) => {
+      mealSlotsMap.set(slot.name, slot.defaultTime);
+      mealSlotsLowerMap.set(slot.name.toLowerCase(), slot.defaultTime);
+    });
     const defaultMealTimes: Record<string, string> = {
       BREAKFAST: "07:00",
       MORNING_SNACK: "10:00",
@@ -105,7 +109,12 @@ export async function GET(request: NextRequest) {
         try {
           const rules = JSON.parse(s.rulesJson);
           if (rules.timingMode === "MEAL_RELATIVE" && rules.mealSlot) {
-            const baseTime = mealSlotsMap.get(rules.mealSlot) || defaultMealTimes[rules.mealSlot] || "12:30";
+            const slotKey = String(rules.mealSlot).trim();
+            const baseTime =
+              mealSlotsMap.get(slotKey) ||
+              mealSlotsLowerMap.get(slotKey.toLowerCase()) ||
+              defaultMealTimes[slotKey.toUpperCase()] ||
+              "12:30";
             const [bH, bM] = baseTime.split(":").map(Number);
             const offset = Number(rules.offsetMinutes) || 0;
             let totalM = (bH * 60 + (bM || 0));
@@ -121,8 +130,10 @@ export async function GET(request: NextRequest) {
             if (rules.label) {
               mealRelativeLabel = rules.label;
             } else {
-              const slotObj = mealSlots.find((ms) => ms.name === rules.mealSlot);
-              const slotLabel = slotObj?.labelFa || rules.mealSlot;
+              const slotObj =
+                mealSlots.find((ms) => ms.name === slotKey) ||
+                mealSlots.find((ms) => ms.name.toLowerCase() === slotKey.toLowerCase());
+              const slotLabel = slotObj?.labelFa || slotKey;
               if (rules.relation === "WITH") {
                 mealRelativeLabel = `همراه با ${slotLabel}`;
               } else {
@@ -221,8 +232,8 @@ export async function GET(request: NextRequest) {
 
         // Exact-slot pass (runs BEFORE the proximity pairs): a log that names the
         // occurrence it belongs to closes exactly that slot, no matter how far
-        // from its scheduled time the nurse tapped it. Only non-medication
-        // completions carry occurrenceTime, so medication matching is untouched.
+        // from its scheduled time the nurse tapped it (applies to medications,
+        // vitals, notes, DVT, and routines).
         const exactMatchedLogIds = new Set<string>();
         for (const occ of occurrenceEntries) {
           if (matchedOccurrences.has(occ.index)) continue;
@@ -285,6 +296,8 @@ export async function GET(request: NextRequest) {
           completedBy: matchedLog?.nurse?.fullName || null,
           notes: matchedLog?.notes || null,
           taskLogId: matchedLog?.id || null,
+          isOffSchedule: Boolean(matchedLog?.isOffSchedule),
+          offScheduleMinutes: matchedLog?.offScheduleMinutes ?? null,
         };
 
         if (matchedLog && (matchedLog.status === "SKIPPED" || matchedLog.status === "REFUSED")) {
@@ -440,10 +453,29 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    // Untimed purchase tasks: active medications whose stock is at or below threshold
+    const activeMedsForStock = await prisma.medication.findMany({
+      where: { isActive: true },
+      select: {
+        id: true,
+        boxNumber: true,
+        nameFa: true,
+        dosage: true,
+        unit: true,
+        stockCount: true,
+        lowStockThreshold: true,
+      },
+      orderBy: [{ stockCount: "asc" }, { nameFa: "asc" }],
+    });
+    const lowStockMedications = activeMedsForStock.filter(
+      (m) => m.stockCount <= m.lowStockThreshold
+    );
+
     return NextResponse.json({
       schedules: mappedSchedules,
       skippedTasks: skippedSchedules,
       adhocTasks,
+      lowStockMedications,
       activeTimer,
       stats: {
         waterToday: Math.round(waterToday),

@@ -1,11 +1,12 @@
 "use client";
 
-import { Clock, Repeat, Sparkles, Trash2, Utensils } from "lucide-react";
+import { Check, Clock, Repeat, Sparkles, Trash2, Utensils } from "lucide-react";
 import { toPersianDigits } from "@/lib/jalali";
 import JalaliDatePicker from "@/components/JalaliDatePicker";
 import {
   computeMealRelativeTargetTime,
   formatBlockSummary,
+  resolveMealSlotName,
   SCHEDULE_WEEK_DAYS,
   type MealRelationDirection,
   type MealSlotLike,
@@ -76,8 +77,9 @@ export function TimingBlock({
   const canRemove = Boolean(onRemove) && (allowEmpty || total > 1);
   const availableMealSlots = mealSlots.length > 0 ? mealSlots : FALLBACK_MEAL_SLOTS;
   const mealRelative = value.timingMode === "MEAL_RELATIVE";
+  const resolvedMealSlot = resolveMealSlotName(value.mealSlot, availableMealSlots);
   const mealComputation = computeMealRelativeTargetTime(
-    value.mealSlot,
+    resolvedMealSlot,
     value.mealOffsetRelation,
     value.mealOffsetHours,
     value.mealOffsetMinutes,
@@ -85,26 +87,32 @@ export function TimingBlock({
   );
   const displayedTime = mealRelative ? mealComputation.time : value.targetTime;
   // One shared one-line description, rendered under every block in both forms.
-  const blockSummary = formatBlockSummary({ ...value, mealSlots: availableMealSlots });
+  const blockSummary = formatBlockSummary({
+    ...value,
+    mealSlot: resolvedMealSlot,
+    mealSlots: availableMealSlots,
+  });
 
   /** Patch this block's meal fields and keep its derived clock time in sync. */
   function changeMealFields(patch: Partial<ScheduleTimingBlock>) {
     const next = { ...value, ...patch };
+    const nextMealSlot = resolveMealSlotName(next.mealSlot, availableMealSlots);
     const { time } = computeMealRelativeTargetTime(
-      next.mealSlot,
+      nextMealSlot,
       next.mealOffsetRelation,
       next.mealOffsetHours,
       next.mealOffsetMinutes,
       availableMealSlots
     );
-    onChange({ ...patch, targetTime: time });
+    onChange({ ...patch, mealSlot: nextMealSlot, targetTime: time });
   }
 
   function changeTimingMode(mode: ScheduleTimingMode) {
     if (mode === value.timingMode) return;
     if (mode === "MEAL_RELATIVE") {
-      // Switching to meal-relative derives this block's own clock time.
-      onChange({ timingMode: mode, targetTime: mealComputation.time });
+      // Switching to meal-relative derives this block's own clock time and
+      // reconciles mealSlot against the active meal-slot list.
+      onChange({ timingMode: mode, mealSlot: resolvedMealSlot, targetTime: mealComputation.time });
       return;
     }
     onChange({ timingMode: mode });
@@ -138,151 +146,218 @@ export function TimingBlock({
         )}
       </div>
 
-      {/* This block's own timing mode. The mode is never shared across blocks. */}
-      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
-        <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300">
-          نحوه زمان‌بندی این نوبت:
-        </label>
+      {/* This block's own timing mode: unmistakably mutually exclusive radio cards */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <span className="text-[11px] font-black text-slate-700 dark:text-slate-200">
+            روش زمان‌بندی این نوبت (فقط یکی را انتخاب کنید):
+          </span>
+          <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500">
+            {mealRelative ? "حالت فعال: وعده‌محور" : "حالت فعال: ساعت مشخص"}
+          </span>
+        </div>
+
         <div
-          role="group"
+          role="radiogroup"
           aria-label={`نحوه زمان‌بندی نوبت ${blockNumber}`}
-          className="flex items-center gap-1 bg-white dark:bg-slate-900 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-2"
         >
           <button
             type="button"
+            role="radio"
+            aria-checked={!mealRelative}
             disabled={disabled}
-            aria-pressed={value.timingMode === "FIXED"}
             onClick={() => changeTimingMode("FIXED")}
-            className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition disabled:opacity-40 ${
-              value.timingMode === "FIXED"
-                ? "bg-slate-900 dark:bg-slate-700 text-white shadow-xs"
-                : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
+            className={`relative text-right p-3 rounded-2xl border-2 transition flex items-start gap-2.5 disabled:opacity-40 ${
+              !mealRelative
+                ? "border-indigo-500 dark:border-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/40 shadow-sm ring-2 ring-indigo-500/20"
+                : "border-slate-200 dark:border-slate-700/80 bg-slate-50/60 dark:bg-slate-800/40 opacity-65 hover:opacity-100 hover:border-slate-300 dark:hover:border-slate-600"
             }`}
           >
-            ساعت مشخص
+            <span
+              className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
+                !mealRelative
+                  ? "border-indigo-600 bg-indigo-600 text-white"
+                  : "border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900"
+              }`}
+            >
+              {!mealRelative && <Check className="w-2.5 h-2.5 stroke-[3.5]" />}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1.5">
+                <span
+                  className={`text-xs font-black flex items-center gap-1.5 ${
+                    !mealRelative
+                      ? "text-indigo-950 dark:text-indigo-100"
+                      : "text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>بر اساس ساعت مشخص</span>
+                </span>
+                {!mealRelative && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-black shrink-0">
+                    انتخاب‌شده
+                  </span>
+                )}
+              </div>
+              <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                اجرا در یک ساعت ثابت دلخواه (مثلاً ۰۸:۰۰)
+              </p>
+            </div>
           </button>
+
           <button
             type="button"
+            role="radio"
+            aria-checked={mealRelative}
             disabled={disabled}
-            aria-pressed={value.timingMode === "MEAL_RELATIVE"}
             onClick={() => changeTimingMode("MEAL_RELATIVE")}
-            className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition disabled:opacity-40 ${
-              value.timingMode === "MEAL_RELATIVE"
-                ? "bg-care-700 text-white shadow-xs"
-                : "text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
+            className={`relative text-right p-3 rounded-2xl border-2 transition flex items-start gap-2.5 disabled:opacity-40 ${
+              mealRelative
+                ? "border-emerald-500 dark:border-emerald-400 bg-emerald-50/80 dark:bg-emerald-950/40 shadow-sm ring-2 ring-emerald-500/20"
+                : "border-slate-200 dark:border-slate-700/80 bg-slate-50/60 dark:bg-slate-800/40 opacity-65 hover:opacity-100 hover:border-slate-300 dark:hover:border-slate-600"
             }`}
           >
-            بر اساس وعده غذایی
+            <span
+              className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
+                mealRelative
+                  ? "border-emerald-600 bg-emerald-600 text-white"
+                  : "border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900"
+              }`}
+            >
+              {mealRelative && <Check className="w-2.5 h-2.5 stroke-[3.5]" />}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1.5">
+                <span
+                  className={`text-xs font-black flex items-center gap-1.5 ${
+                    mealRelative
+                      ? "text-emerald-950 dark:text-emerald-100"
+                      : "text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  <Utensils className="w-3.5 h-3.5 shrink-0" />
+                  <span>بر اساس وعده غذایی</span>
+                </span>
+                {mealRelative && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[9px] font-black shrink-0">
+                    انتخاب‌شده
+                  </span>
+                )}
+              </div>
+              <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                محاسبه خودکار ساعت نسبت به صبحانه، ناهار یا شام
+              </p>
+            </div>
           </button>
         </div>
-      </div>
 
-      {/* This block's meal fields: only rendered while its own mode is meal-based. */}
-      {mealRelative && (
-        <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800 space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-black text-emerald-950 dark:text-emerald-200">
-            <Utensils className="w-3.5 h-3.5" />
-            <span>زمان‌بندی بر اساس وعده غذایی</span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div>
-              <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
-                وعده غذایی مبنا:
-              </label>
-              <select
-                disabled={disabled}
-                value={value.mealSlot}
-                aria-label={`وعده غذایی مبنای نوبت ${blockNumber}`}
-                onChange={(e) => changeMealFields({ mealSlot: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-care-500 disabled:opacity-50"
-              >
-                {availableMealSlots.map((ms) => (
-                  <option key={ms.name} value={ms.name}>
-                    {ms.labelFa || ms.name} (پایه: {toPersianDigits(ms.defaultTime || "--:--")})
-                  </option>
-                ))}
-              </select>
+        {/* Active timing configuration panel: shows ONLY the active mode's controls */}
+        {mealRelative ? (
+          <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300/80 dark:border-emerald-800 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-black text-emerald-950 dark:text-emerald-200">
+              <span className="flex items-center gap-1.5">
+                <Utensils className="w-3.5 h-3.5" />
+                <span>تنظیمات زمان‌بندی وعده‌محور</span>
+              </span>
+              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                ساعت به‌صورت خودکار محاسبه می‌شود
+              </span>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
+                  وعده غذایی مبنا:
+                </label>
+                <select
+                  disabled={disabled}
+                  value={resolvedMealSlot}
+                  aria-label={`وعده غذایی مبنای نوبت ${blockNumber}`}
+                  onChange={(e) => changeMealFields({ mealSlot: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-care-500 disabled:opacity-50"
+                >
+                  {availableMealSlots.map((ms) => (
+                    <option key={ms.name} value={ms.name}>
+                      {ms.labelFa || ms.name} (پایه: {toPersianDigits(ms.defaultTime || "--:--")})
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
-                نسبت با وعده:
-              </label>
-              <div className="grid grid-cols-3 gap-1">
-                {MEAL_RELATION_OPTIONS.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    disabled={disabled}
-                    aria-pressed={value.mealOffsetRelation === r.id}
-                    aria-label={`${r.label} وعده در نوبت ${blockNumber}`}
-                    onClick={() => changeMealFields({ mealOffsetRelation: r.id })}
-                    className={`py-1.5 rounded-xl text-[11px] font-bold border transition disabled:opacity-40 ${
-                      value.mealOffsetRelation === r.id
-                        ? "bg-care-700 text-white border-care-700 shadow-xs"
-                        : "bg-white dark:bg-slate-800 border-emerald-200 dark:border-emerald-800 text-slate-700 dark:text-slate-300"
-                    }`}
-                  >
-                    {r.label}
-                  </button>
-                ))}
+              <div>
+                <label className="block text-[11px] font-bold text-emerald-950 dark:text-emerald-200 mb-1">
+                  نسبت با وعده:
+                </label>
+                <div className="grid grid-cols-3 gap-1">
+                  {MEAL_RELATION_OPTIONS.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed={value.mealOffsetRelation === r.id}
+                      aria-label={`${r.label} وعده در نوبت ${blockNumber}`}
+                      onClick={() => changeMealFields({ mealOffsetRelation: r.id })}
+                      className={`py-1.5 rounded-xl text-[11px] font-bold border transition disabled:opacity-40 ${
+                        value.mealOffsetRelation === r.id
+                          ? "bg-care-700 text-white border-care-700 shadow-xs"
+                          : "bg-white dark:bg-slate-800 border-emerald-200 dark:border-emerald-800 text-slate-700 dark:text-slate-300"
+                      }`}
+                    >
+                      {r.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
 
-          {value.mealOffsetRelation !== "WITH" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                مقدار فاصله زمانی:
+            {value.mealOffsetRelation !== "WITH" && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                  مقدار فاصله زمانی:
+                </span>
+                <select
+                  disabled={disabled}
+                  value={value.mealOffsetHours}
+                  aria-label={`فاصله ساعتی با وعده نوبت ${blockNumber}`}
+                  onChange={(e) => changeMealFields({ mealOffsetHours: Number(e.target.value) })}
+                  className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                >
+                  {[0, 1, 2, 3, 4].map((h) => (
+                    <option key={h} value={h}>
+                      {toPersianDigits(h)} ساعت
+                    </option>
+                  ))}
+                </select>
+                <select
+                  disabled={disabled}
+                  value={value.mealOffsetMinutes}
+                  aria-label={`فاصله دقیقه‌ای با وعده نوبت ${blockNumber}`}
+                  onChange={(e) => changeMealFields({ mealOffsetMinutes: Number(e.target.value) })}
+                  className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                >
+                  {[0, 15, 30, 45].map((m) => (
+                    <option key={m} value={m}>
+                      {toPersianDigits(m)} دقیقه
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="p-2 rounded-xl bg-emerald-100/80 dark:bg-emerald-900/50 border border-emerald-200/80 dark:border-emerald-800 text-emerald-950 dark:text-emerald-100 text-[11px] font-bold flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
+                <span>{timeLabel} محاسبه‌شده (خودکار):</span>
               </span>
-              <select
-                disabled={disabled}
-                value={value.mealOffsetHours}
-                aria-label={`فاصله ساعتی با وعده نوبت ${blockNumber}`}
-                onChange={(e) => changeMealFields({ mealOffsetHours: Number(e.target.value) })}
-                className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-50"
-              >
-                {[0, 1, 2, 3, 4].map((h) => (
-                  <option key={h} value={h}>
-                    {toPersianDigits(h)} ساعت
-                  </option>
-                ))}
-              </select>
-              <select
-                disabled={disabled}
-                value={value.mealOffsetMinutes}
-                aria-label={`فاصله دقیقه‌ای با وعده نوبت ${blockNumber}`}
-                onChange={(e) => changeMealFields({ mealOffsetMinutes: Number(e.target.value) })}
-                className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-50"
-              >
-                {[0, 15, 30, 45].map((m) => (
-                  <option key={m} value={m}>
-                    {toPersianDigits(m)} دقیقه
-                  </option>
-                ))}
-              </select>
+              <span className="font-mono font-black text-sm">{toPersianDigits(displayedTime)}</span>
             </div>
-          )}
-
-          <div className="p-1.5 rounded-lg bg-emerald-100/70 dark:bg-emerald-900/40 text-emerald-950 dark:text-emerald-200 text-[11px] font-bold flex items-center justify-between">
-            <span>ساعت محاسبه‌شده این نوبت:</span>
-            <span className="font-mono font-black text-sm">{toPersianDigits(displayedTime)}</span>
           </div>
-        </div>
-      )}
-
-      {/* One clock time + a custom-only start date. */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <div>
-          <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300 mb-1">
-            {timeLabel}: <span className="text-rose-500">*</span>
-          </label>
-          {mealRelative ? (
-            <div className="w-full min-h-9 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-sm font-black font-mono text-emerald-900 dark:text-emerald-200 flex items-center justify-between">
-              <span>{toPersianDigits(displayedTime)}</span>
-              <Clock className="w-3.5 h-3.5" />
-            </div>
-          ) : (
+        ) : (
+          <div className="p-3 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-900/60 space-y-2">
+            <label className="block text-[11px] font-black text-indigo-950 dark:text-indigo-200">
+              {timeLabel} (ساعت ثابت): <span className="text-rose-500">*</span>
+            </label>
             <input
               type="time"
               required
@@ -290,24 +365,25 @@ export function TimingBlock({
               value={value.targetTime}
               onChange={(e) => onChange({ targetTime: e.target.value })}
               aria-label={`${timeLabel} نوبت ${blockNumber}`}
-              className="w-full min-h-9 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-black font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-care-500 disabled:opacity-50"
+              className="w-full min-h-10 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-800 text-sm font-black font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
             />
-          )}
-        </div>
+          </div>
+        )}
+      </div>
 
-        <div>
-          <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300 mb-1">
-            تاریخ شروع (دلخواه): <span className="text-rose-500">*</span>
-          </label>
-          <JalaliDatePicker
-            value={value.startDate}
-            onChange={(startDate) => onChange({ startDate })}
-            disabled={disabled}
-            required
-            ariaLabel={`تاریخ شروع نوبت ${blockNumber}`}
-            placeholder="انتخاب تاریخ شروع"
-          />
-        </div>
+      {/* Custom-only start date */}
+      <div>
+        <label className="block text-[11px] font-black text-slate-700 dark:text-slate-300 mb-1">
+          تاریخ شروع (دلخواه): <span className="text-rose-500">*</span>
+        </label>
+        <JalaliDatePicker
+          value={value.startDate}
+          onChange={(startDate) => onChange({ startDate })}
+          disabled={disabled}
+          required
+          ariaLabel={`تاریخ شروع نوبت ${blockNumber}`}
+          placeholder="انتخاب تاریخ شروع"
+        />
       </div>
 
       {/* Form-specific extra controls (e.g. optional food relation). */}

@@ -111,6 +111,40 @@ export interface MealSlotLike {
   defaultTime?: string | null;
 }
 
+/**
+ * Match a stored or form mealSlot name against the active meal slots list.
+ * Tries an exact match first, then falls back to case-insensitive matching so
+ * legacy lowercase names ("breakfast", "lunch") stay compatible with uppercase
+ * defaults ("BREAKFAST", "LUNCH").
+ */
+export function findMealSlot(
+  slotName: string | null | undefined,
+  slotsList: MealSlotLike[]
+): MealSlotLike | undefined {
+  const trimmed = String(slotName || "").trim();
+  if (!trimmed) return undefined;
+  const exact = slotsList.find((s) => s.name === trimmed);
+  if (exact) return exact;
+  const lower = trimmed.toLowerCase();
+  return slotsList.find((s) => s.name.toLowerCase() === lower);
+}
+
+/**
+ * Canonicalize a mealSlot name against the available slots list so the form's
+ * `<select>` value, computed time, and persisted `rulesJson.mealSlot` always
+ * refer to the exact same slot. Falls back to the first available slot when the
+ * requested slot does not exist in `slotsList`.
+ */
+export function resolveMealSlotName(
+  slotName: string | null | undefined,
+  slotsList: MealSlotLike[]
+): string {
+  const matched = findMealSlot(slotName, slotsList);
+  if (matched) return matched.name;
+  if (slotsList.length > 0) return slotsList[0].name;
+  return String(slotName || "").trim() || "LUNCH";
+}
+
 // Helper to compute meal-relative target time (clock time + readable label).
 export function computeMealRelativeTargetTime(
   slotName: string,
@@ -119,7 +153,8 @@ export function computeMealRelativeTargetTime(
   offsetMinutes: number,
   slotsList: MealSlotLike[]
 ): { time: string; label: string } {
-  const slot = slotsList.find((s) => s.name === slotName);
+  const slot =
+    findMealSlot(slotName, slotsList) ?? (slotsList.length > 0 ? slotsList[0] : undefined);
   const baseTime = slot?.defaultTime || "12:30";
   const [bH, bM] = baseTime.split(":").map(Number);
   const totalOffsetMin = offsetHours * 60 + offsetMinutes;
@@ -200,12 +235,13 @@ export function mealTimingRulesFromBlock(
   mealSlots: MealSlotLike[] = []
 ): string | null {
   if (block.timingMode !== "MEAL_RELATIVE") return null;
+  const resolvedMealSlot = resolveMealSlotName(block.mealSlot, mealSlots);
   const offsetMinutes = Math.max(
     0,
     Math.round(block.mealOffsetHours * 60 + block.mealOffsetMinutes)
   );
   const { label } = computeMealRelativeTargetTime(
-    block.mealSlot,
+    resolvedMealSlot,
     block.mealOffsetRelation,
     block.mealOffsetHours,
     block.mealOffsetMinutes,
@@ -213,7 +249,7 @@ export function mealTimingRulesFromBlock(
   );
   return JSON.stringify({
     timingMode: "MEAL_RELATIVE",
-    mealSlot: block.mealSlot,
+    mealSlot: resolvedMealSlot,
     relation: block.mealOffsetRelation,
     offsetMinutes,
     label,
@@ -552,9 +588,12 @@ export function timingBlockToPayload(
   mealSlots: MealSlotLike[] = []
 ): TimingBlockPayload {
   const mealTimed = block.timingMode === "MEAL_RELATIVE";
+  const resolvedMealSlot = mealTimed
+    ? resolveMealSlotName(block.mealSlot, mealSlots)
+    : block.mealSlot;
   const mealComputation = mealTimed
     ? computeMealRelativeTargetTime(
-        block.mealSlot,
+        resolvedMealSlot,
         block.mealOffsetRelation,
         block.mealOffsetHours,
         block.mealOffsetMinutes,
@@ -802,4 +841,51 @@ export function findDuplicateTimingSignature(
     seen.add(signature);
   }
   return null;
+}
+
+/** Allowed clock-time deviation (in minutes) before a medication completion is tagged off-schedule. */
+export const OFF_SCHEDULE_THRESHOLD_MINUTES = 90;
+
+/**
+ * Signed minute difference between `completedAt` (in Asia/Tehran) and a
+ * scheduled `HH:mm` slot on the same day. Negative = early, positive = late.
+ */
+export function computeOffScheduleMinutes(
+  occurrenceTime: string | null | undefined,
+  completedAt: Date | string | number = new Date()
+): number | null {
+  const trimmed = String(occurrenceTime || "").trim();
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(trimmed)) return null;
+  const [hStr, mStr] = trimmed.split(":");
+  const targetMin = Number(hStr) * 60 + Number(mStr);
+  const m = tehranMoment(completedAt);
+  if (!m.isValid()) return null;
+  const actualMin = m.hour() * 60 + m.minute();
+  return actualMin - targetMin;
+}
+
+/**
+ * Human-readable Persian badge text for an off-schedule medication completion,
+ * e.g. "خارج از نوبت (۱ ساعت و ۴۵ دقیقه دیرتر)".
+ */
+export function formatOffScheduleBadge(
+  offScheduleMinutes: number | null | undefined
+): string {
+  if (
+    offScheduleMinutes === null ||
+    offScheduleMinutes === undefined ||
+    !Number.isFinite(offScheduleMinutes) ||
+    offScheduleMinutes === 0
+  ) {
+    return "خارج از نوبت";
+  }
+  const abs = Math.abs(Math.round(offScheduleMinutes));
+  const h = Math.floor(abs / 60);
+  const m = abs % 60;
+  const parts: string[] = [];
+  if (h > 0) parts.push(`${toPersianDigits(h)} ساعت`);
+  if (m > 0) parts.push(`${toPersianDigits(m)} دقیقه`);
+  const duration = parts.join(" و ");
+  const direction = offScheduleMinutes > 0 ? "دیرتر" : "زودتر";
+  return duration ? `خارج از نوبت (${duration} ${direction})` : "خارج از نوبت";
 }

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
+import { buildMedicationStoppedNarrative } from "@/lib/medicationHistory";
+import { formatMedName } from "@/lib/medicationCode";
 
 export async function POST(request: NextRequest) {
   try {
@@ -31,15 +33,23 @@ export async function POST(request: NextRequest) {
     }
 
     const stopDate = date ? new Date(date) : new Date();
-    const reasonText = (reason && reason.trim()) || "به دستور پزشک معالج";
-    const doctorText = (doctorName && doctorName.trim()) || med.doctorName || user.fullName;
-
-    // Construct exact Persian narrative:
-    // فلان دارو به علت [reason] مصرف اش متوقف شد. [توضیحات: ...]
-    let description = `داروی ${med.nameFa} به علت ${reasonText} مصرف‌اش متوقف شد.`;
-    if (notes && notes.trim()) {
-      description += ` توضیحات: ${notes.trim()}`;
+    const reasonText = (reason && String(reason).trim()) || "به دستور پزشک معالج";
+    const doctorText = typeof doctorName === "string" ? doctorName.trim() : "";
+    if (!doctorText) {
+      return NextResponse.json(
+        { error: "نام پزشک دستوردهنده برای توقف مصرف دارو الزامی است" },
+        { status: 400 }
+      );
     }
+
+    const medLabel = formatMedName(med);
+    const description = buildMedicationStoppedNarrative({
+      nameFa: medLabel,
+      reason: reasonText,
+      doctorName: doctorText,
+      notes: typeof notes === "string" ? notes : null,
+    });
+    const prescriptionEndedReason = `${reasonText} (توقف به دستور ${doctorText})`;
 
     // Stopping is one atomic unit: the medication, its schedules, its active
     // prescriptions and the STOPPED history entry must change together.
@@ -74,14 +84,14 @@ export async function POST(request: NextRequest) {
         data: {
           isActive: false,
           endedAt: stopDate,
-          endedReason: reasonText,
+          endedReason: prescriptionEndedReason,
         },
       });
 
       const history = await tx.medicationHistory.create({
         data: {
           medicationId: id,
-          medicationName: med.nameFa,
+          medicationName: medLabel,
           actionType: "STOPPED",
           description,
           reason: reasonText,
@@ -90,6 +100,7 @@ export async function POST(request: NextRequest) {
           detailsJson: JSON.stringify({
             notes: notes || null,
             stopDate,
+            stoppedByDoctor: doctorText,
             scheduleIds: stoppedScheduleIds,
           }),
           createdAt: stopDate,

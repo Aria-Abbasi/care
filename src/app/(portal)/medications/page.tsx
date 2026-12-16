@@ -1,36 +1,23 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
+import Link from "next/link";
 import {
   Pill, Plus, Search, AlertCircle, Check, X,
   Clock, Package, User, PlusCircle, MinusCircle, Edit3,
   Calendar, FileText, Ban, RotateCcw, Info, Sparkles, Stethoscope,
-  CalendarClock, CheckCircle2, History, AlertTriangle, ShieldCheck, Utensils
+  CalendarClock, CheckCircle2, History, AlertTriangle, ShieldCheck, Utensils,
+  ArrowLeft, ArrowUpDown, ShoppingCart
 } from "lucide-react";
-import { formatMedName, formatMedCode } from "@/lib/medicationCode";
+import { formatMedName } from "@/lib/medicationCode";
 import {
   toPersianDigits, toEnglishDigits, formatJalaliDate, formatJalaliDateTime,
   formatJalaliFromNow, getJalaliToday
 } from "@/lib/jalali";
 import {
-  SCHEDULE_WEEK_DAYS,
-  buildTehranDateTime,
-  buildTehranEndOfDay,
-  computeMealRelativeTargetTime,
-  findDuplicateTimingSignature,
   formatBlockSummary,
   readMealTimingRules,
-  loadIntervalFromSchedule,
-  loadSelectedWeekDays,
-  normalizeClockTime,
-  resolveDaysOfWeek,
-  resolveFormInterval,
-  tehranDateInput,
-  type ScheduleIntervalUnit,
-  type ScheduleRepeatMode,
-  type ScheduleTimingBlock,
 } from "@/lib/scheduleForm";
-import TimingBlock from "@/components/admin/TimingBlock";
 import JalaliDatePicker from "@/components/JalaliDatePicker";
 
 interface MealSlotItem {
@@ -50,6 +37,14 @@ const DEFAULT_MEAL_SLOTS: MealSlotItem[] = [
   { id: "5", name: "DINNER", labelFa: "شام", defaultTime: "20:30", order: 5, isActive: true },
 ];
 
+const MEAL_RELATION_LABELS: Record<string, string> = {
+  FASTING: "ناشتا (صبح زود)",
+  BEFORE_MEAL: "قبل از غذا",
+  WITH_MEAL: "همراه غذا",
+  AFTER_MEAL: "بعد از غذا",
+  BEDTIME: "قبل از خواب",
+};
+
 interface ScheduleItem {
   id: string;
   groupId?: string | null;
@@ -68,209 +63,32 @@ interface ScheduleItem {
   isActive?: boolean;
 }
 
-interface EditableMedSchedule {
-  id?: string;
-  clientKey?: string;
-  groupId?: string | null;
-  title?: string;
-  category: string;
-  timingMode: "FIXED" | "MEAL_RELATIVE";
-  targetTime: string;
-  mealRelation: string;
-  mealSlot: string;
-  mealOffsetRelation: "AFTER" | "BEFORE" | "WITH";
-  mealOffsetHours: number;
-  mealOffsetMinutes: number;
-  repeatMode: ScheduleRepeatMode;
-  intervalUnit: ScheduleIntervalUnit;
-  intervalValue: number;
-  selectedDays: string[];
-  startDate: string;
-  endDate: string;
-  requiresNote: boolean;
-}
-
 // The shared helper needs a slot list; fall back to the built-in meal times
 // until /api/admin/meal-slots answers.
 function effectiveMealSlots(slotsList: MealSlotItem[]): MealSlotItem[] {
   return slotsList.length > 0 ? slotsList : DEFAULT_MEAL_SLOTS;
 }
 
-// The shared helper builds its label with Latin digits; the stored
-// rulesJson.label has always used Persian digits, so keep that format here.
-function mealTimingWithPersianLabel(
-  slotName: string,
-  relation: "AFTER" | "BEFORE" | "WITH",
-  offsetHours: number,
-  offsetMinutes: number,
-  slotsList: MealSlotItem[]
-): { time: string; label: string } {
-  const slots = effectiveMealSlots(slotsList);
-  const { time } = computeMealRelativeTargetTime(
-    slotName,
-    relation,
-    offsetHours,
-    offsetMinutes,
-    slots
-  );
-  const slot = slots.find((s) => s.name === slotName) || slots[0];
-  const slotLabel = slot?.labelFa || slotName;
-  let offsetDesc = "";
-  if (offsetHours > 0) offsetDesc += `${toPersianDigits(offsetHours)} ساعت `;
-  if (offsetMinutes > 0) offsetDesc += `${toPersianDigits(offsetMinutes)} دقیقه `;
-  if (!offsetDesc) offsetDesc = "همزمان ";
-  else if (relation === "AFTER") offsetDesc += "بعد از ";
-  else if (relation === "BEFORE") offsetDesc += "قبل از ";
-  const label = relation === "WITH" ? `همراه با ${slotLabel}` : `${offsetDesc}${slotLabel}`;
-  return { time, label };
+/** Trim whitespace and stray wrapping quotes from imported prescription notes. */
+function cleanNoteText(raw?: string | null): string {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
 }
 
-function createDefaultMedSchedule(index = 0): EditableMedSchedule {
-  const defaultTimes = ["08:00", "14:00", "20:00", "23:00"];
-
-  return {
-    clientKey: `new-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`,
-    category: "medication",
-    timingMode: "FIXED",
-    targetTime: defaultTimes[index % defaultTimes.length],
-    mealRelation: "NONE",
-    mealSlot: "LUNCH",
-    mealOffsetRelation: "AFTER",
-    mealOffsetHours: 1,
-    mealOffsetMinutes: 0,
-    repeatMode: "RECURRING",
-    intervalUnit: "DAYS",
-    intervalValue: 1,
-    // All seven chips preselected = every day.
-    selectedDays: [...SCHEDULE_WEEK_DAYS.map((day) => day.id)],
-    // Custom start date is always explicit in the form.
-    startDate: tehranDateInput(),
-    endDate: "",
-    requiresNote: false,
-  };
-}
-
-function convertScheduleToEditable(s: ScheduleItem, slotsList: MealSlotItem[]): EditableMedSchedule {
-  // Interval is shown exactly as stored (no preset mapping); "ONCE" becomes the
-  // one-off repeat mode instead of an interval.
-  const interval = loadIntervalFromSchedule(s.intervalUnit, s.intervalValue);
-
-  const item: EditableMedSchedule = {
-    id: s.id,
-    // Keep the group so an activity rebuild does not split multi-time rows.
-    groupId: s.groupId || null,
-    title: s.title,
-    category: s.category || "medication",
-    timingMode: "FIXED",
-    targetTime: normalizeClockTime(s.targetTime || "08:00"),
-    mealRelation: s.mealRelation || "NONE",
-    mealSlot: "LUNCH",
-    mealOffsetRelation: "AFTER",
-    mealOffsetHours: 1,
-    mealOffsetMinutes: 0,
-    repeatMode: interval.repeatMode,
-    intervalUnit: interval.unit,
-    intervalValue: interval.value,
-    selectedDays: loadSelectedWeekDays(s.daysOfWeek),
-    // Always expose a concrete custom start date; a legacy row without one
-    // starts today (same fallback the API uses).
-    startDate: s.startDate ? tehranDateInput(s.startDate) : tehranDateInput(),
-    endDate: s.endDate ? tehranDateInput(s.endDate) : "",
-    requiresNote: Boolean(s.requiresNote),
-  };
-
-  // Stored meal-relative timing comes from rulesJson, regardless of category.
-  if (s.rulesJson) {
-    try {
-      const parsed = JSON.parse(s.rulesJson);
-      if (parsed.timingMode === "MEAL_RELATIVE") {
-        item.timingMode = "MEAL_RELATIVE";
-        item.mealSlot = parsed.mealSlot || "LUNCH";
-        item.mealOffsetRelation = parsed.relation || "AFTER";
-        const offMin = Number(parsed.offsetMinutes) || 0;
-        item.mealOffsetHours = Math.floor(offMin / 60);
-        item.mealOffsetMinutes = offMin % 60;
-        item.targetTime = mealTimingWithPersianLabel(
-          item.mealSlot,
-          item.mealOffsetRelation,
-          item.mealOffsetHours,
-          item.mealOffsetMinutes,
-          slotsList
-        ).time;
-      }
-    } catch {
-      // ignore malformed rulesJson
-    }
-  }
-
-  return item;
-}
-
-function convertEditableToApiPayload(
-  s: EditableMedSchedule,
-  medName: string,
-  boxNumber?: string | null,
-  slotsList: MealSlotItem[] = []
-) {
-  const mealTimed = s.timingMode === "MEAL_RELATIVE";
-  let targetTime = normalizeClockTime(s.targetTime || "08:00");
-  let rulesJson: string | null = null;
-
-  // Meal-relative work is driven by the meal slot, not by a clock time.
-  if (mealTimed) {
-    const comp = mealTimingWithPersianLabel(
-      s.mealSlot,
-      s.mealOffsetRelation,
-      s.mealOffsetHours,
-      s.mealOffsetMinutes,
-      slotsList
-    );
-    targetTime = comp.time;
-    rulesJson = JSON.stringify({
-      timingMode: "MEAL_RELATIVE",
-      mealSlot: s.mealSlot,
-      relation: s.mealOffsetRelation,
-      offsetMinutes: s.mealOffsetHours * 60 + s.mealOffsetMinutes,
-      label: comp.label,
-    });
-  }
-
-  // One source of truth for the interval (meal-timed work is daily).
-  const { unit: intervalUnit, value: intervalValue } = resolveFormInterval({
-    repeatMode: s.repeatMode,
-    unit: s.intervalUnit,
-    value: s.intervalValue,
-    mealRelative: mealTimed,
-  });
-
-  // Build the instants in the Tehran timezone, not from the browser clock.
-  const startDate = buildTehranDateTime(s.startDate || tehranDateInput(), targetTime);
-  // An empty end date means "no end"; a chosen date ends at Tehran end of day.
-  const endDate = s.endDate ? buildTehranEndOfDay(s.endDate) : null;
-
-  let title = s.title?.trim();
-  if (!title) {
-    title = medName.trim();
-    if (boxNumber?.trim()) {
-      title += ` (جعبه ${boxNumber.trim()})`;
-    }
-  }
-
-  return {
-    id: s.id,
-    title,
-    targetTime,
-    mealRelation: !mealTimed && s.mealRelation !== "NONE" ? s.mealRelation : null,
-    startDate: startDate.toISOString(),
-    endDate: endDate ? endDate.toISOString() : null,
-    intervalUnit,
-    intervalValue,
-    daysOfWeek: resolveDaysOfWeek(s.selectedDays),
-    // Per-block mode: every entry carries its own mode + meal rules.
-    timingMode: s.timingMode,
-    rulesJson,
-    requiresNote: Boolean(s.requiresNote),
-  };
+interface PrescriptionItem {
+  id: string;
+  doctorName?: string | null;
+  prescribedAt: string;
+  notes?: string | null;
+  isActive: boolean;
+  endedAt?: string | null;
+  endedReason?: string | null;
+  createdBy?: string | null;
+  schedules?: ScheduleItem[];
 }
 
 interface Medication {
@@ -293,13 +111,7 @@ interface Medication {
   replacedById?: string | null;
   createdAt: string;
   schedules?: ScheduleItem[];
-  prescriptions?: Array<{
-    id: string;
-    doctorName?: string | null;
-    prescribedAt: string;
-    notes?: string | null;
-    isActive: boolean;
-  }>;
+  prescriptions?: PrescriptionItem[];
 }
 
 interface MedicationHistoryItem {
@@ -321,7 +133,16 @@ export default function AdminMedicationsPage() {
   const [loading, setLoading] = useState(true);
   const [userRole, setUserRole] = useState<string>("ADMIN");
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeTab, setActiveTab] = useState<"active" | "discontinued" | "history" | "all">("active");
+  const [activeTab, setActiveTab] = useState<"active" | "low_stock" | "discontinued" | "history" | "all">("active");
+  const [historyActionFilter, setHistoryActionFilter] = useState<
+    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED"
+  >("ALL");
+  const [historyMedFilter, setHistoryMedFilter] = useState<string>("ALL");
+  const [historySortOrder, setHistorySortOrder] = useState<"desc" | "asc">("desc");
+  const [detailsSortOrder, setDetailsSortOrder] = useState<"desc" | "asc">("desc");
+  const [detailsHistoryFilter, setDetailsHistoryFilter] = useState<
+    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED"
+  >("ALL");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingMed, setEditingMed] = useState<Medication | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -420,18 +241,8 @@ export default function AdminMedicationsPage() {
   const [formDrugInteractions, setFormDrugInteractions] = useState(""); // تداخل دارویی
   const [formSpecificNotes, setFormSpecificNotes] = useState(""); // توضیحات اختصاصی دارو
 
-  // Form 2: Medication Activity / Prescription Modal (ثبت فعالیت دارو)
-  const [isActivityModalOpen, setIsActivityModalOpen] = useState(false);
-  const [activityMed, setActivityMed] = useState<Medication | null>(null);
-  const [activityDoctorName, setActivityDoctorName] = useState("");
-  const [activityPrescribedAt, setActivityPrescribedAt] = useState(() => new Date().toISOString().split("T")[0]);
-  const [activityNotes, setActivityNotes] = useState("");
-  const [activityReplacePrevious, setActivityReplacePrevious] = useState(false);
-  const [activityMedSchedules, setActivityMedSchedules] = useState<EditableMedSchedule[]>([]);
-  const [activityDiscontinueOther, setActivityDiscontinueOther] = useState(false);
-  const [activitySelectedDiscontinueIds, setActivitySelectedDiscontinueIds] = useState<string[]>([]);
-  const [activityDiscontinueReason, setActivityDiscontinueReason] = useState("");
-  const [activitySubmitting, setActivitySubmitting] = useState(false);
+  // Read-only Medication Details Modal («اطلاعات بیشتر»)
+  const [detailsMed, setDetailsMed] = useState<Medication | null>(null);
 
   // Meal reference slots state
   const [mealSlots, setMealSlots] = useState<MealSlotItem[]>([]);
@@ -485,7 +296,7 @@ export default function AdminMedicationsPage() {
     isModalOpen ||
     isStopModalOpen ||
     isRestockModalOpen ||
-    isActivityModalOpen ||
+    Boolean(detailsMed) ||
     isReactivateModalOpen;
 
   useEffect(() => {
@@ -497,9 +308,8 @@ export default function AdminMedicationsPage() {
       if (isRestockModalOpen) {
         setIsRestockModalOpen(false);
         setRestockMed(null);
-      } else if (isActivityModalOpen) {
-        setIsActivityModalOpen(false);
-        setActivityMed(null);
+      } else if (detailsMed) {
+        setDetailsMed(null);
       } else if (isReactivateModalOpen) {
         setIsReactivateModalOpen(false);
         setReactivatingMed(null);
@@ -517,40 +327,11 @@ export default function AdminMedicationsPage() {
   }, [
     anyModalOpen,
     isRestockModalOpen,
-    isActivityModalOpen,
+    detailsMed,
     isReactivateModalOpen,
     isStopModalOpen,
     isModalOpen,
   ]);
-
-  function updateActivityScheduleItem(index: number, updates: Partial<EditableMedSchedule>) {
-    setActivityMedSchedules((prev) =>
-      prev.map((item, i) => {
-        if (i !== index) return item;
-        const updated = { ...item, ...updates };
-        // Meal-relative work keeps its own clock time derived from the meal slot.
-        if (updated.timingMode === "MEAL_RELATIVE") {
-          const comp = mealTimingWithPersianLabel(
-            updated.mealSlot,
-            updated.mealOffsetRelation,
-            updated.mealOffsetHours,
-            updated.mealOffsetMinutes,
-            mealSlots
-          );
-          updated.targetTime = comp.time;
-        }
-        return updated;
-      })
-    );
-  }
-
-  function addActivityScheduleItem() {
-    setActivityMedSchedules((prev) => [...prev, createDefaultMedSchedule(prev.length)]);
-  }
-
-  function removeActivityScheduleItem(index: number) {
-    setActivityMedSchedules((prev) => prev.filter((_, i) => i !== index));
-  }
 
   function openCreateModal() {
     setEditingMed(null);
@@ -572,31 +353,12 @@ export default function AdminMedicationsPage() {
     setIsModalOpen(true);
   }
 
-  function openActivityModal(med: Medication) {
-    setActivityMed(med);
-    // Find latest active prescription if available
-    const activeRx = med.prescriptions?.find((p) => p.isActive) || med.prescriptions?.[0];
-    setActivityDoctorName(activeRx?.doctorName || med.doctorName || "");
-    setActivityPrescribedAt(new Date().toISOString().split("T")[0]);
-    setActivityNotes(activeRx?.notes || med.instructions || "");
-    setActivityReplacePrevious(false);
-
-    if (med.schedules && med.schedules.length > 0) {
-      setActivityMedSchedules(med.schedules.map((s) => convertScheduleToEditable(s, mealSlots)));
-    } else {
-      setActivityMedSchedules([]);
-    }
-
-    setActivityDiscontinueOther(false);
-    setActivitySelectedDiscontinueIds([]);
-    setActivityDiscontinueReason("");
-    setIsActivityModalOpen(true);
-  }
-
   function openStopModal(med: Medication) {
     setStoppingMed(med);
     setStopReason("");
-    setStopDoctorName(med.doctorName || "");
+    // Leave empty so the admin explicitly enters the doctor ordering the stop
+    // rather than accidentally recording the prescribing doctor.
+    setStopDoctorName("");
     setStopNotes("");
     setStopDate(new Date().toISOString().split("T")[0]);
     setIsStopModalOpen(true);
@@ -606,6 +368,10 @@ export default function AdminMedicationsPage() {
     if (!stoppingMed) return;
     if (!stopReason.trim()) {
       alert("لطفاً علت توقف مصرف دارو را بنویسید یا یکی از گزینه‌ها را انتخاب کنید.");
+      return;
+    }
+    if (!stopDoctorName.trim()) {
+      alert("لطفاً نام پزشک دستوردهنده توقف دارو را وارد کنید.");
       return;
     }
     setStopSubmitting(true);
@@ -747,123 +513,75 @@ export default function AdminMedicationsPage() {
     }
   }
 
-  // Save Form 2: ثبت فعالیت دارو (نسخه و زمان‌بندی)
-  async function handleSaveActivity() {
-    if (!activityMed) return;
-
-    // Same guards as the schedules form: every block needs one custom start
-    // date and at least one weekday, otherwise it can never run.
-    if (activityMedSchedules.some((s) => !s.startDate)) {
-      showToast("تاریخ شروع هر نوبت الزامی است");
-      return;
-    }
-    if (activityMedSchedules.some((s) => s.selectedDays.length === 0)) {
-      showToast("حداقل یک روز هفته را انتخاب کنید");
-      return;
-    }
-
-    // Same duplicate rule as the schedules form and both server routes:
-    // time + weekdays + interval. Equal times with different days are valid.
-    const duplicateScheduleIndex = findDuplicateTimingSignature(
-      activityMedSchedules.map((s) => {
-        const payload = convertEditableToApiPayload(
-          s,
-          activityMed.nameFa,
-          activityMed.boxNumber,
-          mealSlots
-        );
-        return {
-          targetTime: payload.targetTime,
-          daysOfWeek: payload.daysOfWeek,
-          intervalUnit: payload.intervalUnit,
-          intervalValue: payload.intervalValue,
-        };
-      })
-    );
-    if (duplicateScheduleIndex !== null) {
-      showToast("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد");
-      return;
-    }
-
-    setActivitySubmitting(true);
-    try {
-      const schedulesPayload = activityMedSchedules.map((s) =>
-        convertEditableToApiPayload(s, activityMed.nameFa, activityMed.boxNumber, mealSlots)
-      );
-
-      const payload: any = {
-        medicationId: activityMed.id,
-        doctorName: activityDoctorName.trim() || null,
-        prescribedAt: activityPrescribedAt,
-        notes: activityNotes.trim() || null,
-        replacePreviousPrescription: activityReplacePrevious,
-        schedules: schedulesPayload,
-      };
-
-      if (activityDiscontinueOther && activitySelectedDiscontinueIds.length > 0) {
-        payload.discontinueMedIds = activitySelectedDiscontinueIds;
-        payload.discontinueReason =
-          activityDiscontinueReason.trim() || `توقف و جایگزینی با داروی ${formatMedName(activityMed)} طبق نسخه پزشک`;
-      }
-
-      const res = await fetch("/api/admin/medications/activity", {
-        method: activityReplacePrevious ? "POST" : "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      if (res.ok) {
-        showToast(`نسخه و زمان‌بندی «${formatMedName(activityMed)}» با موفقیت ثبت شد.`);
-        setIsActivityModalOpen(false);
-        setActivityMed(null);
-        fetchMeds();
-      } else {
-        const d = await res.json();
-        alert(d.error || "خطا در ثبت فعالیت دارو");
-      }
-    } catch (err) {
-      console.error("Activity save error:", err);
-      alert("خطا در ارتباط با سرور");
-    } finally {
-      setActivitySubmitting(false);
-    }
-  }
+  // Unique doctor names seen across prescriptions/meds/history for quick-pick in Stop modal
+  const knownDoctors = Array.from(
+    new Set(
+      [
+        ...medications.flatMap((m) => [
+          m.doctorName || "",
+          m.discontinuedBy || "",
+          ...(m.prescriptions || []).map((p) => p.doctorName || ""),
+        ]),
+        ...history.map((h) => h.doctorName || ""),
+      ]
+        .map((d) => d.trim())
+        .filter((d) => Boolean(d) && d !== "سرپرست پرونده" && d !== "پزشک معالج")
+    )
+  ).slice(0, 8);
 
   // Filter based on active tabs & search
-  const filteredMeds = medications.filter((m) => {
-    if (activeTab === "active" && !m.isActive) return false;
-    if (activeTab === "discontinued" && m.isActive) return false;
+  const filteredMeds = medications
+    .filter((m) => {
+      if (activeTab === "active" && !m.isActive) return false;
+      if (activeTab === "low_stock" && !(m.isActive && m.stockCount <= m.lowStockThreshold)) return false;
+      if (activeTab === "discontinued" && m.isActive) return false;
 
-    if (!searchQuery.trim()) return true;
-    const qRaw = searchQuery.toLowerCase().trim();
-    const qFa = toPersianDigits(qRaw);
-    const qEn = toEnglishDigits(qRaw);
+      if (!searchQuery.trim()) return true;
+      const qRaw = searchQuery.toLowerCase().trim();
+      const qFa = toPersianDigits(qRaw);
+      const qEn = toEnglishDigits(qRaw);
 
-    const boxFa = m.boxNumber ? toPersianDigits(m.boxNumber) : "";
-    const boxEn = m.boxNumber ? toEnglishDigits(m.boxNumber) : "";
+      const boxFa = m.boxNumber ? toPersianDigits(m.boxNumber) : "";
+      const boxEn = m.boxNumber ? toEnglishDigits(m.boxNumber) : "";
+      const activeRxNotes = m.prescriptions?.find((p) => p.isActive)?.notes || "";
 
-    return (
-      m.nameFa.toLowerCase().includes(qRaw) ||
-      Boolean(m.nameEn && m.nameEn.toLowerCase().includes(qRaw)) ||
-      Boolean(m.dosage && m.dosage.toLowerCase().includes(qRaw)) ||
-      Boolean(m.boxNumber && (m.boxNumber.includes(qRaw) || boxFa.includes(qFa) || boxEn.includes(qEn))) ||
-      Boolean(m.doctorName && m.doctorName.toLowerCase().includes(qRaw)) ||
-      Boolean(m.instructions && m.instructions.toLowerCase().includes(qRaw)) ||
-      Boolean(m.discontinuedReason && m.discontinuedReason.toLowerCase().includes(qRaw))
-    );
-  });
+      return (
+        m.nameFa.toLowerCase().includes(qRaw) ||
+        Boolean(m.nameEn && m.nameEn.toLowerCase().includes(qRaw)) ||
+        Boolean(m.dosage && m.dosage.toLowerCase().includes(qRaw)) ||
+        Boolean(m.boxNumber && (m.boxNumber.includes(qRaw) || boxFa.includes(qFa) || boxEn.includes(qEn))) ||
+        Boolean(m.doctorName && m.doctorName.toLowerCase().includes(qRaw)) ||
+        Boolean(m.instructions && m.instructions.toLowerCase().includes(qRaw)) ||
+        Boolean(activeRxNotes && activeRxNotes.toLowerCase().includes(qRaw)) ||
+        Boolean(m.discontinuedReason && m.discontinuedReason.toLowerCase().includes(qRaw))
+      );
+    })
+    .sort((a, b) => {
+      if (activeTab === "low_stock") {
+        return a.stockCount - b.stockCount;
+      }
+      return 0;
+    });
 
-  const filteredHistory = history.filter((h) => {
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase().trim();
-    return (
-      h.medicationName.toLowerCase().includes(q) ||
-      h.description.toLowerCase().includes(q) ||
-      (h.doctorName && h.doctorName.toLowerCase().includes(q)) ||
-      (h.performedBy && h.performedBy.toLowerCase().includes(q)) ||
-      (h.reason && h.reason.toLowerCase().includes(q))
-    );
-  });
+  const filteredHistory = history
+    .filter((h) => {
+      if (historyActionFilter !== "ALL" && h.actionType !== historyActionFilter) return false;
+      if (historyMedFilter !== "ALL" && h.medicationId !== historyMedFilter) return false;
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase().trim();
+      return (
+        h.medicationName.toLowerCase().includes(q) ||
+        h.description.toLowerCase().includes(q) ||
+        (h.doctorName && h.doctorName.toLowerCase().includes(q)) ||
+        (h.performedBy && h.performedBy.toLowerCase().includes(q)) ||
+        (h.reason && h.reason.toLowerCase().includes(q))
+      );
+    })
+    .sort((a, b) => {
+      const ta = new Date(a.createdAt).getTime();
+      const tb = new Date(b.createdAt).getTime();
+      return historySortOrder === "desc" ? tb - ta : ta - tb;
+    });
 
   const lowStockCount = medications.filter((m) => m.isActive && m.stockCount <= m.lowStockThreshold).length;
   const activeCount = medications.filter((m) => m.isActive).length;
@@ -922,15 +640,26 @@ export default function AdminMedicationsPage() {
         )}
       </div>
 
-      {/* Low Stock Warning Banner */}
+      {/* Low Stock Warning Banner (clickable to jump straight to low-stock list) */}
       {lowStockCount > 0 && (
-        <div className="p-4 rounded-3xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/80 text-amber-900 dark:text-amber-200 flex items-center justify-between">
+        <div className="p-4 rounded-3xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/80 text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5">
             <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0" />
             <span className="text-xs font-black">
-              هشدار کسری: {toPersianDigits(lowStockCount)} قلم داروی مصرفی به حداقل موجودی رسیده‌اند و نیاز به شارژ دارند.
+              هشدار کسری: {toPersianDigits(lowStockCount)} قلم داروی فعال به حداقل موجودی رسیده‌اند و در لیست خرید قرار دارند.
             </span>
           </div>
+          {activeTab !== "low_stock" && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("low_stock")}
+              className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black flex items-center gap-1.5 transition active:scale-95 shadow-xs"
+            >
+              <ShoppingCart className="w-3.5 h-3.5" />
+              <span>مشاهده لیست کمبود موجودی</span>
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -950,6 +679,31 @@ export default function AdminMedicationsPage() {
             <span>داروهای فعال</span>
             <span className="px-1.5 py-0.2 rounded-md bg-white/20 text-[10px] font-mono">
               {toPersianDigits(activeCount)}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab("low_stock")}
+            className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap ${
+              activeTab === "low_stock"
+                ? "bg-amber-600 text-white shadow-xs"
+                : lowStockCount > 0
+                ? "text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-950/50"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            }`}
+          >
+            <ShoppingCart className="w-3.5 h-3.5" />
+            <span>کمبود موجودی</span>
+            <span
+              className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono font-black ${
+                activeTab === "low_stock"
+                  ? "bg-white/20 text-white"
+                  : lowStockCount > 0
+                  ? "bg-amber-500 text-white"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-500"
+              }`}
+            >
+              {toPersianDigits(lowStockCount)}
             </span>
           </button>
 
@@ -1015,6 +769,60 @@ export default function AdminMedicationsPage() {
       {/* VIEW 1: Detailed History Narrative Feed */}
       {activeTab === "history" ? (
         <div className="space-y-3">
+          {/* History Filter & Sort Toolbar */}
+          <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {([
+                  { id: "ALL", label: "همه رویدادها" },
+                  { id: "SCHEDULE_CHANGED", label: "نسخه و زمان‌بندی" },
+                  { id: "STOPPED", label: "توقف مصرف" },
+                  { id: "REACTIVATED", label: "فعال‌سازی مجدد" },
+                  { id: "RESTOCKED", label: "خرید و شارژ" },
+                  { id: "CREATED", label: "افزودن دارو" },
+                ] as const).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setHistoryActionFilter(f.id)}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition border ${
+                      historyActionFilter === f.id
+                        ? "bg-care-700 text-white border-care-700 shadow-xs"
+                        : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <select
+                  value={historyMedFilter}
+                  onChange={(e) => setHistoryMedFilter(e.target.value)}
+                  aria-label="فیلتر بر اساس دارو"
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none focus:border-care-500"
+                >
+                  <option value="ALL">همه داروها</option>
+                  {medications.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {formatMedName(m)}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setHistorySortOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
+                  className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5 text-care-600 dark:text-emerald-400" />
+                  <span>{historySortOrder === "desc" ? "جدیدترین اول" : "قدیمی‌ترین اول"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
           {filteredHistory.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 rounded-3xl p-12 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
               <History className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
@@ -1108,18 +916,41 @@ export default function AdminMedicationsPage() {
         </div>
       ) : (
         /* VIEW 2: Medication Cards Grid */
-        <div>
+        <div className="space-y-4">
+          {activeTab === "low_stock" && (
+            <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-950 dark:text-amber-200">
+                <ShoppingCart className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>
+                  لیست داروهای فعال با موجودی برابر یا کمتر از آستانه هشدار (مرتب‌شده از کمترین موجودی). این داروها به‌صورت خودکار به‌عنوان تسک بدون زمان خرید در کارتابل پرستار نیز نمایش داده می‌شوند.
+                </span>
+              </div>
+            </div>
+          )}
           {filteredMeds.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 rounded-3xl p-12 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
               <Pill className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
-              <p className="font-bold text-sm text-slate-700 dark:text-slate-300">هیچ دارویی در این دسته یافت نشد.</p>
+              <p className="font-bold text-sm text-slate-700 dark:text-slate-300">
+                {activeTab === "low_stock"
+                  ? "همه داروهای فعال موجودی کافی دارند و کمبودی ثبت نشده است."
+                  : "هیچ دارویی در این دسته یافت نشد."}
+              </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredMeds.map((med) => {
                 const isLowStock = med.isActive && med.stockCount <= med.lowStockThreshold;
                 const isDiscontinued = !med.isActive;
-                const activePrescription = med.prescriptions?.find((p) => p.isActive) || med.prescriptions?.[0];
+                const activePrescription = med.prescriptions?.find((p) => p.isActive) || null;
+                const activeSchedules = (med.schedules || []).filter((sc) => sc.isActive !== false);
+                const compactTimes = activeSchedules
+                  .map((sc) => {
+                    const mealRules = readMealTimingRules(sc.rulesJson);
+                    return mealRules?.label
+                      ? toPersianDigits(mealRules.label)
+                      : toPersianDigits(sc.targetTime);
+                  })
+                  .slice(0, 4);
 
                 return (
                   <div
@@ -1141,7 +972,14 @@ export default function AdminMedicationsPage() {
                               کد {toPersianDigits(med.boxNumber)}
                             </span>
                           )}
-                          <h2 className="text-sm font-black text-slate-900 dark:text-slate-100">{med.nameFa}</h2>
+                          <h2 className="text-sm font-black text-slate-900 dark:text-slate-100">
+                            {med.nameFa}
+                            {med.dosage ? (
+                              <span className="text-xs font-bold text-slate-500 dark:text-slate-400 mr-1.5">
+                                {med.dosage}
+                              </span>
+                            ) : null}
+                          </h2>
                           {isDiscontinued && (
                             <span className="px-2 py-0.5 rounded-lg bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 text-xs font-black">
                               متوقف‌شده
@@ -1149,51 +987,52 @@ export default function AdminMedicationsPage() {
                           )}
                         </div>
 
-                        {userRole === "ADMIN" && (
-                          <div className="flex items-center gap-1.5">
-                            {!med.isActive && (
+                        <div className="flex items-center gap-1.5 flex-shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setDetailsMed(med)}
+                            className="min-h-10 px-2.5 py-1 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/60 text-indigo-800 dark:text-indigo-300 text-[11px] font-bold flex items-center gap-1 transition active:scale-95"
+                            title="مشاهده وضعیت نسخه فعال و تاریخچه نسخه‌های دارو"
+                          >
+                            <Info className="w-3.5 h-3.5" />
+                            <span>اطلاعات بیشتر</span>
+                          </button>
+
+                          {userRole === "ADMIN" && (
+                            <>
+                              {!med.isActive && (
+                                <button
+                                  onClick={() => openReactivateModal(med)}
+                                  aria-label={`فعال‌سازی مجدد ${med.nameFa}`}
+                                  className="min-h-10 min-w-10 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center justify-center gap-1 transition active:scale-95"
+                                  title="فعال‌سازی مجدد این دارو"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>فعال‌سازی مجدد</span>
+                                </button>
+                              )}
+                              {med.isActive && (
+                                <button
+                                  onClick={() => openStopModal(med)}
+                                  aria-label={`توقف مصرف ${med.nameFa}`}
+                                  className="min-h-10 min-w-10 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1 transition active:scale-95"
+                                  title="توقف مصرف این دارو"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>توقف</span>
+                                </button>
+                              )}
                               <button
-                                onClick={() => openReactivateModal(med)}
-                                aria-label={`فعال‌سازی مجدد ${med.nameFa}`}
-                                className="min-h-10 min-w-10 px-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-300 text-xs font-bold flex items-center justify-center gap-1 transition active:scale-95"
-                                title="فعال‌سازی مجدد این دارو"
+                                onClick={() => openEditModal(med)}
+                                aria-label={`ویرایش مشخصات ${med.nameFa}`}
+                                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition"
+                                title="ویرایش مشخصات ثابت دارو"
                               >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>فعال‌سازی مجدد</span>
+                                <Edit3 className="w-4 h-4" />
                               </button>
-                            )}
-                            {med.isActive && (
-                              <button
-                                onClick={() => openStopModal(med)}
-                                aria-label={`توقف مصرف ${med.nameFa}`}
-                                className="min-h-10 min-w-10 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1 transition active:scale-95"
-                                title="توقف مصرف این دارو"
-                              >
-                                <Ban className="w-3.5 h-3.5" />
-                                <span>توقف</span>
-                              </button>
-                            )}
-                            {/* A stopped medication cannot get a new prescription: hide the activity action. */}
-                            {med.isActive && (
-                              <button
-                                onClick={() => openActivityModal(med)}
-                                className="px-2 py-1 rounded-xl bg-care-50 hover:bg-care-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/60 text-care-800 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 transition"
-                                title="ثبت فعالیت دارو (نسخه و زمان‌بندی)"
-                              >
-                                <CalendarClock className="w-3.5 h-3.5" />
-                                <span>فعالیت</span>
-                              </button>
-                            )}
-                            <button
-                              onClick={() => openEditModal(med)}
-                              aria-label={`ویرایش مشخصات ${med.nameFa}`}
-                              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition"
-                              title="ویرایش مشخصات ثابت دارو"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        )}
+                            </>
+                          )}
+                        </div>
                       </div>
 
                       {/* Fixed specific notes (توضیحات اختصاصی دارو) */}
@@ -1204,20 +1043,20 @@ export default function AdminMedicationsPage() {
                         </div>
                       )}
 
-                      {/* Active Prescription Doctor & Notes */}
-                      {(activePrescription?.notes || activePrescription?.doctorName) && (
-                        <div className="mt-2 p-2.5 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/40 text-xs text-emerald-900 dark:text-emerald-300">
-                          <div className="flex items-center justify-between font-black text-[11px] mb-0.5">
-                            <span>نسخه پزشک:</span>
-                            {activePrescription.doctorName && (
-                              <span className="text-emerald-800 dark:text-emerald-400">پزشک: {activePrescription.doctorName}</span>
-                            )}
+                      {/* Active prescription instructions / usage notes (توضیحات نسخه / نحوه مصرف) */}
+                      {(() => {
+                        const rxNotes = cleanNoteText(activePrescription?.notes || med.instructions);
+                        if (!rxNotes) return null;
+                        return (
+                          <div className="mt-2.5 p-2.5 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-900/50 text-xs text-sky-950 dark:text-sky-100">
+                            <span className="font-black flex items-center gap-1 text-[11px] mb-0.5 text-sky-900 dark:text-sky-300">
+                              <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                              <span>توضیحات نسخه / نحوه مصرف:</span>
+                            </span>
+                            <p className="font-semibold leading-relaxed whitespace-pre-line">{rxNotes}</p>
                           </div>
-                          {activePrescription.notes && (
-                            <p className="leading-relaxed">{activePrescription.notes}</p>
-                          )}
-                        </div>
-                      )}
+                        );
+                      })()}
 
                       {/* Discontinuation Record details */}
                       {isDiscontinued && (
@@ -1238,15 +1077,8 @@ export default function AdminMedicationsPage() {
                         </div>
                       )}
 
-                      {/* Metadata: Doctor name, Time Constraints, Active Schedules */}
+                      {/* Compact Metadata: Time Constraints + One-line Active Prescription Summary */}
                       <div className="mt-2.5 space-y-1.5">
-                        {med.doctorName && (
-                          <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 font-semibold">
-                            <User className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                            <span>پزشک تجویزکننده: {med.doctorName}</span>
-                          </div>
-                        )}
-
                         {med.timeConstraints && (
                           <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-xs font-bold">
                             <Clock className="w-3 h-3 text-amber-600 dark:text-amber-400 flex-shrink-0" />
@@ -1254,33 +1086,30 @@ export default function AdminMedicationsPage() {
                           </div>
                         )}
 
-                        {med.schedules && med.schedules.length > 0 && (
-                          <div className="flex items-start gap-1.5 flex-wrap pt-1">
-                            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">زمان‌بندی:</span>
-                            {med.schedules.map((sc) => {
-                              // Meal rows describe their relation textually (stored
-                              // label), never a computed clock time.
-                              const mealTimed = Boolean(readMealTimingRules(sc.rulesJson));
-                              return (
-                                <span
-                                  key={sc.id}
-                                  className="max-w-full px-2 py-0.5 rounded-lg bg-care-50 dark:bg-emerald-950/40 text-care-800 dark:text-emerald-300 border border-care-200 dark:border-emerald-800 text-xs font-bold flex items-start gap-1 whitespace-normal break-words"
-                                >
-                                  <CalendarClock className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                                  {mealTimed && (
-                                    <span className="inline-flex items-center gap-0.5 px-1 mt-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-700 text-[10px] font-black shrink-0">
-                                      <Utensils className="w-2.5 h-2.5" />
-                                      وعده
-                                    </span>
-                                  )}
-                                  <span className="leading-relaxed">
-                                    {formatBlockSummary({ ...sc, mealSlots: effectiveMealSlots(mealSlots) })}
-                                  </span>
-                                </span>
-                              );
-                            })}
+                        {activePrescription || activeSchedules.length > 0 ? (
+                          <div className="flex items-center gap-1.5 flex-wrap px-2.5 py-1.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/40 text-xs text-emerald-900 dark:text-emerald-200">
+                            <CalendarClock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                            <span className="font-black">
+                              نسخه فعال: {toPersianDigits(activeSchedules.length)} نوبت
+                            </span>
+                            {compactTimes.length > 0 && (
+                              <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 truncate">
+                                — {compactTimes.join("، ")}
+                                {activeSchedules.length > 4 ? " ..." : ""}
+                              </span>
+                            )}
+                            {activePrescription?.doctorName && (
+                              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                                • {activePrescription.doctorName}
+                              </span>
+                            )}
                           </div>
-                        )}
+                        ) : !isDiscontinued ? (
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[11px] font-bold">
+                            <CalendarClock className="w-3.5 h-3.5" />
+                            <span>بدون نسخه فعال</span>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
 
@@ -1294,7 +1123,10 @@ export default function AdminMedicationsPage() {
                             isLowStock ? "text-amber-700 dark:text-amber-400 font-bold" : "text-slate-900 dark:text-slate-100"
                           }`}
                         >
-                          {toPersianDigits(med.stockCount)} عدد
+                          {toPersianDigits(med.stockCount)} {med.unit || "عدد"}
+                        </span>
+                        <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500">
+                          (آستانه: {toPersianDigits(med.lowStockThreshold)})
                         </span>
                         {isLowStock && (
                           <span className="px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 text-xs font-bold">
@@ -1722,15 +1554,44 @@ export default function AdminMedicationsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    پزشک دستوردهنده:
+                    پزشک دستوردهنده توقف: <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
+                    required
                     value={stopDoctorName}
                     onChange={(e) => setStopDoctorName(e.target.value)}
-                    placeholder="نام پزشک معالج..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none"
+                    placeholder="نام پزشکی که دستور توقف داده..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-rose-500"
                   />
+                  {(() => {
+                    const prescribingDoc =
+                      stoppingMed.prescriptions?.find((p) => p.isActive)?.doctorName ||
+                      stoppingMed.doctorName;
+                    return prescribingDoc ? (
+                      <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
+                        پزشک تجویزکننده فعلی: <span className="font-black text-slate-700 dark:text-slate-200">{prescribingDoc}</span> (هر دو در تاریخچه ثبت می‌شوند)
+                      </p>
+                    ) : null;
+                  })()}
+                  {knownDoctors.length > 0 && (
+                    <div className="flex flex-wrap gap-1 mt-1.5">
+                      {knownDoctors.map((doc) => (
+                        <button
+                          key={doc}
+                          type="button"
+                          onClick={() => setStopDoctorName(doc)}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                            stopDoctorName.trim() === doc
+                              ? "bg-rose-600 text-white border-rose-600"
+                              : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700"
+                          }`}
+                        >
+                          {doc}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
@@ -1904,324 +1765,348 @@ export default function AdminMedicationsPage() {
         </div>
       )}
 
-      {/* Form 2: Modal ثبت فعالیت دارو (نسخه و زمان‌بندی) */}
-      {isActivityModalOpen && activityMed && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden"
-          onClick={() => {
-            setIsActivityModalOpen(false);
-            setActivityMed(null);
-          }}
-        >
+      {/* Read-only Modal: جزئیات نسخه فعال و تاریخچه نسخه‌های دارو (اطلاعات بیشتر) */}
+      {detailsMed && (() => {
+        const activeRx = detailsMed.prescriptions?.find((p) => p.isActive) || null;
+        const pastRxList = (detailsMed.prescriptions || [])
+          .filter((p) => !p.isActive)
+          .sort((a, b) => {
+            const ta = new Date(a.prescribedAt).getTime();
+            const tb = new Date(b.prescribedAt).getTime();
+            return detailsSortOrder === "desc" ? tb - ta : ta - tb;
+          });
+        const medHistoryList = history
+          .filter((h) => h.medicationId === detailsMed.id)
+          .filter((h) => detailsHistoryFilter === "ALL" || h.actionType === detailsHistoryFilter)
+          .sort((a, b) => {
+            const ta = new Date(a.createdAt).getTime();
+            const tb = new Date(b.createdAt).getTime();
+            return detailsSortOrder === "desc" ? tb - ta : ta - tb;
+          });
+        const currentSchedules =
+          activeRx?.schedules && activeRx.schedules.length > 0
+            ? activeRx.schedules
+            : detailsMed.schedules || [];
+        const slotsForSummary = effectiveMealSlots(mealSlots);
+
+        return (
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="activity-modal-title"
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-slate-900 w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-hidden"
+            onClick={() => setDetailsMed(null)}
           >
-            {/* Modal Header */}
-            <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-indigo-50/70 dark:bg-indigo-950/40 flex-shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-300">
-                  <CalendarClock className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 id="activity-modal-title" className="text-base font-black text-slate-900 dark:text-slate-100">
-                    ثبت فعالیت دارو (نسخه و زمان‌بندی)
-                  </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {formatMedName(activityMed)}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => {
-                  setIsActivityModalOpen(false);
-                  setActivityMed(null);
-                }}
-                aria-label="بستن"
-                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1 min-h-0">
-              {/* Doctor and Date */}
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
-                <h3 className="text-xs font-black text-slate-900 dark:text-slate-100 flex items-center gap-1.5 pb-1 border-b border-slate-200 dark:border-slate-700">
-                  <span className="w-2 h-2 rounded-full bg-indigo-600" />
-                  <span>۱. اطلاعات نسخه پزشک معالج</span>
-                </h3>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      نام پزشک تجویزکننده:
-                    </label>
-                    <input
-                      type="text"
-                      value={activityDoctorName}
-                      onChange={(e) => setActivityDoctorName(e.target.value)}
-                      placeholder="نام پزشک معالج..."
-                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none"
-                    />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="details-modal-title"
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white dark:bg-slate-900 w-full max-w-2xl max-h-[92dvh] flex flex-col rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            >
+              {/* Modal Header */}
+              <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-indigo-50/70 dark:bg-indigo-950/40 flex-shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-900/60 text-indigo-800 dark:text-indigo-300">
+                    <Info className="w-5 h-5" />
                   </div>
-
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      تاریخ تجویز نسخه:
-                    </label>
-                    <JalaliDatePicker
-                      value={activityPrescribedAt}
-                      onChange={setActivityPrescribedAt}
-                      ariaLabel="تاریخ تجویز نسخه"
-                      placeholder="انتخاب تاریخ"
-                    />
+                    <h2 id="details-modal-title" className="text-base font-black text-slate-900 dark:text-slate-100">
+                      جزئیات نسخه و فعالیت دارو
+                    </h2>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {formatMedName(detailsMed, { withDosage: true })}
+                    </p>
                   </div>
                 </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    توضیحات و نکات نسخه / دستور مصرف بالینی:
-                  </label>
-                  <input
-                    type="text"
-                    value={activityNotes}
-                    onChange={(e) => setActivityNotes(e.target.value)}
-                    placeholder="مثلاً مصرف بعد از غذا، پیگیری آزمایش پس از ۲ هفته..."
-                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 outline-none"
-                  />
-                </div>
-
-                <label className="flex items-center gap-2 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={activityReplacePrevious}
-                    onChange={(e) => setActivityReplacePrevious(e.target.checked)}
-                    className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                    ثبت به عنوان نسخه جدید و بستن نسخه قبلی
-                  </span>
-                </label>
+                <button
+                  type="button"
+                  onClick={() => setDetailsMed(null)}
+                  aria-label="بستن"
+                  className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              {/* Schedules and timing conditions (شرط زمانی و زمان‌بندی مصرف) */}
-              <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/50 space-y-3">
-                <div className="flex items-center justify-between pb-1 border-b border-indigo-200/60 dark:border-indigo-900/50">
-                  <h3 className="text-xs font-black text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-indigo-600" />
-                    <span>۲. زمان‌بندی و شرط زمانی مصرف در کارتابل پرستار</span>
-                  </h3>
-
-                  <button
-                    type="button"
-                    onClick={addActivityScheduleItem}
-                    className="min-h-10 min-w-10 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-1 shadow-xs transition active:scale-95"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>افزودن نوبت</span>
-                  </button>
-                </div>
-
-                {activityMedSchedules.length === 0 ? (
-                  <div className="text-center py-6 text-slate-400 text-xs bg-white dark:bg-slate-800 rounded-2xl border border-dashed border-indigo-200 dark:border-indigo-800 space-y-2">
-                    <p>هیچ نوبت زمانی برای این دارو مشخص نشده است.</p>
-                    <button
-                      type="button"
-                      onClick={addActivityScheduleItem}
-                      className="px-3 py-1 rounded-xl bg-indigo-600 text-white text-xs font-bold"
-                    >
-                      + افزودن نوبت اول
-                    </button>
+              {/* Modal Body */}
+              <div className="p-4 sm:p-6 space-y-5 overflow-y-auto flex-1 min-h-0">
+                {/* Section 1: Active / Latest Prescription */}
+                <div className="p-4 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50 space-y-3">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-emerald-200/60 dark:border-emerald-900/40">
+                    <h3 className="text-xs font-black text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      <span>۱. وضعیت آخرین نسخه فعال</span>
+                    </h3>
+                    {activeRx ? (
+                      <span className="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-black">
+                        فعال
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px] font-bold">
+                        بدون نسخه فعال
+                      </span>
+                    )}
                   </div>
-                ) : (
-                  <div className="space-y-3">
-                    {activityMedSchedules.map((s, sIdx) => {
-                      const blockValue: ScheduleTimingBlock = {
-                        id: s.id,
-                        // Every field the shared TimingBlock edits, including
-                        // this row's OWN timing mode and meal fields.
-                        timingMode: s.timingMode,
-                        targetTime: s.targetTime,
-                        startDate: s.startDate,
-                        endDate: s.endDate,
-                        repeatMode: s.repeatMode,
-                        intervalUnit: s.intervalUnit,
-                        intervalValue: s.intervalValue,
-                        selectedDays: s.selectedDays,
-                        mealSlot: s.mealSlot,
-                        mealOffsetRelation: s.mealOffsetRelation,
-                        mealOffsetHours: s.mealOffsetHours,
-                        mealOffsetMinutes: s.mealOffsetMinutes,
-                      };
-                      return (
-                        <TimingBlock
-                          key={s.id || s.clientKey || "act-sched-" + sIdx}
-                          value={blockValue}
-                          onChange={(patch) => updateActivityScheduleItem(sIdx, patch)}
-                          index={sIdx}
-                          total={activityMedSchedules.length}
-                          allowEmpty={true}
-                          onRemove={() => removeActivityScheduleItem(sIdx)}
-                          mealSlots={effectiveMealSlots(mealSlots)}
-                          timeLabel="ساعت مصرف"
-                          extra={
-                            s.timingMode === "FIXED" ? (
-                              <div>
-                                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                                  شرط زمانی نسبت به غذا (اختیاری):
-                                </label>
-                                <select
-                                  value={s.mealRelation}
-                                  onChange={(e) => updateActivityScheduleItem(sIdx, { mealRelation: e.target.value })}
-                                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-bold text-xs"
+
+                  {activeRx || currentSchedules.length > 0 ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800/80 border border-emerald-100 dark:border-emerald-900/40">
+                          <span className="text-[10px] font-bold text-slate-400 block">پزشک تجویزکننده</span>
+                          <span className="font-black text-slate-900 dark:text-slate-100">
+                            {activeRx?.doctorName || detailsMed.doctorName || "ثبت‌نشده"}
+                          </span>
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800/80 border border-emerald-100 dark:border-emerald-900/40">
+                          <span className="text-[10px] font-bold text-slate-400 block">تاریخ تجویز نسخه</span>
+                          <span className="font-black text-slate-900 dark:text-slate-100">
+                            {activeRx?.prescribedAt ? formatJalaliDate(activeRx.prescribedAt) : "ثبت‌نشده"}
+                          </span>
+                        </div>
+                      </div>
+
+                      {cleanNoteText(activeRx?.notes || detailsMed.instructions) && (
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-800/80 border border-emerald-100 dark:border-emerald-900/40 text-xs">
+                          <span className="text-[10px] font-bold text-slate-400 block mb-0.5">توضیحات نسخه / دستور مصرف</span>
+                          <p className="font-semibold text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                            {cleanNoteText(activeRx?.notes || detailsMed.instructions)}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <span className="text-[11px] font-black text-emerald-900 dark:text-emerald-300 block">
+                          نوبت‌های زمان‌بندی‌شده ({toPersianDigits(currentSchedules.length)} نوبت):
+                        </span>
+                        {currentSchedules.length === 0 ? (
+                          <p className="text-xs text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-800/60 p-3 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">
+                            هیچ نوبت فعالی برای این نسخه تعریف نشده است.
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {currentSchedules.map((sc) => {
+                              const mealTimed = Boolean(readMealTimingRules(sc.rulesJson));
+                              const mealRelLabel =
+                                !mealTimed && sc.mealRelation && MEAL_RELATION_LABELS[sc.mealRelation]
+                                  ? MEAL_RELATION_LABELS[sc.mealRelation]
+                                  : null;
+                              return (
+                                <div
+                                  key={sc.id}
+                                  className="p-2.5 rounded-xl bg-white dark:bg-slate-800/90 border border-emerald-200/80 dark:border-emerald-900/50 text-xs flex flex-col gap-1"
                                 >
-                                  <option value="NONE">بدون قید غذا</option>
-                                  <option value="FASTING">ناشتا (صبح زود)</option>
-                                  <option value="BEFORE_MEAL">قبل از غذا</option>
-                                  <option value="WITH_MEAL">همراه غذا</option>
-                                  <option value="AFTER_MEAL">بعد از غذا</option>
-                                  <option value="BEDTIME">قبل از خواب</option>
-                                </select>
-                              </div>
-                            ) : null
-                          }
-
-                          footer={
-                            <div className="space-y-2">
-                              <label className="flex items-center gap-2 cursor-pointer pt-1 border-t border-slate-100 dark:border-slate-800">
-                                <input
-                                  type="checkbox"
-                                  checked={s.requiresNote}
-                                  onChange={(e) => updateActivityScheduleItem(sIdx, { requiresNote: e.target.checked })}
-                                  className="w-3.5 h-3.5 rounded text-indigo-600 focus:ring-indigo-500"
-                                />
-                                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                                  پرستار هنگام ثبت این تسک باید یادداشت / گزارش وضعیت وارد کند
-                                </span>
-                              </label>
-                            </div>
-                          }
-                        />
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={addActivityScheduleItem}
-                      className="w-full py-2.5 rounded-xl border border-dashed border-indigo-300 dark:border-indigo-700 bg-indigo-50/60 dark:bg-indigo-950/40 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 text-indigo-900 dark:text-indigo-200 text-xs font-bold flex items-center justify-center gap-2 transition"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>افزودن نوبت مصرف دیگر برای این دارو</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Section 3: Discontinue Other Medications (Optional) */}
-              {eligibleActiveMeds.filter((m) => m.id !== activityMed.id).length > 0 && (
-                <div className="p-3.5 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 space-y-3">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={activityDiscontinueOther}
-                      onChange={(e) => setActivityDiscontinueOther(e.target.checked)}
-                      className="w-4 h-4 rounded text-rose-600 focus:ring-rose-500"
-                    />
-                    <span className="text-xs font-black text-rose-950 dark:text-rose-200">
-                      این نسخه داروی دیگری را لغو / متوقف می‌کند (جایگزینی دارو)
-                    </span>
-                  </label>
-
-                  {activityDiscontinueOther && (
-                    <div className="pt-2 border-t border-rose-200/60 dark:border-rose-900/50 space-y-3">
-                      <label className="block text-[11px] font-bold text-rose-900 dark:text-rose-300">
-                        داروهایی که باید متوقف شوند را انتخاب کنید:
-                      </label>
-                      <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
-                        {eligibleActiveMeds
-                          .filter((m) => m.id !== activityMed.id)
-                          .map((m) => {
-                            const isSelected = activitySelectedDiscontinueIds.includes(m.id);
-                            return (
-                              <label
-                                key={m.id}
-                                className={`flex items-center justify-between p-2 rounded-xl border text-xs font-bold cursor-pointer transition ${
-                                  isSelected
-                                    ? "bg-rose-100 dark:bg-rose-900/40 border-rose-300 dark:border-rose-700 text-rose-950 dark:text-rose-200"
-                                    : "bg-white dark:bg-slate-800 border-rose-200 dark:border-rose-900/40 text-slate-700 dark:text-slate-300 hover:bg-rose-50/50"
-                                }`}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <input
-                                    type="checkbox"
-                                    checked={isSelected}
-                                    onChange={(e) => {
-                                      if (e.target.checked) {
-                                        setActivitySelectedDiscontinueIds((prev) => [...prev, m.id]);
-                                      } else {
-                                        setActivitySelectedDiscontinueIds((prev) => prev.filter((id) => id !== m.id));
-                                      }
-                                    }}
-                                    className="w-3.5 h-3.5 rounded text-rose-600"
-                                  />
-                                  <span>{m.nameFa}</span>
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-slate-100">
+                                      <CalendarClock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                      <span>{formatBlockSummary({ ...sc, mealSlots: slotsForSummary })}</span>
+                                    </div>
+                                    <div className="flex items-center gap-1 flex-wrap">
+                                      {mealTimed && (
+                                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-black">
+                                          <Utensils className="w-2.5 h-2.5" />
+                                          وعده‌محور
+                                        </span>
+                                      )}
+                                      {mealRelLabel && (
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 text-[10px] font-bold">
+                                          {mealRelLabel}
+                                        </span>
+                                      )}
+                                      {sc.requiresNote && (
+                                        <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/50 text-sky-900 dark:text-sky-200 text-[10px] font-bold">
+                                          نیاز به یادداشت پرستار
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
                                 </div>
-                                {m.boxNumber && (
-                                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                                    کد {toPersianDigits(m.boxNumber)}
-                                  </span>
-                                )}
-                              </label>
-                            );
-                          })}
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-rose-900 dark:text-rose-300 mb-1">
-                          علت بالینی قطع دارو:
-                        </label>
-                        <input
-                          type="text"
-                          value={activityDiscontinueReason}
-                          onChange={(e) => setActivityDiscontinueReason(e.target.value)}
-                          placeholder="علت بالینی قطع یا جایگزینی دارو..."
-                          className="w-full px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none"
-                        />
-                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-center py-5 text-xs text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/40 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">
+                      هنوز نسخه یا زمان‌بندی فعالی برای این دارو ثبت نشده است.
                     </div>
                   )}
                 </div>
-              )}
-            </div>
 
-            {/* Modal Footer */}
-            <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsActivityModalOpen(false);
-                  setActivityMed(null);
-                }}
-                className="px-4 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-              >
-                انصراف
-              </button>
-              <button
-                type="button"
-                disabled={activitySubmitting}
-                onClick={handleSaveActivity}
-                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs shadow-lg shadow-indigo-600/30 transition active:scale-95 disabled:opacity-50"
-              >
-                {activitySubmitting ? "در حال ثبت..." : "ثبت نسخه و زمان‌بندی"}
-              </button>
+                {/* Section 2: Previous Prescriptions History */}
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700 flex-wrap">
+                    <h3 className="text-xs font-black text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <History className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                      <span>۲. تاریخچه نسخه‌های قبلی ({toPersianDigits(pastRxList.length)})</span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setDetailsSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 transition"
+                    >
+                      <ArrowUpDown className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+                      <span>{detailsSortOrder === "desc" ? "جدیدترین اول" : "قدیمی‌ترین اول"}</span>
+                    </button>
+                  </div>
+
+                  {pastRxList.length === 0 ? (
+                    <p className="text-xs text-slate-400 dark:text-slate-500 text-center py-3">
+                      نسخه قبلی برای این دارو ثبت نشده است.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {pastRxList.map((rx) => (
+                        <div
+                          key={rx.id}
+                          className="p-3 rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 text-xs space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="font-black text-slate-800 dark:text-slate-200">
+                              {rx.doctorName ? `پزشک تجویزکننده: ${rx.doctorName}` : "پزشک ثبت‌نشده"}
+                            </span>
+                            <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span>شروع: {formatJalaliDate(rx.prescribedAt)}</span>
+                              {rx.endedAt && <span>• پایان: {formatJalaliDate(rx.endedAt)}</span>}
+                            </div>
+                          </div>
+
+                          {rx.endedReason && (
+                            <div className="text-[11px] font-bold text-rose-700 dark:text-rose-400">
+                              علت پایان / توقف: {rx.endedReason}
+                            </div>
+                          )}
+
+                          {rx.notes && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                              {cleanNoteText(rx.notes)}
+                            </p>
+                          )}
+
+                          {rx.schedules && rx.schedules.length > 0 && (
+                            <div className="pt-1 flex flex-wrap gap-1.5">
+                              {rx.schedules.map((sc) => (
+                                <span
+                                  key={sc.id}
+                                  className="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold"
+                                >
+                                  {formatBlockSummary({ ...sc, mealSlots: slotsForSummary })}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 3: Per-Medication Activity & Change History (sorted + filterable) */}
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700 flex-wrap">
+                    <h3 className="text-xs font-black text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <CalendarClock className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
+                      <span>۳. تاریخچه فعالیت‌ها و تغییرات دارو ({toPersianDigits(medHistoryList.length)})</span>
+                    </h3>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {([
+                        { id: "ALL", label: "همه" },
+                        { id: "SCHEDULE_CHANGED", label: "نسخه" },
+                        { id: "STOPPED", label: "توقف" },
+                        { id: "REACTIVATED", label: "فعال‌سازی" },
+                        { id: "RESTOCKED", label: "شارژ" },
+                      ] as const).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setDetailsHistoryFilter(f.id)}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                            detailsHistoryFilter === f.id
+                              ? "bg-indigo-600 text-white border-indigo-600"
+                              : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {medHistoryList.length === 0 ? (
+                    <p className="text-xs text-slate-400 dark:text-slate-500 text-center py-3">
+                      رویدادی با این فیلتر برای این دارو ثبت نشده است.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {medHistoryList.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-2.5 rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 text-xs space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                                item.actionType === "STOPPED"
+                                  ? "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
+                                  : item.actionType === "RESTOCKED"
+                                  ? "bg-teal-100 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300"
+                                  : item.actionType === "REACTIVATED"
+                                  ? "bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300"
+                                  : "bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300"
+                              }`}
+                            >
+                              {item.actionType === "STOPPED"
+                                ? "توقف مصرف"
+                                : item.actionType === "RESTOCKED"
+                                ? "خرید و شارژ"
+                                : item.actionType === "REACTIVATED"
+                                ? "فعال‌سازی مجدد"
+                                : item.actionType === "CREATED"
+                                ? "ثبت دارو"
+                                : "تغییر نسخه / زمان‌بندی"}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                              {formatJalaliDateTime(item.createdAt)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 leading-relaxed">
+                            {item.description}
+                          </p>
+                          {(item.doctorName || item.performedBy) && (
+                            <div className="flex items-center gap-3 text-[10px] text-slate-500 dark:text-slate-400 flex-wrap">
+                              {item.doctorName && <span>پزشک: {item.doctorName}</span>}
+                              {item.performedBy && <span>ثبت‌کننده: {item.performedBy}</span>}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDetailsMed(null)}
+                  className="px-4 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                >
+                  بستن
+                </button>
+
+                {userRole === "ADMIN" && detailsMed.isActive && (
+                  <Link
+                    href={`/schedules?action=med-activity&medicationId=${detailsMed.id}`}
+                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs shadow-lg shadow-indigo-600/20 flex items-center gap-1.5 transition active:scale-95"
+                  >
+                    <span>مدیریت / ثبت نسخه در لیست فعالیت‌ها</span>
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                  </Link>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

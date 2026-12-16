@@ -99,11 +99,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "بدنه درخواست نامعتبر است" }, { status: 400 });
     }
 
-    const { action, scheduleId, taskTitle } = body;
+    const { action, scheduleId, taskTitle, occurrenceTime } = body;
 
     if (typeof action !== "string" || !["START", "STOP", "CANCEL"].includes(action)) {
       return NextResponse.json({ error: "عملیات تایمر نامعتبر است" }, { status: 400 });
     }
+
+    const rawOccurrenceTime =
+      typeof occurrenceTime === "string" ? occurrenceTime.trim() : "";
+    if (rawOccurrenceTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawOccurrenceTime)) {
+      return NextResponse.json(
+        { error: "ساعت نوبت انتخاب‌شده نامعتبر است — قالب درست HH:mm است" },
+        { status: 400 }
+      );
+    }
+    const cleanOccurrenceTime = rawOccurrenceTime || null;
 
     if (
       scheduleId !== undefined &&
@@ -153,6 +163,7 @@ export async function POST(request: NextRequest) {
           timerType: CANONICAL_TIMER_TYPE,
           startTime: new Date(),
           scheduleId: cleanScheduleId,
+          occurrenceTime: cleanOccurrenceTime,
           taskTitle: finalTitle,
           nurseId: user.id,
         },
@@ -206,6 +217,7 @@ export async function POST(request: NextRequest) {
             status: "DONE",
             notes: noteSummary,
             completedAt: new Date(),
+            occurrenceTime: timer.occurrenceTime || null,
           },
         });
 

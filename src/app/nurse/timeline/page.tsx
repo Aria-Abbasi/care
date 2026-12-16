@@ -3,11 +3,24 @@
 import { useEffect, useState, useCallback } from "react";
 import {
   CheckCircle2, Clock, Pill, Check,
-  AlertCircle, Droplets, Activity, Heart, RefreshCw, ListFilter, Sparkles,
-  FileText, X, Stethoscope, Timer, Smile, Camera, HeartPulse, RotateCcw, Edit3, Utensils
+  AlertCircle, AlertTriangle, Droplets, Activity, Heart, RefreshCw, ListFilter, Sparkles,
+  FileText, X, Stethoscope, Timer, Smile, Camera, HeartPulse, RotateCcw, Edit3, Utensils,
+  ShoppingCart, Package, Plus
 } from "lucide-react";
 import { toPersianDigits, formatJalaliTime } from "@/lib/jalali";
+import { formatOffScheduleBadge } from "@/lib/scheduleForm";
 import QuickActionFAB, { ActiveActionTrigger, QuickModalType } from "@/components/nurse/QuickActionFAB";
+import DvtStartPhotoModal, { type DvtStartTarget } from "@/components/nurse/DvtStartPhotoModal";
+
+interface LowStockMedicationItem {
+  id: string;
+  boxNumber?: string | null;
+  nameFa: string;
+  dosage?: string | null;
+  unit?: string | null;
+  stockCount: number;
+  lowStockThreshold: number;
+}
 
 interface ScheduleItem {
   id: string;
@@ -40,6 +53,8 @@ interface ScheduleItem {
   status: string;
   notes?: string | null;
   taskLogId?: string | null;
+  isOffSchedule?: boolean;
+  offScheduleMinutes?: number | null;
 }
 
 interface AdHocTaskItem {
@@ -215,11 +230,24 @@ export default function NurseTimelinePage() {
   // SKIPPED/REFUSED logs are returned separately so they never count as done.
   const [skippedTasks, setSkippedTasks] = useState<AdHocTaskItem[]>([]);
   const [adhocTasks, setAdhocTasks] = useState<AdHocTaskItem[]>([]);
+  const [lowStockMedications, setLowStockMedications] = useState<LowStockMedicationItem[]>([]);
+  const [purchaseModalMed, setPurchaseModalMed] = useState<LowStockMedicationItem | null>(null);
+  const [purchaseAmount, setPurchaseAmount] = useState("");
+  const [purchasePharmacy, setPurchasePharmacy] = useState("");
+  const [purchaseNotes, setPurchaseNotes] = useState("");
+  const [submittingPurchase, setSubmittingPurchase] = useState(false);
+  const [dvtPhotoTarget, setDvtPhotoTarget] = useState<DvtStartTarget | null>(null);
   const [stats, setStats] = useState<ShiftStats>({ waterToday: 0, urineToday: 0 });
   const [activeFilter, setActiveFilter] = useState<"all" | "medication" | "vital" | "done">("all");
   const [loading, setLoading] = useState(true);
   const [completingId, setCompletingId] = useState<string | null>(null);
   const [activeAction, setActiveAction] = useState<ActiveActionTrigger | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  function showToast(msg: string) {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 4000);
+  }
 
   // Note popup state for tasks with requiresNote
   const [noteModalItem, setNoteModalItem] = useState<ScheduleItem | null>(null);
@@ -253,6 +281,7 @@ export default function NurseTimelinePage() {
         setSchedules(data.schedules || []);
         setSkippedTasks(data.skippedTasks || []);
         setAdhocTasks(data.adhocTasks || []);
+        setLowStockMedications(data.lowStockMedications || []);
         if (data.stats) setStats(data.stats);
         if (data.activeTimer) {
           setActiveTimer(data.activeTimer);
@@ -298,21 +327,39 @@ export default function NurseTimelinePage() {
     return `${toPersianDigits(m.toString().padStart(2, "0"))}:${toPersianDigits(s.toString().padStart(2, "0"))}`;
   }
 
-  async function handleStartDvtTimer(scheduleId?: string, taskTitle?: string) {
+  // Open the right-leg photo capture modal before starting DVT timer
+  function handleStartDvtTimer(scheduleId?: string, taskTitle?: string, occurrenceTime?: string) {
+    setDvtPhotoTarget({
+      scheduleId,
+      taskTitle: taskTitle || "مراقبت DVT پای راست",
+      occurrenceTime,
+    });
+  }
+
+  async function executeStartDvtTimer(target: DvtStartTarget, withPhoto: boolean) {
     try {
       const res = await fetch("/api/nurse/dvt-timer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "START",
-          scheduleId: scheduleId || undefined,
-          taskTitle: taskTitle || "مراقبت DVT پای راست",
+          scheduleId: target.scheduleId || undefined,
+          taskTitle: target.taskTitle || "مراقبت DVT پای راست",
+          occurrenceTime:
+            target.occurrenceTime && /^\d{2}:\d{2}$/.test(target.occurrenceTime)
+              ? target.occurrenceTime
+              : undefined,
         }),
       });
       if (res.ok) {
         const data = await res.json();
         setActiveTimer(data.timer);
         setDvtElapsedSeconds(0);
+        showToast(
+          withPhoto
+            ? "عکس پای راست ثبت شد و تایمر DVT شروع به کار کرد"
+            : "تایمر DVT در حالت اضطراری (بدون عکس) شروع شد"
+        );
       } else {
         const err = await res.json().catch(() => ({} as { error?: string }));
         alert(err.error || "خطا در شروع تایمر DVT");
@@ -321,6 +368,52 @@ export default function NurseTimelinePage() {
     } catch (err) {
       console.error("Start DVT timer error:", err);
       alert("خطا در ارتباط با سرور");
+    }
+  }
+
+  function openPurchaseModal(med: LowStockMedicationItem) {
+    setPurchaseModalMed(med);
+    setPurchaseAmount("");
+    setPurchasePharmacy("");
+    setPurchaseNotes("");
+  }
+
+  async function handleSubmitPurchase(e: React.FormEvent) {
+    e.preventDefault();
+    if (!purchaseModalMed) return;
+    const amount = parseInt(purchaseAmount, 10);
+    if (isNaN(amount) || amount < 1) {
+      alert("لطفاً تعداد خریداری‌شده را وارد کنید.");
+      return;
+    }
+    setSubmittingPurchase(true);
+    try {
+      const res = await fetch("/api/nurse/medications/restock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          medicationId: purchaseModalMed.id,
+          amount,
+          pharmacy: purchasePharmacy.trim() || undefined,
+          notes: purchaseNotes.trim() || undefined,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const newStock = data.medication?.stockCount ?? purchaseModalMed.stockCount + amount;
+        showToast(
+          `خرید ${toPersianDigits(amount)} ${purchaseModalMed.unit || "عدد"} ${purchaseModalMed.nameFa} ثبت شد (موجودی جدید: ${toPersianDigits(newStock)})`
+        );
+        setPurchaseModalMed(null);
+        fetchTimeline();
+      } else {
+        const err = await res.json().catch(() => ({} as { error?: string }));
+        alert(err.error || "خطا در ثبت خرید دارو");
+      }
+    } catch {
+      alert("خطا در برقراری ارتباط با سرور");
+    } finally {
+      setSubmittingPurchase(false);
     }
   }
 
@@ -367,9 +460,9 @@ export default function NurseTimelinePage() {
       item.vitalType === "dvt_care" ||
       item.vitalType === "dvt_timer" ||
       item.category === "dvt_care";
-    // Same predicate as the card renderer: medication slots are never
-    // slot-attached by design (floating behaviour is preserved for them).
-    const isMed = item.category === "medication" || item.itemType === "medication";
+    const isMed = Boolean(
+      item.medication || item.category === "medication" || item.itemType === "medication"
+    );
 
     if (isDvtItem) {
       // Timers are bound to the real schedule id, never to the composite
@@ -380,14 +473,13 @@ export default function NurseTimelinePage() {
       if (isRunning) {
         handleStopDvtTimer();
       } else {
-        handleStartDvtTimer(itemScheduleKey, item.title);
+        handleStartDvtTimer(itemScheduleKey, item.title, item.targetTime);
       }
       return;
     }
 
-    // Guard: a completion far from the task's target time cannot be matched to
-    // its occurrence (server matching window = MAX_MATCH_MINUTES) and would be
-    // registered as a floating done-card. Confirm with the nurse first.
+    // Guard: confirm with the nurse when completing a scheduled slot more than
+    // 90 minutes away from its target time.
     try {
       const [tH, tM] = item.targetTime.split(":").map(Number);
       const targetMin = (tH || 0) * 60 + (tM || 0);
@@ -406,10 +498,8 @@ export default function NurseTimelinePage() {
         const pad = (v: number) => toPersianDigits(v.toString().padStart(2, "0"));
         const targetLabel = toPersianDigits(item.targetTime);
         const nowLabel = `${pad(nowH)}:${pad(nowM)}`;
-        // Medication taps get a stricter warning (dose-error risk); every other
-        // task now closes the tapped slot itself, so the wording says so.
         const confirmText = isMed
-          ? `این دارو برای ساعت ${targetLabel} تجویز شده است. ثبت خارج از ساعت ممکن است باعث خطای دوز شود. مطمئنی می‌خواهی الان ثبت‌ش کنی؟`
+          ? `این دارو برای ساعت ${targetLabel} تجویز شده است (الان ساعت ${nowLabel} است). ثبت خارج از ساعت ممکن است باعث خطای دوز شود. در صورت تأیید، همین نوبت بسته شده و به عنوان مصرف خارج از نوبت ثبت و علامت‌گذاری می‌شود.`
           : `این تسک برای ساعت ${targetLabel} تنظیم شده (الان ساعت ${nowLabel} است). تأیید می‌کنی همین خونه بسته بشه؟`;
         if (!confirm(confirmText)) {
           return;
@@ -423,6 +513,7 @@ export default function NurseTimelinePage() {
         scheduleId: itemScheduleKey,
         taskTitle: item.title,
         mealRelation: item.mealRelation,
+        occurrenceTime: /^\d{2}:\d{2}$/.test(item.targetTime || "") ? item.targetTime : undefined,
       });
       return;
     }
@@ -439,9 +530,6 @@ export default function NurseTimelinePage() {
   // Execute complete task
   async function executeCompleteTask(item: ScheduleItem, customNotes?: string) {
     if (item.isCompleted || completingId) return;
-    // Same predicate as handleTaskClick. Non-medication completions tell the
-    // server which slot was tapped, so it can close that exact occurrence.
-    const isMed = item.category === "medication" || item.itemType === "medication";
     setCompletingId(item.id);
 
     setSchedules((prev) =>
@@ -468,21 +556,19 @@ export default function NurseTimelinePage() {
           taskTitle: item.title,
           status: "DONE",
           notes: customNotes?.trim() || undefined,
-          // Legacy (dvh) clients and medication slots never send a slot; both
-          // must keep the floating behaviour they have today.
-          occurrenceTime:
-            !isMed && /^\d{2}:\d{2}$/.test(item.targetTime || "")
-              ? item.targetTime
-              : undefined,
+          occurrenceTime: /^\d{2}:\d{2}$/.test(item.targetTime || "")
+            ? item.targetTime
+            : undefined,
         }),
       });
 
       if (!res.ok) {
-        fetchTimeline();
-      } else {
-        fetchTimeline();
+        const err = await res.json().catch(() => ({} as { error?: string }));
+        showToast(err.error || "خطا در ثبت انجام تسک");
       }
+      fetchTimeline();
     } catch {
+      showToast("خطا در ارتباط با سرور");
       fetchTimeline();
     } finally {
       setCompletingId(null);
@@ -664,6 +750,17 @@ export default function NurseTimelinePage() {
 
   return (
     <div className="p-4 space-y-4 pb-28">
+      {/* Error / Status Toast */}
+      {toastMessage && (
+        <div
+          role="alert"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-2rem)] sm:max-w-md px-4 py-3 rounded-2xl bg-rose-700/95 backdrop-blur-md text-white font-bold text-xs shadow-2xl flex items-center gap-2 border border-rose-400/40"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 text-rose-200" />
+          <span className="break-words">{toastMessage}</span>
+        </div>
+      )}
+
       {/* Shift Quick Status Bar */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-slate-200/80 dark:border-slate-800 transition-colors">
         <div className="flex items-center justify-between mb-3">
@@ -807,6 +904,70 @@ export default function NurseTimelinePage() {
                 <div className="px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-black flex-shrink-0">
                   {formatJalaliTime(adhoc.completedAt)}
                 </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Untimed Tasks: Low-Stock Medication Purchases */}
+      {lowStockMedications.length > 0 && activeFilter !== "done" && activeFilter !== "vital" && (
+        <div className="p-4 rounded-3xl bg-amber-50/90 dark:bg-amber-950/35 border-2 border-amber-300/90 dark:border-amber-800/80 shadow-xs space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <div className="p-1.5 rounded-xl bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200">
+                <ShoppingCart className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-xs sm:text-sm font-black text-amber-950 dark:text-amber-100">
+                  تسک‌های بدون زمان — خرید دارو (کمبود موجودی)
+                </h2>
+                <p className="text-[10px] font-bold text-amber-800/90 dark:text-amber-300/90">
+                  با ثبت خرید و شارژ موجودی، این تسک به‌صورت خودکار بسته می‌شود
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-600 text-white text-[11px] font-black font-mono">
+              {toPersianDigits(lowStockMedications.length)} قلم
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {lowStockMedications.map((med) => (
+              <div
+                key={med.id}
+                className="p-3 rounded-2xl bg-white dark:bg-slate-900/90 border border-amber-200 dark:border-amber-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 shrink-0">
+                    <Package className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-xs sm:text-sm font-black text-slate-900 dark:text-slate-100">
+                        خرید داروی {med.boxNumber ? `کد ${toPersianDigits(med.boxNumber)} — ` : ""}
+                        {med.nameFa}
+                        {med.dosage ? ` ${med.dosage}` : ""}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold">
+                        بدون زمان
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-bold text-amber-800 dark:text-amber-400 mt-0.5">
+                      موجودی فعلی: {toPersianDigits(med.stockCount)} {med.unit || "عدد"} (حداقل مجاز:{" "}
+                      {toPersianDigits(med.lowStockThreshold)} {med.unit || "عدد"})
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => openPurchaseModal(med)}
+                  className="px-3.5 py-2 min-h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm shadow-emerald-600/25 flex items-center justify-center gap-1.5 transition active:scale-95 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5 stroke-[3]" />
+                  <span>ثبت خرید</span>
+                </button>
               </div>
             ))}
           </div>
@@ -989,6 +1150,12 @@ export default function NurseTimelinePage() {
                         <span className="text-slate-500 dark:text-slate-400">
                           مقرر: {toPersianDigits(item.targetTime)}
                         </span>
+                        {item.isOffSchedule && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 text-[10px] font-black">
+                            <AlertTriangle className="w-3 h-3 text-amber-700 dark:text-amber-300" />
+                            <span>{formatOffScheduleBadge(item.offScheduleMinutes)}</span>
+                          </span>
+                        )}
                       </div>
 
                       {/* Undo and Edit buttons */}
@@ -1075,7 +1242,7 @@ export default function NurseTimelinePage() {
                     <div className="flex items-center gap-3 flex-1 min-w-0">
                       <button
                         type="button"
-                        onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title)}
+                        onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title, item.targetTime)}
                         className="min-h-11 px-3.5 py-2.5 rounded-2xl font-mono text-sm font-black flex items-center justify-center flex-shrink-0 shadow-sm bg-teal-600 hover:bg-teal-700 text-white transition active:scale-90"
                         title="شروع تایمر بالا بردن پا"
                       >
@@ -1105,7 +1272,7 @@ export default function NurseTimelinePage() {
 
                     <button
                       type="button"
-                      onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title)}
+                      onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title, item.targetTime)}
                       className="min-h-11 px-3 py-2 rounded-2xl bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 hover:bg-teal-600 hover:text-white border border-teal-200 dark:border-teal-800 text-xs font-bold transition flex items-center justify-center gap-1.5 w-full sm:w-auto"
                       title="شروع تایمر DVT"
                     >
@@ -1380,6 +1547,140 @@ export default function NurseTimelinePage() {
           </div>
         </div>
       )}
+
+      {/* Nurse Low-Stock Medication Purchase Modal */}
+      {purchaseModalMed && (
+        <div
+          className="fixed inset-0 z-[65] bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !submittingPurchase && setPurchaseModalMed(null)}
+        >
+          <form
+            onSubmit={handleSubmitPurchase}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 border border-emerald-200 dark:border-emerald-900/60 space-y-4 animate-in fade-in zoom-in-95 duration-200"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <div className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300">
+                  <ShoppingCart className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
+                    ثبت خرید دارو و شارژ موجودی
+                  </h3>
+                  <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    {purchaseModalMed.boxNumber ? `کد ${toPersianDigits(purchaseModalMed.boxNumber)} — ` : ""}
+                    {purchaseModalMed.nameFa}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submittingPurchase}
+                onClick={() => setPurchaseModalMed(null)}
+                aria-label="بستن"
+                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center justify-between">
+              <span>موجودی فعلی در منزل:</span>
+              <span className="font-mono font-black">
+                {toPersianDigits(purchaseModalMed.stockCount)} {purchaseModalMed.unit || "عدد"} (آستانه:{" "}
+                {toPersianDigits(purchaseModalMed.lowStockThreshold)})
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-black text-slate-700 dark:text-slate-300 mb-1.5">
+                تعداد خریداری‌شده ({purchaseModalMed.unit || "عدد"}): <span className="text-rose-500">*</span>
+              </label>
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {[10, 20, 30, 60, 100].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setPurchaseAmount(String(preset))}
+                    className={`px-3 py-1 rounded-xl text-xs font-bold border transition ${
+                      purchaseAmount === String(preset)
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    +{toPersianDigits(preset)}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                required
+                inputMode="numeric"
+                value={purchaseAmount}
+                onChange={(e) => setPurchaseAmount(e.target.value)}
+                placeholder="مثلاً 30"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-black text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                نام داروخانه (اختیاری):
+              </label>
+              <input
+                type="text"
+                value={purchasePharmacy}
+                onChange={(e) => setPurchasePharmacy(e.target.value)}
+                placeholder="مثلاً داروخانه دکتر ..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100 outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                توضیحات خرید (اختیاری):
+              </label>
+              <input
+                type="text"
+                value={purchaseNotes}
+                onChange={(e) => setPurchaseNotes(e.target.value)}
+                placeholder="برند، تاریخ انقضا یا یادداشت..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100 outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={submittingPurchase || !purchaseAmount}
+                className="flex-1 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs shadow-lg shadow-emerald-600/25 active:scale-95 transition flex items-center justify-center gap-1.5"
+              >
+                <Check className="w-4 h-4 stroke-[3]" />
+                <span>{submittingPurchase ? "در حال ثبت..." : "ثبت خرید و شارژ انبار"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={submittingPurchase}
+                onClick={() => setPurchaseModalMed(null)}
+                className="py-3 px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs"
+              >
+                انصراف
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Pre-Start DVT Right-Leg Photo Modal */}
+      <DvtStartPhotoModal
+        open={Boolean(dvtPhotoTarget)}
+        target={dvtPhotoTarget}
+        onClose={() => setDvtPhotoTarget(null)}
+        onStartTimer={executeStartDvtTimer}
+      />
 
       {/* Floating Action Button with Zero-Typing Modals */}
       <QuickActionFAB

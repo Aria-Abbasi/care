@@ -64,11 +64,19 @@ export async function POST(request: NextRequest) {
     const scheduleId = formData.get("scheduleId") as string | null;
     const taskTitle = formData.get("taskTitle") as string | null;
     const templateId = formData.get("templateId") as string | null;
+    const occurrenceTimeRaw = formData.get("occurrenceTime") as string | null;
     const markDoneRaw = formData.get("markDone");
     // Clinical notes never complete a task implicitly: a TaskLog is only
     // written when the caller explicitly asks to mark the task DONE.
     const markDone =
       markDoneRaw === "1" || markDoneRaw === "true" || markDoneRaw === "on";
+
+    const rawOccurrenceTime =
+      typeof occurrenceTimeRaw === "string" ? occurrenceTimeRaw.trim() : "";
+    if (rawOccurrenceTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawOccurrenceTime)) {
+      return badRequest("ساعت نوبت انتخاب‌شده نامعتبر است — قالب درست HH:mm است");
+    }
+    const cleanOccurrenceTime = rawOccurrenceTime || null;
 
     if (noteText.length > MAX_NOTE_LENGTH) {
       return badRequest("متن یادداشت بیش از حد طولانی است");
@@ -148,6 +156,7 @@ export async function POST(request: NextRequest) {
             status: "DONE",
             notes: noteText || (photoUrl ? "ثبت تصویر بالینی" : "یادداشت بالینی"),
             completedAt: new Date(),
+            occurrenceTime: cleanOccurrenceTime,
             templateId: cleanTemplateId,
           },
         });

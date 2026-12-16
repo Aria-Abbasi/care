@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { toPersianDigits } from "@/lib/jalali";
 import { compressImage, formatFileSize } from "@/lib/imageCompression";
+import DvtStartPhotoModal, { type DvtStartTarget } from "@/components/nurse/DvtStartPhotoModal";
 import {
   ADHOC_CATEGORIES,
   getAdhocCategory,
@@ -35,6 +36,7 @@ export interface ActiveActionTrigger {
   scheduleId?: string;
   taskTitle?: string;
   mealRelation?: string | null;
+  occurrenceTime?: string;
 }
 
 interface QuickActionFABProps {
@@ -85,6 +87,7 @@ export default function QuickActionFAB({
 
   // DVT Stopwatch state (server-tracked)
   const [dvtActive, setDvtActive] = useState(false);
+  const [dvtPhotoTarget, setDvtPhotoTarget] = useState<DvtStartTarget | null>(null);
 
   // Keypad / input states
   const [keypadValue, setKeypadValue] = useState("");
@@ -255,29 +258,42 @@ export default function QuickActionFAB({
     return adhocTitle.trim() || activeAction?.taskTitle || fallback;
   }
 
-  // Handle DVT Start/Stop via Server API
-  async function toggleDvtTimer() {
-    if (!dvtActive) {
-      try {
-        const res = await fetch("/api/nurse/dvt-timer", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "START",
-            scheduleId: activeAction?.scheduleId,
-            taskTitle: getActionTitle("مراقبت DVT پای راست"),
-          }),
-        });
-        if (res.ok) {
-          setDvtActive(true);
-          showToast("تایمر DVT شروع شد و در لیست کارهای امروز در حال اجراست");
-          onDataLogged?.();
-        } else {
-          showToast("خطا در شروع تایمر DVT");
-        }
-      } catch {
-        showToast("خطا در برقراری ارتباط با سرور");
+  async function startDvtTimerNow(target: DvtStartTarget, withPhoto: boolean) {
+    try {
+      const res = await fetch("/api/nurse/dvt-timer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "START",
+          scheduleId: target.scheduleId,
+          taskTitle: target.taskTitle || "مراقبت DVT پای راست",
+          occurrenceTime: target.occurrenceTime || undefined,
+        }),
+      });
+      if (res.ok) {
+        setDvtActive(true);
+        showToast(
+          withPhoto
+            ? "عکس پای راست ثبت شد و تایمر DVT شروع به کار کرد"
+            : "تایمر DVT در حالت اضطراری (بدون عکس) شروع شد"
+        );
+        onDataLogged?.();
+      } else {
+        showToast("خطا در شروع تایمر DVT");
       }
+    } catch {
+      showToast("خطا در برقراری ارتباط با سرور");
+    }
+  }
+
+  // Handle DVT Start/Stop via Server API
+  async function toggleDvtTimer(explicitTitle?: string) {
+    if (!dvtActive) {
+      setDvtPhotoTarget({
+        scheduleId: activeAction?.scheduleId,
+        taskTitle: explicitTitle || getActionTitle("مراقبت DVT پای راست"),
+        occurrenceTime: activeAction?.occurrenceTime || undefined,
+      });
     } else {
       try {
         const res = await fetch("/api/nurse/dvt-timer", {
@@ -329,12 +345,16 @@ export default function QuickActionFAB({
           taskTitle: getActionTitle("مصرف آب و مایعات"),
           category: adhocCategory,
           templateId: adhocTemplateId || undefined,
+          occurrenceTime: activeAction?.occurrenceTime || undefined,
         }),
       });
       if (res.ok) {
         showToast(`ثبت شد: ${toPersianDigits(amount)} سی سی آب`);
         resetForm();
         onDataLogged?.();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "خطا در ثبت آب مصرفی");
       }
     } catch {
       showToast("خطا در ثبت آب مصرفی");
@@ -363,12 +383,16 @@ export default function QuickActionFAB({
           taskTitle: getActionTitle("تخلیه ادرار سوند"),
           category: adhocCategory,
           templateId: adhocTemplateId || undefined,
+          occurrenceTime: activeAction?.occurrenceTime || undefined,
         }),
       });
       if (res.ok) {
         showToast(`ثبت شد: ${toPersianDigits(amount)} سی سی تخلیه ادرار`);
         resetForm();
         onDataLogged?.();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "خطا در ثبت تخلیه ادرار");
       }
     } catch {
       showToast("خطا در ثبت تخلیه ادرار");
@@ -400,12 +424,16 @@ export default function QuickActionFAB({
           taskTitle: getActionTitle("ثبت قند خون"),
           category: adhocCategory,
           templateId: adhocTemplateId || undefined,
+          occurrenceTime: activeAction?.occurrenceTime || undefined,
         }),
       });
       if (res.ok) {
         showToast(`ثبت شد: قند خون ${toPersianDigits(val)} mg/dL`);
         resetForm();
         onDataLogged?.();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "خطا در ثبت قند خون");
       }
     } catch {
       showToast("خطا در ثبت قند خون");
@@ -434,12 +462,16 @@ export default function QuickActionFAB({
           taskTitle: getActionTitle("ثبت فشار خون"),
           category: adhocCategory,
           templateId: adhocTemplateId || undefined,
+          occurrenceTime: activeAction?.occurrenceTime || undefined,
         }),
       });
       if (res.ok) {
         showToast(`ثبت شد: فشار خون ${toPersianDigits(s)} روی ${toPersianDigits(d)}`);
         resetForm();
         onDataLogged?.();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "خطا در ثبت فشار خون");
       }
     } catch {
       showToast("خطا در ثبت فشار خون");
@@ -482,12 +514,16 @@ export default function QuickActionFAB({
           taskTitle: getActionTitle(isBowel ? "ثبت کارکرد شکم" : "ثبت داروی ملین"),
           category: adhocCategory,
           templateId: adhocTemplateId || undefined,
+          occurrenceTime: activeAction?.occurrenceTime || undefined,
         }),
       });
       if (res.ok) {
         showToast(isBowel ? "کارکرد روده با موفقیت ثبت شد" : "مصرف ملین با موفقیت ثبت شد");
         resetForm();
         onDataLogged?.();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "خطا در ثبت اطلاعات");
       }
     } catch {
       showToast("خطا در ثبت اطلاعات");
@@ -513,6 +549,12 @@ export default function QuickActionFAB({
       if (adhocTemplateId) {
         fd.append("templateId", adhocTemplateId);
       }
+      if (activeAction?.occurrenceTime) {
+        fd.append("occurrenceTime", activeAction.occurrenceTime);
+      }
+      if (activeAction?.scheduleId || adhocTemplateId) {
+        fd.append("markDone", "1");
+      }
 
       const res = await fetch("/api/nurse/notes", {
         method: "POST",
@@ -523,6 +565,9 @@ export default function QuickActionFAB({
         showToast("یادداشت / تصویر با موفقیت ذخیره شد");
         resetForm();
         onDataLogged?.();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "خطا در ارسال یادداشت یا تصویر");
       }
     } catch {
       showToast("خطا در ارسال یادداشت یا تصویر");
@@ -557,7 +602,7 @@ export default function QuickActionFAB({
     if (vital) {
       if (vital.id === "dvt_care") {
         setActiveModal(null);
-        toggleDvtTimer();
+        toggleDvtTimer(suggestion.title);
         return;
       }
       if (vital.bowelMode) setBowelMode(vital.bowelMode);
@@ -1525,6 +1570,14 @@ export default function QuickActionFAB({
           </div>
         </div>
       )}
+
+      {/* Pre-Start DVT Right-Leg Photo Modal */}
+      <DvtStartPhotoModal
+        open={Boolean(dvtPhotoTarget)}
+        target={dvtPhotoTarget}
+        onClose={() => setDvtPhotoTarget(null)}
+        onStartTimer={startDvtTimerNow}
+      />
     </>
   );
 }

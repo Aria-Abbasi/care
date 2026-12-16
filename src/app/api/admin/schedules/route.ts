@@ -153,6 +153,18 @@ export async function GET(request: NextRequest) {
             boxNumber: true,
             dosage: true,
             stockCount: true,
+            isActive: true,
+          },
+        },
+        prescription: {
+          select: {
+            id: true,
+            doctorName: true,
+            prescribedAt: true,
+            notes: true,
+            isActive: true,
+            endedAt: true,
+            endedReason: true,
           },
         },
         taskLogs: {
@@ -169,13 +181,52 @@ export async function GET(request: NextRequest) {
             id: true,
             status: true,
             completedAt: true,
+            occurrenceTime: true,
+            isOffSchedule: true,
+            offScheduleMinutes: true,
+            notes: true,
+            nurse: {
+              select: { fullName: true },
+            },
           },
+          orderBy: { completedAt: "asc" },
         },
       },
       orderBy: [{ isActive: "desc" }, { targetTime: "asc" }],
     });
 
-    const enriched = schedules.map((s) => {
+    // Replaced-prescription historical schedules belong to medication history /
+    // prescription archive and stay hidden from /schedules. Also hide legacy
+    // unlinked inactive schedules (prescriptionId == null) for medications that
+    // already have an active schedule, so superseded pre-prescription rows never
+    // appear duplicated in the inactive section.
+    const activeMedIds = new Set(
+      schedules
+        .filter((s) => s.isActive && s.medicationId)
+        .map((s) => s.medicationId as string)
+    );
+    const visibleSchedules = schedules.filter((s) => {
+      if (
+        !s.isActive &&
+        s.medicationId &&
+        s.prescription &&
+        !s.prescription.isActive &&
+        s.prescription.endedReason === "جایگزینی با نسخه جدید"
+      ) {
+        return false;
+      }
+      if (
+        !s.isActive &&
+        s.medicationId &&
+        !s.prescriptionId &&
+        activeMedIds.has(s.medicationId)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const enriched = visibleSchedules.map((s) => {
       const isExpired = s.endDate ? new Date(s.endDate).getTime() < todayStart.getTime() : false;
       let status: "ACTIVE" | "INACTIVE" | "EXPIRED" = "ACTIVE";
       if (!s.isActive) status = "INACTIVE";
@@ -188,6 +239,17 @@ export async function GET(request: NextRequest) {
         s.endDate,
         s.startDate
       );
+
+      const offScheduleLogsToday = s.taskLogs
+        .filter((l) => l.status === "DONE" && l.isOffSchedule)
+        .map((l) => ({
+          id: l.id,
+          completedAt: l.completedAt,
+          occurrenceTime: l.occurrenceTime || s.targetTime,
+          offScheduleMinutes: l.offScheduleMinutes ?? null,
+          nurseName: l.nurse?.fullName || "پرستار",
+          notes: l.notes || null,
+        }));
 
       return {
         id: s.id,
@@ -209,8 +271,11 @@ export async function GET(request: NextRequest) {
         status,
         recurrenceText,
         medication: s.medication,
+        prescription: s.prescription,
         completedTodayCount: s.taskLogs.length,
         isCompletedToday: s.taskLogs.some((l) => l.status === "DONE"),
+        offScheduleLogsToday,
+        hasOffScheduleToday: offScheduleLogsToday.length > 0,
         createdAt: s.createdAt,
       };
     });
@@ -220,6 +285,7 @@ export async function GET(request: NextRequest) {
       active: enriched.filter((s) => s.status === "ACTIVE").length,
       inactive: enriched.filter((s) => s.status === "INACTIVE").length,
       expired: enriched.filter((s) => s.status === "EXPIRED").length,
+      offScheduleTodayCount: enriched.filter((s) => s.hasOffScheduleToday).length,
     };
 
     return NextResponse.json({ schedules: enriched, stats });
@@ -534,6 +600,50 @@ const PATCHABLE_FIELDS = [
   "rulesJson",
   "isActive",
 ];
+
+/** Shared helper: keep a Prescription's isActive aligned with its schedules. */
+async function syncPrescriptionStatus(
+  tx: Prisma.TransactionClient,
+  prescriptionId: string | null | undefined,
+  medicationId: string | null | undefined,
+  nextScheduleIsActive: boolean
+) {
+  if (!prescriptionId) return;
+  if (!nextScheduleIsActive) {
+    const activeRemaining = await tx.schedule.count({
+      where: { prescriptionId, isActive: true },
+    });
+    if (activeRemaining === 0) {
+      await tx.prescription.updateMany({
+        where: { id: prescriptionId, isActive: true },
+        data: {
+          isActive: false,
+          endedAt: new Date(),
+          endedReason: "غیرفعال‌سازی موقت از لیست فعالیت‌ها",
+        },
+      });
+    }
+    return;
+  }
+
+  // Only reactivate this prescription if the medication has no other active prescription.
+  const otherActiveRx = medicationId
+    ? await tx.prescription.findFirst({
+        where: { medicationId, id: { not: prescriptionId }, isActive: true },
+        select: { id: true },
+      })
+    : null;
+  if (!otherActiveRx) {
+    await tx.prescription.updateMany({
+      where: { id: prescriptionId, isActive: false },
+      data: {
+        isActive: true,
+        endedAt: null,
+        endedReason: null,
+      },
+    });
+  }
+}
 
 export async function PATCH(request: NextRequest) {
   try {
@@ -865,16 +975,35 @@ export async function PATCH(request: NextRequest) {
         if (removedIds.length > 0) {
           await tx.schedule.deleteMany({ where: { id: { in: removedIds } } });
         }
+        if ("isActive" in data && existingSchedule.prescriptionId) {
+          await syncPrescriptionStatus(
+            tx,
+            existingSchedule.prescriptionId,
+            targetMedId,
+            Boolean(data.isActive)
+          );
+        }
         return rows;
       });
 
       return NextResponse.json({ success: true, schedules: groupSchedules, groupId });
     }
 
-    const updated = await prisma.schedule.update({
-      where: { id },
-      data,
-      include: { medication: true },
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.schedule.update({
+        where: { id },
+        data,
+        include: { medication: true },
+      });
+      if ("isActive" in data && existingSchedule.prescriptionId) {
+        await syncPrescriptionStatus(
+          tx,
+          existingSchedule.prescriptionId,
+          row.medicationId,
+          Boolean(data.isActive)
+        );
+      }
+      return row;
     });
 
     return NextResponse.json({ success: true, schedule: updated });
@@ -902,18 +1031,55 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "شناسه تسک یا گروه الزامی است." }, { status: 400 });
     }
 
-    // Group delete removes every row sharing the group id in one statement.
-    if (groupId) {
-      const result = await prisma.schedule.deleteMany({ where: { groupId } });
-      if (result.count === 0) {
-        return NextResponse.json({ error: "گروه تسک یافت نشد." }, { status: 404 });
-      }
-      return NextResponse.json({ success: true, deleted: result.count, groupId });
+    const targetRows = await prisma.schedule.findMany({
+      where: groupId ? { groupId } : { id: id as string },
+      select: { id: true, prescriptionId: true },
+    });
+
+    if (targetRows.length === 0) {
+      return NextResponse.json(
+        { error: groupId ? "گروه تسک یافت نشد." : "تسک یافت نشد." },
+        { status: 404 }
+      );
     }
 
-    await prisma.schedule.delete({
-      where: { id: id as string },
+    const affectedPrescriptionIds = Array.from(
+      new Set(
+        targetRows
+          .map((row) => row.prescriptionId)
+          .filter((rxId): rxId is string => Boolean(rxId))
+      )
+    );
+
+    const deletedCount = await prisma.$transaction(async (tx) => {
+      const res = await tx.schedule.deleteMany({
+        where: groupId ? { groupId } : { id: id as string },
+      });
+
+      // Keep Prescription records for historical audit; close any prescription
+      // that no longer has schedules.
+      for (const rxId of affectedPrescriptionIds) {
+        const remaining = await tx.schedule.count({
+          where: { prescriptionId: rxId },
+        });
+        if (remaining === 0) {
+          await tx.prescription.updateMany({
+            where: { id: rxId, isActive: true },
+            data: {
+              isActive: false,
+              endedAt: new Date(),
+              endedReason: "حذف فعالیت از لیست برنامه‌ها",
+            },
+          });
+        }
+      }
+
+      return res.count;
     });
+
+    if (groupId) {
+      return NextResponse.json({ success: true, deleted: deletedCount, groupId });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

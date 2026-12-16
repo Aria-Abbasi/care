@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
+import {
+  OFF_SCHEDULE_THRESHOLD_MINUTES,
+  computeOffScheduleMinutes,
+} from "@/lib/scheduleForm";
 
 const OUT_OF_STOCK_MESSAGE = "موجودی این دارو صفر است — اول خرید ثبت کن";
 
@@ -50,7 +54,7 @@ export async function POST(request: NextRequest) {
     const schedule = cleanScheduleId
       ? await prisma.schedule.findUnique({
           where: { id: cleanScheduleId },
-          select: { medicationId: true },
+          select: { medicationId: true, category: true, itemType: true },
         })
       : null;
 
@@ -58,13 +62,26 @@ export async function POST(request: NextRequest) {
       typeof medicationId === "string" && medicationId.trim() ? medicationId.trim() : null;
     const targetMedicationId = explicitMedicationId || schedule?.medicationId || null;
 
-    // occurrenceTime is honored ONLY for non-medication completions. Medication
-    // completions ignore it deliberately: their timeline matching must stay on
-    // the nearest-slot window (and float when far), so recording a slot on the
-    // log would change dosing behaviour that is already certified.
-    const isMedicationCompletion = Boolean(explicitMedicationId || schedule?.medicationId);
-    const cleanOccurrenceTime =
-      rawOccurrenceTime && !isMedicationCompletion ? rawOccurrenceTime : null;
+    // occurrenceTime is honored for ALL scheduled completions (including
+    // medications) so the tapped slot always closes cleanly.
+    const isMedicationCompletion = Boolean(
+      explicitMedicationId ||
+        schedule?.medicationId ||
+        schedule?.category === "medication" ||
+        schedule?.itemType === "medication"
+    );
+    const cleanOccurrenceTime = rawOccurrenceTime || null;
+
+    const completedAt = new Date();
+    let isOffSchedule = false;
+    let offScheduleMinutes: number | null = null;
+    if (status === "DONE" && isMedicationCompletion && cleanOccurrenceTime) {
+      const diffMinutes = computeOffScheduleMinutes(cleanOccurrenceTime, completedAt);
+      if (diffMinutes !== null && Math.abs(diffMinutes) > OFF_SCHEDULE_THRESHOLD_MINUTES) {
+        isOffSchedule = true;
+        offScheduleMinutes = diffMinutes;
+      }
+    }
 
     const cleanTemplateId =
       typeof templateId === "string" && templateId.trim() ? templateId.trim() : null;
@@ -124,10 +141,12 @@ export async function POST(request: NextRequest) {
             nurseId: user.id,
             status,
             notes: notes || null,
-            completedAt: new Date(),
+            completedAt,
             medicationId: targetMedicationId,
             templateId: cleanTemplateId,
             occurrenceTime: cleanOccurrenceTime,
+            isOffSchedule,
+            offScheduleMinutes,
           },
         });
       })

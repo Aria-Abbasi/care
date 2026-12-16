@@ -80,7 +80,15 @@ export async function POST(request: NextRequest) {
       templateId,
       scheduleId,
       taskTitle,
+      occurrenceTime,
     } = body;
+
+    const rawOccurrenceTime =
+      typeof occurrenceTime === "string" ? occurrenceTime.trim() : "";
+    if (rawOccurrenceTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawOccurrenceTime)) {
+      return badRequest("ساعت نوبت انتخاب‌شده نامعتبر است — قالب درست HH:mm است");
+    }
+    const cleanOccurrenceTime = rawOccurrenceTime || null;
 
     const type =
       typeof rawType === "string" ? VITAL_TYPE_ALIASES[rawType.trim()] || rawType.trim() : "";
@@ -210,6 +218,7 @@ export async function POST(request: NextRequest) {
         status: "DONE",
         notes: valueSummary || valueText || null,
         completedAt: new Date(),
+        occurrenceTime: cleanOccurrenceTime,
         templateId:
           templateId !== undefined && templateId !== null && String(templateId).trim()
             ? String(templateId).trim()

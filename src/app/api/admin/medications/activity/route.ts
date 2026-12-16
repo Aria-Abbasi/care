@@ -83,12 +83,13 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const {
       medicationId,
+      title,
       doctorName,
       prescribedAt,
       notes, // توضیحات نسخه / نکات بالینی
       schedules = [],
       blocks,
-      replacePreviousPrescription = false,
+      replacePreviousPrescription = true,
       discontinueMedIds = [],
       discontinueReason,
     } = body;
@@ -161,6 +162,19 @@ export async function POST(request: NextRequest) {
           });
         }
 
+        // Attach any legacy active schedules without a prescriptionId to the
+        // replaced prescription so they archive cleanly and never leak into /schedules.
+        if (activeRxList.length > 0) {
+          await tx.schedule.updateMany({
+            where: {
+              medicationId,
+              isActive: true,
+              prescriptionId: null,
+            },
+            data: { prescriptionId: activeRxList[0].id },
+          });
+        }
+
         // Deactivate every active schedule of this medication (including legacy,
         // reactivated, or /schedules-edited rows linked to older prescriptions).
         await tx.schedule.updateMany({
@@ -186,7 +200,10 @@ export async function POST(request: NextRequest) {
 
       // 3. Create active schedules for this prescription
       const createdSchedules: any[] = [];
-      const baseScheduleTitle = formatMedName(medication, { withDosage: true });
+      const cleanTopLevelTitle =
+        typeof title === "string" && title.trim() ? title.trim() : null;
+      const baseScheduleTitle =
+        cleanTopLevelTitle || formatMedName(medication, { withDosage: true });
 
       if (scheduleItems.length > 0) {
         for (const s of scheduleItems) {
@@ -280,6 +297,7 @@ export async function PUT(request: NextRequest) {
     const body = await request.json();
     const {
       medicationId,
+      title,
       doctorName,
       prescribedAt,
       notes,
@@ -373,12 +391,20 @@ export async function PUT(request: NextRequest) {
       });
 
       if (activeRx) {
-        if (activeRx.doctorName !== docName || activeRx.notes !== notesText) {
+        const prescribedChanged =
+          hasPrescribedAt &&
+          activeRx.prescribedAt.getTime() !== rxDate.getTime();
+        if (
+          activeRx.doctorName !== docName ||
+          activeRx.notes !== notesText ||
+          prescribedChanged
+        ) {
           activeRx = await tx.prescription.update({
             where: { id: activeRx.id },
             data: {
               doctorName: docName,
               notes: notesText,
+              ...(prescribedChanged ? { prescribedAt: rxDate } : {}),
             },
           });
         }
@@ -396,7 +422,10 @@ export async function PUT(request: NextRequest) {
       }
 
       const targetPrescriptionId = activeRx?.id ?? null;
-      const baseScheduleTitle = formatMedName(medication, { withDosage: true });
+      const cleanTopLevelTitle =
+        typeof title === "string" && title.trim() ? title.trim() : null;
+      const baseScheduleTitle =
+        cleanTopLevelTitle || formatMedName(medication, { withDosage: true });
       const finalSchedules: any[] = [];
 
       for (const s of scheduleItems) {
@@ -405,7 +434,9 @@ export async function PUT(request: NextRequest) {
             where: { id: s.id },
             data: {
               groupId: sharedGroupId,
-              title: s.title ? String(s.title).trim() : existingById.get(s.id)!.title,
+              title: s.title
+                ? String(s.title).trim()
+                : cleanTopLevelTitle || existingById.get(s.id)!.title,
               targetTime: s.targetTime,
               mealRelation: s.mealRelation === "NONE" ? null : (s.mealRelation || null),
               startDate: s.startDateValue,
@@ -626,6 +657,10 @@ async function discontinueOtherMedications(
     },
   });
 
+  const endedReasonWithDoctor = docName
+    ? `${reasonText} (توقف به دستور ${docName})`
+    : reasonText;
+
   await tx.prescription.updateMany({
     where: {
       medicationId: { in: discontinueMedIds },
@@ -634,7 +669,7 @@ async function discontinueOtherMedications(
     data: {
       isActive: false,
       endedAt: rxDate,
-      endedReason: reasonText,
+      endedReason: endedReasonWithDoctor,
     },
   });
 
@@ -664,6 +699,7 @@ async function discontinueOtherMedications(
         description: buildMedicationStoppedNarrative({
           nameFa: formatMedName(dm),
           reason: reasonText,
+          doctorName: docName,
         }),
         reason: reasonText,
         doctorName: docName || null,

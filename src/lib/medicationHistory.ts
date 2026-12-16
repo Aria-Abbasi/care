@@ -74,10 +74,14 @@ export function buildScheduleChangedNarrative(params: {
 export function buildMedicationStoppedNarrative(params: {
   nameFa: string;
   reason?: string | null;
+  doctorName?: string | null;
   notes?: string | null;
 }): string {
   const reasonText = (params.reason && params.reason.trim()) || "دستور پزشک معالج";
-  let text = `داروی ${params.nameFa} به علت ${reasonText} مصرف‌اش متوقف شد.`;
+  const doctorText = params.doctorName && params.doctorName.trim() ? params.doctorName.trim() : null;
+  let text = doctorText
+    ? `داروی ${params.nameFa} به دستور ${doctorText} به علت ${reasonText} مصرف‌اش متوقف شد.`
+    : `داروی ${params.nameFa} به علت ${reasonText} مصرف‌اش متوقف شد.`;
   if (params.notes && params.notes.trim()) {
     text += ` توضیحات: ${params.notes.trim()}`;
   }

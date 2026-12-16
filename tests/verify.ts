@@ -7,6 +7,7 @@ import {
   formatJalaliDateTime,
   formatJalaliLong,
   isScheduleActiveOnDay,
+  tehranMoment,
 } from "../src/lib/jalali";
 import {
   buildMedicationCreatedNarrative,
@@ -19,7 +20,11 @@ import { NextRequest } from "next/server";
 import { GET as getMeds, POST as postMeds, PUT as putMeds } from "../src/app/api/admin/medications/route";
 import { POST as postActivity } from "../src/app/api/admin/medications/activity/route";
 import { POST as postStopMed } from "../src/app/api/admin/medications/stop/route";
+import { GET as getSchedules, PATCH as patchSchedules, DELETE as deleteSchedules } from "../src/app/api/admin/schedules/route";
 import { POST as postVitals } from "../src/app/api/nurse/vitals/route";
+import { POST as postNotes } from "../src/app/api/nurse/notes/route";
+import { POST as postDvtTimer } from "../src/app/api/nurse/dvt-timer/route";
+import { GET as getTimeline } from "../src/app/api/nurse/timeline/route";
 import { PUT as putEditLog } from "../src/app/api/nurse/tasks/edit-log/route";
 import { POST as postCompleteTask } from "../src/app/api/nurse/tasks/complete/route";
 import { POST as postUndoTask } from "../src/app/api/nurse/tasks/undo/route";
@@ -1497,6 +1502,372 @@ async function runTests() {
   if (glucoseLogData.taskLog?.id) await prisma.taskLog.delete({ where: { id: glucoseLogData.taskLog.id } }).catch(() => {});
   if (bowelLogData.taskLog?.id) await prisma.taskLog.delete({ where: { id: bowelLogData.taskLog.id } }).catch(() => {});
   assert(true, "Validation vital records and task logs cleaned up successfully");
+
+  console.log("\n================ 13. UNIFIED RX, OFF-SCHEDULE & MEAL-RELATIVE COMPLETION TESTS ================");
+  const todayStartTehran = tehranMoment().startOf("day").toDate();
+  const nowTehranH = tehranMoment().hour();
+  // Guaranteed >= 10 hours away from now in Tehran timezone (> 90 minutes)
+  const farTime = nowTehranH >= 12 ? "02:00" : "22:00";
+  const [farH, farM] = farTime.split(":").map(Number);
+  const farMin = farH * 60 + farM;
+
+  // Create an isolated test nurse so DVT timer / task logs never collide with real users
+  const sec13Nurse = await prisma.user.create({
+    data: {
+      username: `test_nurse_sec13_${Date.now()}`,
+      passwordHash: await hashPassword("Pass1234!"),
+      fullName: "پرستار تست بخش ۱۳",
+      role: "NURSE",
+      isActive: true,
+    },
+  });
+  const sec13NurseToken = await signToken({
+    id: sec13Nurse.id,
+    username: sec13Nurse.username,
+    role: "NURSE",
+    fullName: sec13Nurse.fullName,
+  });
+
+  // 13.1 Unified Prescription auto-replace + visibility in /api/admin/medications & /api/admin/schedules
+  const rxTestMed = await prisma.medication.create({
+    data: { nameFa: "داروی تست نسخه یکپارچه", stockCount: 5, isActive: true },
+  });
+
+  const rx1Res = await postActivity(
+    new NextRequest("http://localhost:3000/api/admin/medications/activity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: `care_token=${adminToken}` },
+      body: JSON.stringify({
+        medicationId: rxTestMed.id,
+        doctorName: "دکتر اول",
+        notes: "نسخه اول",
+        blocks: [
+          {
+            targetTime: "09:00",
+            startDate: todayStartTehran.toISOString(),
+            intervalUnit: "DAYS",
+            intervalValue: 1,
+            daysOfWeek: "ALL",
+            timingMode: "FIXED",
+            mealRelation: "BEFORE_MEAL",
+            requiresNote: false,
+          },
+        ],
+      }),
+    })
+  );
+  assert(rx1Res.status === 200, "POST /api/admin/medications/activity creates Prescription 1");
+  const rx1Data = await rx1Res.json();
+  const rx1Id = rx1Data.prescription.id as string;
+  const rx1SchedId = rx1Data.schedules[0].id as string;
+
+  // Compute meal-relative offset from LUNCH slot so its targetTime lands on farTime
+  const lunchSlot = await prisma.mealTimeSlot.findFirst({ where: { name: "LUNCH", isActive: true } });
+  const [lunchH, lunchM] = (lunchSlot?.defaultTime || "12:30").split(":").map(Number);
+  const lunchBaseMin = (lunchH || 12) * 60 + (lunchM || 30);
+  const mealOffsetMin = ((farMin - lunchBaseMin) % 1440 + 1440) % 1440;
+
+  // Omit replacePreviousPrescription to verify it defaults to true
+  const rx2Res = await postActivity(
+    new NextRequest("http://localhost:3000/api/admin/medications/activity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: `care_token=${adminToken}` },
+      body: JSON.stringify({
+        medicationId: rxTestMed.id,
+        title: "داروی تست نسخه دوم",
+        doctorName: "دکتر دوم",
+        notes: "نسخه دوم جایگزین",
+        blocks: [
+          {
+            targetTime: farTime,
+            startDate: todayStartTehran.toISOString(),
+            intervalUnit: "DAYS",
+            intervalValue: 1,
+            daysOfWeek: "ALL",
+            timingMode: "MEAL_RELATIVE",
+            mealSlot: "LUNCH",
+            mealOffsetRelation: "AFTER",
+            offsetMinutes: mealOffsetMin,
+            label: "تست وعده‌محور خارج از نوبت",
+            requiresNote: false,
+          },
+        ],
+      }),
+    })
+  );
+  assert(rx2Res.status === 200, "POST /api/admin/medications/activity creates Prescription 2 (auto-replace)");
+  const rx2Data = await rx2Res.json();
+  const rx2Id = rx2Data.prescription.id as string;
+  const rx2SchedId = rx2Data.schedules[0].id as string;
+
+  const rx1After = await prisma.prescription.findUnique({ where: { id: rx1Id } });
+  const rx1SchedAfter = await prisma.schedule.findUnique({ where: { id: rx1SchedId } });
+  assert(
+    Boolean(rx1After && !rx1After.isActive && rx1After.endedReason === "جایگزینی با نسخه جدید"),
+    "Prescription 1 auto-closed when Prescription 2 was created"
+  );
+  assert(Boolean(rx1SchedAfter && !rx1SchedAfter.isActive), "Prescription 1 schedule deactivated on auto-replace");
+
+  const medsAfterRx2 = await (
+    await getMeds(new NextRequest("http://localhost:3000/api/admin/medications", { headers: { cookie: `care_token=${adminToken}` } }))
+  ).json();
+  const medWithRx = (medsAfterRx2.medications as any[]).find((m) => m.id === rxTestMed.id);
+  assert(
+    Boolean(
+      medWithRx &&
+        Array.isArray(medWithRx.prescriptions) &&
+        medWithRx.prescriptions.length === 2 &&
+        medWithRx.prescriptions.every((p: any) => Array.isArray(p.schedules) && p.schedules.length === 1)
+    ),
+    "GET /api/admin/medications returns prescriptions with nested schedules for history modal"
+  );
+
+  const schedsAfterRx2 = await (
+    await getSchedules(new NextRequest("http://localhost:3000/api/admin/schedules", { headers: { cookie: `care_token=${adminToken}` } }))
+  ).json();
+  const hasReplacedInSchedules = (schedsAfterRx2.schedules as any[]).some((s) => s.id === rx1SchedId);
+  const rx2InSchedules = (schedsAfterRx2.schedules as any[]).find((s) => s.id === rx2SchedId);
+  assert(!hasReplacedInSchedules, "Replaced prescription schedule is hidden from GET /api/admin/schedules");
+  assert(
+    Boolean(rx2InSchedules && rx2InSchedules.prescription?.id === rx2Id),
+    "Active prescription schedule and metadata appear in GET /api/admin/schedules"
+  );
+
+  // 13.2 Prescription sync on schedule PATCH (deactivate/reactivate) and DELETE
+  const patchDeactivateRes = await patchSchedules(
+    new NextRequest("http://localhost:3000/api/admin/schedules", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", cookie: `care_token=${adminToken}` },
+      body: JSON.stringify({ id: rx2SchedId, isActive: false }),
+    })
+  );
+  assert(patchDeactivateRes.status === 200, "PATCH /api/admin/schedules deactivates medication schedule");
+  assert(
+    (await prisma.prescription.findUnique({ where: { id: rx2Id } }))?.isActive === false,
+    "Deactivating last schedule of a prescription closes the Prescription"
+  );
+
+  const patchReactivateRes = await patchSchedules(
+    new NextRequest("http://localhost:3000/api/admin/schedules", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", cookie: `care_token=${adminToken}` },
+      body: JSON.stringify({ id: rx2SchedId, isActive: true }),
+    })
+  );
+  assert(patchReactivateRes.status === 200, "PATCH /api/admin/schedules reactivates medication schedule");
+  assert(
+    (await prisma.prescription.findUnique({ where: { id: rx2Id } }))?.isActive === true,
+    "Reactivating schedule reactivates its Prescription when no other active prescription exists"
+  );
+
+  // Disposable medication + prescription for DELETE sync test
+  const delMed = await prisma.medication.create({
+    data: { nameFa: "داروی تست حذف برنامه", stockCount: 2, isActive: true },
+  });
+  const delRxRes = await postActivity(
+    new NextRequest("http://localhost:3000/api/admin/medications/activity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: `care_token=${adminToken}` },
+      body: JSON.stringify({
+        medicationId: delMed.id,
+        blocks: [{ targetTime: "10:00", startDate: todayStartTehran.toISOString(), intervalUnit: "DAYS", intervalValue: 1, daysOfWeek: "ALL" }],
+      }),
+    })
+  );
+  const delRxData = await delRxRes.json();
+  const delRxId = delRxData.prescription.id as string;
+  const delSchedId = delRxData.schedules[0].id as string;
+  const delSchedRes = await deleteSchedules(
+    new NextRequest(`http://localhost:3000/api/admin/schedules?id=${delSchedId}`, {
+      method: "DELETE",
+      headers: { cookie: `care_token=${adminToken}` },
+    })
+  );
+  assert(delSchedRes.status === 200, "DELETE /api/admin/schedules deletes schedule");
+  const delRxAfter = await prisma.prescription.findUnique({ where: { id: delRxId } });
+  assert(
+    Boolean(delRxAfter && !delRxAfter.isActive),
+    "Deleting last schedule closes Prescription without deleting historical Prescription record"
+  );
+
+  // 13.3 Off-schedule (>90 min) completion of meal-relative medication closes slot & surfaces in /schedules
+  const medCompleteRes = await postCompleteTask(
+    new NextRequest("http://localhost:3000/api/nurse/tasks/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: `care_token=${sec13NurseToken}` },
+      body: JSON.stringify({
+        scheduleId: rx2SchedId,
+        taskTitle: "داروی تست نسخه دوم",
+        status: "DONE",
+        occurrenceTime: farTime,
+      }),
+    })
+  );
+  assert(medCompleteRes.status === 200, "Completing meal-relative medication >90 min away returns 200");
+  const medCompleteData = await medCompleteRes.json();
+  assert(medCompleteData.log?.occurrenceTime === farTime, "Medication TaskLog persists occurrenceTime");
+  assert(medCompleteData.log?.isOffSchedule === true, "Medication TaskLog sets isOffSchedule = true (>90 min)");
+  assert(
+    typeof medCompleteData.log?.offScheduleMinutes === "number" &&
+      Math.abs(medCompleteData.log.offScheduleMinutes) > 90,
+    "Medication TaskLog records signed offScheduleMinutes with |diff| > 90"
+  );
+  assert(
+    (await prisma.medication.findUnique({ where: { id: rxTestMed.id } }))?.stockCount === 4,
+    "Off-schedule medication completion deducts 1 unit from stock (5 -> 4)"
+  );
+
+  // 13.4 Meal-relative / far-time vital, clinical note, and DVT completions close their exact slots
+  const farVitalSched = await prisma.schedule.create({
+    data: {
+      title: "سنجش قند تست وعده‌محور",
+      category: "vital",
+      itemType: "vital",
+      vitalType: "blood_sugar",
+      targetTime: farTime,
+      startDate: todayStartTehran,
+      intervalUnit: "DAYS",
+      intervalValue: 1,
+      daysOfWeek: "ALL",
+      isActive: true,
+    },
+  });
+  const farNoteSched = await prisma.schedule.create({
+    data: {
+      title: "بررسی بالینی تست وعده‌محور",
+      category: "vital",
+      itemType: "vital",
+      vitalType: "clinical_photo",
+      targetTime: farTime,
+      startDate: todayStartTehran,
+      intervalUnit: "DAYS",
+      intervalValue: 1,
+      daysOfWeek: "ALL",
+      isActive: true,
+    },
+  });
+  const farDvtSched = await prisma.schedule.create({
+    data: {
+      title: "مراقبت DVT تست وعده‌محور",
+      category: "vital",
+      itemType: "vital",
+      vitalType: "dvt_care",
+      targetTime: farTime,
+      startDate: todayStartTehran,
+      intervalUnit: "DAYS",
+      intervalValue: 1,
+      daysOfWeek: "ALL",
+      isActive: true,
+    },
+  });
+
+  const vitalFarRes = await postVitals(
+    new NextRequest("http://localhost:3000/api/nurse/vitals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: `care_token=${sec13NurseToken}` },
+      body: JSON.stringify({
+        type: "blood_sugar",
+        valueNum: 118,
+        mealTag: "2h_lunch",
+        scheduleId: farVitalSched.id,
+        taskTitle: farVitalSched.title,
+        occurrenceTime: farTime,
+      }),
+    })
+  );
+  assert(vitalFarRes.status === 200, "POST /api/nurse/vitals with occurrenceTime returns 200");
+
+  const noteFd = new FormData();
+  noteFd.append("category", "general");
+  noteFd.append("noteText", "ثبت بالینی تست سر نوبت");
+  noteFd.append("scheduleId", farNoteSched.id);
+  noteFd.append("taskTitle", farNoteSched.title);
+  noteFd.append("occurrenceTime", farTime);
+  noteFd.append("markDone", "1");
+  const noteFarRes = await postNotes(
+    new NextRequest("http://localhost:3000/api/nurse/notes", {
+      method: "POST",
+      headers: { cookie: `care_token=${sec13NurseToken}` },
+      body: noteFd,
+    })
+  );
+  assert(noteFarRes.status === 200, "POST /api/nurse/notes with markDone=1 & occurrenceTime returns 200");
+
+  const dvtStartRes = await postDvtTimer(
+    new NextRequest("http://localhost:3000/api/nurse/dvt-timer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: `care_token=${sec13NurseToken}` },
+      body: JSON.stringify({
+        action: "START",
+        scheduleId: farDvtSched.id,
+        taskTitle: farDvtSched.title,
+        occurrenceTime: farTime,
+      }),
+    })
+  );
+  assert(dvtStartRes.status === 200, "POST /api/nurse/dvt-timer START with occurrenceTime returns 200");
+  const dvtStopRes = await postDvtTimer(
+    new NextRequest("http://localhost:3000/api/nurse/dvt-timer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: `care_token=${sec13NurseToken}` },
+      body: JSON.stringify({ action: "STOP" }),
+    })
+  );
+  assert(dvtStopRes.status === 200, "POST /api/nurse/dvt-timer STOP creates TaskLog with occurrenceTime");
+
+  const timelineAfterSec13 = await (
+    await getTimeline(
+      new NextRequest("http://localhost:3000/api/nurse/timeline", {
+        headers: { cookie: `care_token=${sec13NurseToken}` },
+      })
+    )
+  ).json();
+  const tlItems = timelineAfterSec13.schedules as any[];
+  const medSlotTl = tlItems.find((i) => i.scheduleId === rx2SchedId);
+  const vitalSlotTl = tlItems.find((i) => i.scheduleId === farVitalSched.id);
+  const noteSlotTl = tlItems.find((i) => i.scheduleId === farNoteSched.id);
+  const dvtSlotTl = tlItems.find((i) => i.scheduleId === farDvtSched.id);
+  const hasFloatingMed = tlItems.some((i) => i.id === `adhoc_${medCompleteData.log?.id}`);
+
+  assert(
+    Boolean(medSlotTl && medSlotTl.isCompleted && medSlotTl.isOffSchedule && !hasFloatingMed),
+    "Off-schedule medication closes exact slot in timeline with isOffSchedule=true and no floating card"
+  );
+  assert(Boolean(vitalSlotTl && vitalSlotTl.isCompleted), "Far-time vital closes exact slot in timeline");
+  assert(Boolean(noteSlotTl && noteSlotTl.isCompleted), "Far-time clinical note closes exact slot in timeline");
+  assert(Boolean(dvtSlotTl && dvtSlotTl.isCompleted), "Far-time DVT timer closes exact slot in timeline");
+
+  const schedsWithOff = await (
+    await getSchedules(
+      new NextRequest("http://localhost:3000/api/admin/schedules", {
+        headers: { cookie: `care_token=${adminToken}` },
+      })
+    )
+  ).json();
+  const offSchedCard = (schedsWithOff.schedules as any[]).find((s) => s.id === rx2SchedId);
+  assert(
+    Boolean(
+      offSchedCard &&
+        offSchedCard.hasOffScheduleToday &&
+        offSchedCard.offScheduleLogsToday?.length === 1 &&
+        schedsWithOff.stats?.offScheduleTodayCount >= 1
+    ),
+    "GET /api/admin/schedules surfaces off-schedule medication completion and stats counter"
+  );
+
+  // Cleanup Section 13 test records
+  await prisma.taskLog.deleteMany({ where: { nurseId: sec13Nurse.id } });
+  await prisma.vitalLog.deleteMany({ where: { nurseId: sec13Nurse.id } });
+  await prisma.clinicalNote.deleteMany({ where: { nurseId: sec13Nurse.id } });
+  await prisma.activeTimer.deleteMany({ where: { nurseId: sec13Nurse.id } });
+  await prisma.schedule.deleteMany({
+    where: { id: { in: [rx1SchedId, rx2SchedId, farVitalSched.id, farNoteSched.id, farDvtSched.id] } },
+  });
+  await prisma.prescription.deleteMany({ where: { medicationId: { in: [rxTestMed.id, delMed.id] } } });
+  await prisma.medicationHistory.deleteMany({ where: { medicationId: { in: [rxTestMed.id, delMed.id] } } });
+  await prisma.medication.deleteMany({ where: { id: { in: [rxTestMed.id, delMed.id] } } });
+  await prisma.user.delete({ where: { id: sec13Nurse.id } });
+  assert(true, "Section 13 test records cleaned up successfully");
 
   console.log("\n================ TEST SUMMARY ================");
   console.log(`Total: ${passed + failed} | Passed: ${passed} | Failed: ${failed} | Skipped: ${skipped}`);
