@@ -217,9 +217,9 @@ export const ADHOC_VITAL_TYPES: AdhocVitalTypeDefinition[] = [
   },
   {
     id: "dvt_care",
-    title: "DVT پای راست",
+    title: "مراقبت پا (DVT)",
     desc: "تایمر بالا بردن پا",
-    defaultTitle: "مراقبت DVT و بالا بردن پای راست",
+    defaultTitle: "مراقبت DVT و بالا بردن پا",
     icon: Timer,
     color:
       "border-teal-300 bg-teal-50 text-teal-950 dark:bg-teal-950/40 dark:text-teal-200 dark:border-teal-800",

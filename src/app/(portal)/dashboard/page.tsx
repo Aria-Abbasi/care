@@ -428,7 +428,7 @@ export default function AdminDashboardPage() {
             </h2>
             <p className="text-xs text-amber-800 dark:text-amber-300 mt-1 leading-relaxed">
               تخلیه ادرار ({toPersianDigits(data.kpi.todayOutput)} cc) نسبت به آب مصرفی ({toPersianDigits(data.kpi.todayIntake)} cc) به طور چشمگیری کمتر است.
-              احتمال احتباس آب، ورم و تشدید DVT پای راست نیازمند پایش است.
+              احتمال احتباس آب، ورم و تشدید DVT پاها نیازمند پایش است.
             </p>
           </div>
         </div>

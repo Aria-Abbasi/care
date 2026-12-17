@@ -43,6 +43,8 @@ docker tag "$previous" "care-rollback:$sha"
 printf '%s\n' "$previous" > "$backup/image"
 if docker image inspect node:22-alpine >/dev/null 2>&1; then
   docker build -t "care-web:$sha" "$stage"
+elif docker image inspect care-app-care-app:latest >/dev/null 2>&1; then
+  docker build --build-arg BASE_IMAGE="care-app-care-app:latest" -t "care-web:$sha" "$stage"
 else
   docker build --build-arg BASE_IMAGE="care-rollback:$sha" -t "care-web:$sha" "$stage"
 fi
@@ -72,8 +74,11 @@ priv chown -R "$run_uid:$run_gid" data uploads
 priv chmod -R u+rwX,go-rwx data uploads
 touch .env
 chmod 600 .env
-sed -i '/^JWT_SECRET=/d' .env
-printf '\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
+existing_jwt=$(grep '^JWT_SECRET=' .env | tail -n1 | cut -d= -f2- | tr -d '\r\n' || true)
+if [[ ${#existing_jwt} -lt 32 ]] || [[ "$existing_jwt" =~ super-secret-care-key|change-in-production ]]; then
+  sed -i '/^JWT_SECRET=/d' .env
+  printf '\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
+fi
 sed -e "s|context: \.$|context: .care-releases/$sha|" -e "/^  care-app:$/a\\    image: care-web:$sha\\n    user: \"$run_uid:$run_gid\"" "$stage/docker-compose.yml" > docker-compose.yml
 # Retain the exact source alongside its image for reproducible rebuilds.
 mkdir -p ".care-releases/$sha"

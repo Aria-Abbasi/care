@@ -2227,9 +2227,9 @@ export default function AdminSchedulesPage() {
                         },
                         {
                           id: "dvt_care",
-                          title: "DVT پای راست",
+                          title: "مراقبت پا (DVT)",
                           desc: "تایمر بالا بردن پا",
-                          defaultTitle: "مراقبت DVT و بالا بردن پای راست",
+                          defaultTitle: "مراقبت DVT و بالا بردن پا",
                           defaultMeal: "NONE",
                           icon: Timer,
                           color: "border-teal-300 bg-teal-50 text-teal-950 dark:bg-teal-950/40 dark:text-teal-200 dark:border-teal-800",
@@ -2533,7 +2533,7 @@ export default function AdminSchedulesPage() {
                   <input
                     type="text"
                     required
-                    placeholder="مثلاً: تعویض پانسمان ساعد، بالا بردن پای راست، ثبت قند خون..."
+                    placeholder="مثلاً: تعویض پانسمان ساعد، بالا بردن پا، ثبت قند خون..."
                     value={formTitle}
                     onChange={(e) => setFormTitle(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-care-500 shadow-xs"

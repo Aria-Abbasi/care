@@ -258,7 +258,7 @@ model ActiveTimer {
   startTime      DateTime
   scheduleId     String?
   occurrenceTime String?
-  taskTitle      String?  @default("مراقبت DVT پای راست")
+  taskTitle      String?  @default("مراقبت DVT")
   nurseId        String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
