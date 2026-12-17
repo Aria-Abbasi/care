@@ -1,3 +1,5 @@
+import { displayMeal } from "@/lib/mealEngine";
+import { listTimers } from "@/lib/timers";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
@@ -5,10 +7,6 @@ import { getTehranTodayStart, getTehranTodayEnd, tehranMoment, isScheduleActiveO
 
 // A completion log may only be attached to an occurrence within this window.
 const MAX_MATCH_MINUTES = 90;
-// A leg-elevation timer older than this is stale and must not keep running.
-const MAX_DVT_SECONDS = 4 * 60 * 60;
-const DVT_TIMER_TYPES = ["dvt_care", "dvt_timer"];
-
 export async function GET(request: NextRequest) {
   try {
     const user = await getUserFromRequest(request);
@@ -46,21 +44,6 @@ export async function GET(request: NextRequest) {
     const mealSlots = await prisma.mealTimeSlot.findMany({
       where: { isActive: true },
     });
-    const mealSlotsMap = new Map<string, string>();
-    const mealSlotsLowerMap = new Map<string, string>();
-    mealSlots.forEach((slot) => {
-      mealSlotsMap.set(slot.name, slot.defaultTime);
-      mealSlotsLowerMap.set(slot.name.toLowerCase(), slot.defaultTime);
-    });
-    const defaultMealTimes: Record<string, string> = {
-      BREAKFAST: "07:00",
-      MORNING_SNACK: "10:00",
-      LUNCH: "12:30",
-      AFTERNOON_SNACK: "16:00",
-      DINNER: "19:00",
-      BEDTIME: "20:00",
-    };
-
     // Fetch today's task logs (both scheduled and ad-hoc)
     const taskLogs = await prisma.taskLog.findMany({
       where: {
@@ -75,6 +58,25 @@ export async function GET(request: NextRequest) {
         },
       },
       orderBy: { completedAt: "asc" },
+    });
+
+    const [photos, starters] = await Promise.all([
+      prisma.clinicalNote.findMany({
+        where: { taskLogId: { in: taskLogs.map(log => log.id) }, deletedAt: null, photoUrl: { not: null } },
+        select: { taskLogId: true, photoUrl: true },
+      }),
+      prisma.user.findMany({
+        where: { id: { in: taskLogs.flatMap(log => log.startedById ? [log.startedById] : []) } },
+        select: { id: true, fullName: true },
+      }),
+    ]);
+    const urls = new Map(photos.map(p => [p.taskLogId, p.photoUrl]));
+    const names = new Map(starters.map(user => [user.id, user.fullName]));
+    const details = (log: typeof taskLogs[number] | null) => ({
+      photoUrl: urls.get(log?.id ?? "") ?? null,
+      starterName: names.get(log?.startedById ?? "") ?? null,
+      legSide: log?.legSide ?? null,
+      durationSeconds: log?.durationSeconds ?? null,
     });
 
     // Compute today's scheduled occurrences based on interval and date range
@@ -101,57 +103,9 @@ export async function GET(request: NextRequest) {
 
       const unit = s.intervalUnit || "DAYS";
       const val = s.intervalValue || 1;
-      let targetTime = s.targetTime || "08:00";
-      let mealRelativeLabel: string | null = null;
-
-      // Handle meal-relative scheduling from rulesJson
-      if (s.rulesJson) {
-        try {
-          const rules = JSON.parse(s.rulesJson);
-          if (rules.timingMode === "MEAL_RELATIVE" && rules.mealSlot) {
-            const slotKey = String(rules.mealSlot).trim();
-            const baseTime =
-              mealSlotsMap.get(slotKey) ||
-              mealSlotsLowerMap.get(slotKey.toLowerCase()) ||
-              defaultMealTimes[slotKey.toUpperCase()] ||
-              "12:30";
-            const [bH, bM] = baseTime.split(":").map(Number);
-            const offset = Number(rules.offsetMinutes) || 0;
-            let totalM = (bH * 60 + (bM || 0));
-            if (rules.relation === "AFTER") {
-              totalM += offset;
-            } else if (rules.relation === "BEFORE") {
-              totalM -= offset;
-            }
-            totalM = ((totalM % 1440) + 1440) % 1440;
-            const finalH = Math.floor(totalM / 60);
-            const finalM = totalM % 60;
-            targetTime = `${String(finalH).padStart(2, "0")}:${String(finalM).padStart(2, "0")}`;
-            if (rules.label) {
-              mealRelativeLabel = rules.label;
-            } else {
-              const slotObj =
-                mealSlots.find((ms) => ms.name === slotKey) ||
-                mealSlots.find((ms) => ms.name.toLowerCase() === slotKey.toLowerCase());
-              const slotLabel = slotObj?.labelFa || slotKey;
-              if (rules.relation === "WITH") {
-                mealRelativeLabel = `همراه با ${slotLabel}`;
-              } else {
-                const prefix = rules.relation === "BEFORE" ? "قبل از" : "بعد از";
-                const h = Math.floor(offset / 60);
-                const m = offset % 60;
-                let dur = "";
-                if (h > 0 && m > 0) dur = `${h} ساعت و ${m} دقیقه`;
-                else if (h > 0) dur = `${h} ساعت`;
-                else if (m > 0) dur = `${m} دقیقه`;
-                mealRelativeLabel = dur ? `${dur} ${prefix} ${slotLabel}` : `${prefix} ${slotLabel}`;
-              }
-            }
-          }
-        } catch {
-          // ignore parsing error
-        }
-      }
+      const meal = displayMeal(s, mealSlots);
+      const targetTime = meal?.targetTime ?? s.targetTime;
+      const mealRelativeLabel = meal?.label ?? null;
 
       let occurrencesToday: string[] = [];
 
@@ -168,7 +122,8 @@ export async function GET(request: NextRequest) {
         const intervalHours = Math.max(1, Math.round(Number(val) || 1));
         const stepMinutes = intervalHours * 60;
         const baseMinutes = (baseH || 0) * 60 + (baseM || 0);
-        const firstMinutes = ((baseMinutes % stepMinutes) + stepMinutes) % stepMinutes;
+        const elapsedDays = Math.round((startOfDay.getTime() - tehranMoment(scheduleStart).startOf("day").valueOf()) / 86400000);
+        const firstMinutes = (((baseMinutes - 1440 * elapsedDays) % stepMinutes) + stepMinutes) % stepMinutes;
         for (let mins = firstMinutes; mins < 1440; mins += stepMinutes) {
           occurrencesToday.push(
             `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`
@@ -225,7 +180,7 @@ export async function GET(request: NextRequest) {
 
       if (occurrenceEntries.length > 0) {
         const availableLogs = taskLogs.filter(
-          (tl) => tl.scheduleId === s.id && !usedLogIds.has(tl.id)
+          (tl) => tl.scheduleId === s.id && !usedLogIds.has(tl.id) && (!tl.startedAt || tl.startedAt >= startOfDay)
         );
         const matchedOccurrences = new Set<number>();
         const matchedLogsInSchedule = new Set<string>();
@@ -239,7 +194,7 @@ export async function GET(request: NextRequest) {
           if (matchedOccurrences.has(occ.index)) continue;
           const exactLog = availableLogs.find(
             (tl) =>
-              tl.occurrenceTime === occ.timeStr &&
+              (tl.occurrenceTime === occ.timeStr || (meal && unit !== "HOURS" && !!tl.occurrenceTime)) &&
               !exactMatchedLogIds.has(tl.id) &&
               !matchedLogsInSchedule.has(tl.id)
           );
@@ -255,6 +210,7 @@ export async function GET(request: NextRequest) {
         const candidatePairs: Array<{ occIndex: number; log: any; diffMinutes: number }> = [];
         for (const occ of occurrenceEntries) {
           for (const log of availableLogs) {
+            if (log.occurrenceTime) continue;
             const diffMinutes =
               Math.abs(new Date(log.completedAt).getTime() - occ.dateMs) / 60000;
             if (diffMinutes <= MAX_MATCH_MINUTES) {
@@ -290,7 +246,8 @@ export async function GET(request: NextRequest) {
           prescription: s.prescription,
           requiresNote: s.requiresNote || false,
           vitalType: s.vitalType || null,
-          rulesJson: s.rulesJson || null,
+          ...details(matchedLog),
+          rulesJson: meal?.rulesJson ?? s.rulesJson,
           mealRelativeLabel: mealRelativeLabel || null,
           completedAt: matchedLog?.completedAt || null,
           completedBy: matchedLog?.nurse?.fullName || null,
@@ -321,7 +278,7 @@ export async function GET(request: NextRequest) {
         timeZone: "Asia/Tehran",
         hour: "2-digit",
         minute: "2-digit",
-        hour12: false,
+        hourCycle: "h23",
       }).formatToParts(d);
       const h = timeParts.find((p) => p.type === "hour")?.value || "00";
       const m = timeParts.find((p) => p.type === "minute")?.value || "00";
@@ -347,6 +304,7 @@ export async function GET(request: NextRequest) {
       }
 
       const unusedLogItem = {
+        ...details(tl),
         id: `adhoc_${tl.id}`,
         scheduleId: tl.scheduleId || null,
         title: tl.taskTitle.replace("[موردی] ", ""),
@@ -424,34 +382,7 @@ export async function GET(request: NextRequest) {
       select: { recordedAt: true, bowelGrade: true, laxativeGiven: true },
     });
 
-    // Only this nurse's own timer is shown, and a timer older than the 4h cap
-    // is dropped instead of being reported as still running.
-    const activeDvt = await prisma.activeTimer.findFirst({
-      where: { nurseId: user.id, timerType: { in: DVT_TIMER_TYPES } },
-      orderBy: { createdAt: "desc" },
-    });
-
-    let activeTimer = null;
-    if (activeDvt) {
-      const rawElapsed = Math.floor(
-        (Date.now() - new Date(activeDvt.startTime).getTime()) / 1000
-      );
-      if (rawElapsed > MAX_DVT_SECONDS) {
-        await prisma.activeTimer.deleteMany({
-          where: { id: activeDvt.id, nurseId: user.id },
-        });
-      } else {
-        activeTimer = {
-          id: activeDvt.id,
-          timerType: activeDvt.timerType,
-          startTime: activeDvt.startTime.toISOString(),
-          scheduleId: activeDvt.scheduleId,
-          taskTitle: activeDvt.taskTitle,
-          nurseId: activeDvt.nurseId,
-          elapsedSeconds: Math.max(0, rawElapsed),
-        };
-      }
-    }
+    const activeTimers = await listTimers();
 
     // Untimed purchase tasks: active medications whose stock is at or below threshold
     const activeMedsForStock = await prisma.medication.findMany({
@@ -476,7 +407,8 @@ export async function GET(request: NextRequest) {
       skippedTasks: skippedSchedules,
       adhocTasks,
       lowStockMedications,
-      activeTimer,
+      activeTimer: activeTimers[0] ?? null,
+      activeTimers,
       stats: {
         waterToday: Math.round(waterToday),
         urineToday: Math.round(urineToday),

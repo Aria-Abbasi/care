@@ -5,7 +5,12 @@ import { AlertTriangle, Camera, Check, Play, Sparkles, Timer, X } from "lucide-r
 import { compressImage, formatFileSize } from "@/lib/imageCompression";
 import { toPersianDigits } from "@/lib/jalali";
 
+import PhotoPreview from "./PhotoPreview";
+import type { ActiveTimer } from "./SharedTimers";
+import { formatJalaliDate } from "@/lib/jalali";
+
 export interface DvtStartTarget {
+  templateId?: string;
   scheduleId?: string;
   taskTitle?: string;
   occurrenceTime?: string;
@@ -15,22 +20,20 @@ interface DvtStartPhotoModalProps {
   open: boolean;
   target: DvtStartTarget | null;
   onClose: () => void;
-  /** Called once photo is uploaded (withPhoto=true) or skipped in an emergency (withPhoto=false). */
-  onStartTimer: (target: DvtStartTarget, withPhoto: boolean) => Promise<void>;
+  timers: ActiveTimer[];
+  onStarted: () => void;
 }
 
-/**
- * Pre-start photo capture prompt for DVT timer.
- * Captures and uploads a right-leg elevation photo (`category: "dvt_leg"`)
- * before starting the DVT timer so leg angle is documented, while preserving
- * an explicit emergency bypass button.
- */
 export default function DvtStartPhotoModal({
   open,
   target,
   onClose,
-  onStartTimer,
+  timers,
+  onStarted,
 }: DvtStartPhotoModalProps) {
+  const [legSide, setLegSide] = useState<"left" | "right">("right");
+  const [photoNoteId, setPhotoNoteId] = useState<string | null>(null);
+  const side = legSide === "left" ? "پای چپ" : "پای راست";
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [isCompressing, setIsCompressing] = useState(false);
@@ -43,9 +46,24 @@ export default function DvtStartPhotoModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const running = timers.filter(timer => {
+    if (!target) return false;
+    if (target.scheduleId) return timer.scheduleId === target.scheduleId &&
+      timer.occurrenceTime === target.occurrenceTime && formatJalaliDate(timer.startTime) === formatJalaliDate(new Date());
+    if (target.templateId) return timer.templateId === target.templateId;
+    return !timer.scheduleId && !timer.templateId && timer.taskTitle === target.taskTitle;
+  });
+  const rightBusy = running.some(t => t.legSide === "right");
+  const leftBusy = running.some(t => t.legSide === "left");
+  const sideBusy = legSide === "left" ? leftBusy : rightBusy;
+
   useEffect(() => {
-    if (!open) {
-      if (photoPreview) URL.revokeObjectURL(photoPreview);
+    if (open) {
+      if (!photoPreview && !submitting) {
+        setLegSide(rightBusy || (!leftBusy && target?.taskTitle?.includes("چپ")) ? "left" : "right");
+      }
+    } else {
+      setPhotoNoteId(null);
       setPhotoFile(null);
       setPhotoPreview(null);
       setIsCompressing(false);
@@ -55,8 +73,11 @@ export default function DvtStartPhotoModal({
       setErrorMsg(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, target, rightBusy, leftBusy]);
+
+  useEffect(() => () => {
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+  }, [photoPreview]);
 
   if (!open || !target) return null;
 
@@ -82,51 +103,53 @@ export default function DvtStartPhotoModal({
     }
   }
 
-  async function handleSubmitWithPhoto() {
-    if (!photoFile || !target) return;
+  async function start(emergency: boolean) {
+    if (!target || sideBusy || submitting || isCompressing) return;
+    if (emergency && !noteText.trim()) {
+      setErrorMsg("برای شروع اضطراری، دلیل نداشتن عکس را در یادداشت وارد کنید.");
+      return;
+    }
+    if (emergency && !confirm(`شروع اضطراری مراقبت ${side} بدون ثبت تصویر؟`)) return;
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      const fd = new FormData();
-      fd.append("category", "dvt_leg");
-      fd.append(
-        "noteText",
-        noteText.trim() || "تصویر زاویه پای راست پیش از شروع تایمر مراقبت DVT"
-      );
-      fd.append("photo", photoFile);
-      fd.append("taskTitle", target.taskTitle || "مراقبت DVT پای راست");
-      // Intentionally omit markDone so the DVT schedule remains open until the timer stops.
-
-      const res = await fetch("/api/nurse/notes", {
+      // Retain an uploaded note on failure so retries never upload a second copy.
+      let noteId = photoNoteId;
+      if (!emergency && !noteId) {
+        if (!photoFile) return;
+        const fd = new FormData();
+        fd.append("category", "dvt_leg");
+        fd.append("noteText", `تصویر ${side} پیش از شروع مراقبت DVT
+${noteText.trim()}`.trim());
+        fd.append("photo", photoFile);
+        fd.append("taskTitle", target.taskTitle || "مراقبت DVT");
+        fd.append("legSide", legSide);
+        const res = await fetch("/api/nurse/notes", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok || !data.note?.id) {
+          setErrorMsg(data.error || "ثبت تصویر انجام نشد.");
+          return;
+        }
+        noteId = data.note.id;
+        setPhotoNoteId(noteId);
+      }
+      const res = await fetch("/api/nurse/dvt-timer", {
         method: "POST",
-        body: fd,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...target, action: "START", legSide,
+          photoNoteId: emergency ? undefined : noteId,
+          emergencyReason: emergency ? noteText.trim() : undefined,
+        }),
       });
-
       if (!res.ok) {
-        const err = await res.json().catch(() => ({} as { error?: string }));
-        setErrorMsg(err.error || "خطا در آپلود تصویر پای راست. لطفاً دوباره تلاش کنید.");
-        setSubmitting(false);
+        setErrorMsg((await res.json()).error || "تایمر شروع نشد.");
         return;
       }
-
-      await onStartTimer(target, true);
+      onStarted();
       onClose();
     } catch {
-      setErrorMsg("خطا در ارتباط با سرور هنگام ارسال تصویر");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleEmergencyStart() {
-    if (!target) return;
-    setSubmitting(true);
-    setErrorMsg(null);
-    try {
-      await onStartTimer(target, false);
-      onClose();
-    } catch {
-      setErrorMsg("خطا در شروع تایمر DVT");
+      setErrorMsg("پاسخ سرور دریافت نشد. پیش از تلاش مجدد وضعیت تایمرها را بررسی کنید.");
     } finally {
       setSubmitting(false);
     }
@@ -135,7 +158,7 @@ export default function DvtStartPhotoModal({
   return (
     <div
       className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-slate-900/65 dark:bg-slate-950/85 backdrop-blur-sm p-0 sm:p-4"
-      onClick={() => !submitting && onClose()}
+      onClick={() => !submitting && !isCompressing && onClose()}
     >
       <div
         role="dialog"
@@ -151,16 +174,16 @@ export default function DvtStartPhotoModal({
             </div>
             <div>
               <h3 id="dvt-photo-modal-title" className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
-                عکس پای راست قبل از شروع تایمر DVT
+                عکس {side} قبل از شروع تایمر DVT
               </h3>
               <p className="text-[11px] font-bold text-teal-700 dark:text-teal-400">
-                {target.taskTitle || "مراقبت DVT پای راست"}
+                {target.taskTitle || "مراقبت DVT"}
               </p>
             </div>
           </div>
           <button
             type="button"
-            disabled={submitting}
+            disabled={submitting || isCompressing}
             onClick={onClose}
             aria-label="بستن"
             className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
@@ -169,17 +192,26 @@ export default function DvtStartPhotoModal({
           </button>
         </div>
 
+        <fieldset disabled={submitting || isCompressing || !!photoPreview} className="mb-3 flex gap-2 text-xs font-bold">
+          <legend className="mb-2">سمت پا را پیش از ثبت عکس مشخص کنید</legend>
+          {(["right", "left"] as const).map(value => (
+            <button key={value} type="button" aria-pressed={legSide === value} disabled={value === "left" ? leftBusy : rightBusy}
+              onClick={() => setLegSide(value)}
+              className={`flex-1 rounded-xl min-h-11 border ${legSide === value ? "bg-teal-700 border-teal-700 text-white" : "border-slate-300"}`}>
+              {value === "left" ? "پای چپ" : "پای راست"}{(value === "left" ? leftBusy : rightBusy) && " · فعال"}
+            </button>
+          ))}
+        </fieldset>
         <div className="p-3 rounded-2xl bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/80 text-xs font-bold text-teal-950 dark:text-teal-200 mb-4 flex items-start gap-2 leading-relaxed">
           <Timer className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0 mt-0.5" />
           <span>
-            زاویه و وضعیت بالا قرار گرفتن پای راست بسیار مهم است. لطفاً قبل از شروع تایمر، از پای راست عکس بگیرید تا در پرونده بالینی ثبت شود.
+            لطفاً پیش از شروع تایمر، از {side} عکس بگیرید. برای بررسی تصویر روی آن بزنید.
           </span>
         </div>
 
         <input
           type="file"
           accept="image/*"
-          capture="environment"
           ref={fileInputRef}
           className="hidden"
           onChange={handleFileSelect}
@@ -188,18 +220,18 @@ export default function DvtStartPhotoModal({
         <div className="mb-3.5">
           {photoPreview ? (
             <div className="relative rounded-2xl overflow-hidden border-2 border-teal-500 bg-slate-900/10">
-              <img src={photoPreview} alt="پیش‌نمایش عکس پای راست" className="w-full h-48 object-cover" />
+              <PhotoPreview src={photoPreview} alt={`پیش‌نمایش عکس ${side}`} />
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || isCompressing}
                 onClick={() => {
-                  if (photoPreview) URL.revokeObjectURL(photoPreview);
+                  setPhotoNoteId(null);
                   setPhotoFile(null);
                   setPhotoPreview(null);
                   setCompressionStats(null);
                   if (fileInputRef.current) fileInputRef.current.value = "";
                 }}
-                aria-label="حذف عکس"
+                aria-label="برداشتن عکس از فرم"
                 className="absolute top-2 left-2 bg-slate-900/80 text-white p-1.5 rounded-full hover:bg-slate-900"
               >
                 <X className="w-4 h-4" />
@@ -225,12 +257,12 @@ export default function DvtStartPhotoModal({
           ) : (
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || isCompressing}
               onClick={() => fileInputRef.current?.click()}
               className="w-full py-7 border-2 border-dashed border-teal-300 dark:border-teal-700/70 bg-teal-50/40 dark:bg-teal-950/30 rounded-2xl flex flex-col items-center justify-center text-teal-800 dark:text-teal-300 hover:bg-teal-100/70 dark:hover:bg-teal-950/50 transition active:scale-98 gap-1.5"
             >
               <Camera className="w-9 h-9" />
-              <span className="text-xs font-black">گرفتن عکس پای راست با دوربین / انتخاب تصویر</span>
+              <span className="text-xs font-black">گرفتن عکس {side} با دوربین / انتخاب تصویر</span>
               <span className="text-[10px] font-semibold text-teal-700/80 dark:text-teal-400/80">
                 دسته تصویر به‌صورت خودکار روی «عکس پا / DVT» ثبت می‌شود
               </span>
@@ -240,10 +272,12 @@ export default function DvtStartPhotoModal({
 
         <div className="mb-4">
           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-            یادداشت زاویه یا وضعیت پا (اختیاری):
+            یادداشت وضعیت پا (برای شروع اضطراری، دلیل الزامی است)
           </label>
           <textarea
             rows={2}
+            maxLength={500}
+            disabled={!!photoNoteId || submitting}
             value={noteText}
             onChange={(e) => setNoteText(e.target.value)}
             placeholder="مثلاً زاویه حدود ۳۰ درجه با بالش، بدون تورم جدید..."
@@ -251,6 +285,7 @@ export default function DvtStartPhotoModal({
           />
         </div>
 
+        {sideBusy && <p role="alert" className="mb-2 text-xs text-amber-800 dark:text-amber-300">برای این پا تایمر فعال وجود دارد.</p>}
         {errorMsg && (
           <div className="mb-3 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -261,18 +296,18 @@ export default function DvtStartPhotoModal({
         <div className="space-y-2">
           <button
             type="button"
-            disabled={!photoFile || isCompressing || submitting}
-            onClick={handleSubmitWithPhoto}
+            disabled={sideBusy || !photoFile || isCompressing || submitting}
+            onClick={() => start(false)}
             className="w-full py-3.5 rounded-2xl bg-teal-600 hover:bg-teal-700 disabled:opacity-45 text-white font-black text-xs shadow-lg shadow-teal-600/30 active:scale-95 transition flex items-center justify-center gap-2"
           >
             <Play className="w-4 h-4 fill-current" />
-            <span>{submitting ? "در حال ثبت عکس و شروع..." : "ثبت عکس و شروع تایمر DVT"}</span>
+            <span>{submitting ? "در حال ثبت عکس و شروع..." : photoNoteId ? "تلاش مجدد برای شروع با عکس ثبت‌شده" : "ثبت عکس و شروع تایمر DVT"}</span>
           </button>
 
           <button
             type="button"
-            disabled={submitting}
-            onClick={handleEmergencyStart}
+            disabled={sideBusy || submitting || isCompressing || !!photoPreview}
+            onClick={() => start(true)}
             className="w-full py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-300 font-bold text-[11px] transition flex items-center justify-center gap-1.5"
           >
             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />

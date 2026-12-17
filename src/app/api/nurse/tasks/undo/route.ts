@@ -123,11 +123,12 @@ export async function POST(request: NextRequest) {
         where: { nurseId: taskLog.nurseId, extraData: { contains: taskLog.id } },
       });
 
-      if (!relatedVital && detectedVitalType) {
+      if (!relatedVital && !taskLog.timerId && detectedVitalType) {
         relatedVital = await tx.vitalLog.findFirst({
           where: {
             nurseId: taskLog.nurseId,
             type: detectedVitalType,
+            extraData: null,
             recordedAt: { gte: minTime, lte: maxTime },
           },
           orderBy: { recordedAt: "desc" },
@@ -138,13 +139,26 @@ export async function POST(request: NextRequest) {
         await tx.vitalLog.deleteMany({ where: { id: relatedVital.id } });
       }
 
+      if (taskLog.timerId) {
+        await tx.timerEvent.create({ data: {
+          timerId: taskLog.timerId, action: "UNDO", actorId: user.id, starterId: taskLog.startedById,
+          startedAt: taskLog.startedAt ?? taskLog.completedAt, taskLogId: taskLog.id,
+          taskTitle, legSide: taskLog.legSide, durationSeconds: taskLog.durationSeconds,
+          scheduleId: taskLog.scheduleId, templateId: taskLog.templateId, occurrenceTime: taskLog.occurrenceTime,
+        } });
+      }
+
       // Only the clinical note created for this exact completion is removed
       // (same nurse, same 15-min window, exact generated title prefix).
       await tx.clinicalNote.deleteMany({
         where: {
           nurseId: taskLog.nurseId,
-          createdAt: { gte: minTime, lte: maxTime },
-          OR: notePrefixes.map((prefix) => ({ noteText: { startsWith: prefix } })),
+          photoUrl: null, deletedAt: null, timerId: null,
+          OR: [
+            { taskLogId: taskLog.id },
+            { taskLogId: null, createdAt: { gte: minTime, lte: maxTime },
+              OR: notePrefixes.map(prefix => ({ noteText: { startsWith: prefix } })) },
+          ],
         },
       });
 

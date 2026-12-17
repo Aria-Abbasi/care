@@ -9,11 +9,15 @@ import {
   Droplets, Activity, Heart, Stethoscope, Timer, Smile, Camera, AlertTriangle, Lock
 } from "lucide-react";
 import {
-  toPersianDigits, formatRecurrenceText, isScheduleActiveOnDay, formatJalaliTime, formatJalaliDate
+  toPersianDigits, isScheduleActiveOnDay, formatJalaliTime, formatJalaliDate
 } from "@/lib/jalali";
 import { formatMedName } from "@/lib/medicationCode";
 import {
   createTimingBlock,
+  changeActivityMode,
+  activitySummary,
+  findMealSlot,
+  type ScheduleTimingMode,
   findDuplicateTimingSignature,
   formatBlockSummary,
   formatOffScheduleBadge,
@@ -37,6 +41,7 @@ import {
 } from "@/lib/adhoc-meta";
 
 interface MealSlotItem {
+  dependencies?: { id: string; title: string; isActive: boolean; targetTime: string }[];
   id: string;
   name: string;
   labelFa: string;
@@ -192,7 +197,8 @@ export default function AdminSchedulesPage() {
   const [mealSlots, setMealSlots] = useState<MealSlotItem[]>([]);
   const [isMealSlotsModalOpen, setIsMealSlotsModalOpen] = useState(false);
   const [editingMealSlots, setEditingMealSlots] = useState<MealSlotItem[]>([]);
-  const [deletedMealSlotIds, setDeletedMealSlotIds] = useState<string[]>([]);
+  const [pendingRemoval, setPendingRemoval] = useState<{ id: string; choice: string } | null>(null);
+  const activeMeals = mealSlots.filter((slot) => slot.isActive);
   const [savingMealSlots, setSavingMealSlots] = useState(false);
 
   // Form states
@@ -200,10 +206,6 @@ export default function AdminSchedulesPage() {
   const [formVitalType, setFormVitalType] = useState<string | null>(null);
   const [formMedicationId, setFormMedicationId] = useState<string>("");
   const [formTitle, setFormTitle] = useState("");
-  // P4: one full timing block per time slot. Each block owns its own timing
-  // mode (fixed time or meal-relative), its own meal fields, time, custom start
-  // date, interval, end date and weekdays; they are submitted as one
-  // server-grouped set, so a group may mix fixed and meal-based blocks.
   const [formBlocks, setFormBlocks] = useState<ScheduleFormBlock[]>([createTimingBlock()]);
   const [formMealRelation, setFormMealRelation] = useState("NONE");
   const [formRequiresNote, setFormRequiresNote] = useState<boolean>(false);
@@ -237,8 +239,17 @@ export default function AdminSchedulesPage() {
     }
   }
 
-  // P4 timing-block helpers. Every block is updated independently; a block's
-  // timing mode and meal fields never leak into its siblings.
+  const mixedModes = formBlocks.some((block) => block.timingMode !== formBlocks[0].timingMode);
+  function selectMode(mode: ScheduleTimingMode) {
+    if (mixedModes || formBlocks.some((b) => b.id) || formBlocks.length > 1) {
+      const message = mode === "FIXED"
+        ? "ارتباط با وعده‌ها قطع می‌شود و ساعت فعلی هر نوبت ثابت می‌ماند. ادامه می‌دهید؟"
+        : "ساعت نوبت‌ها بر اساس وعده‌ها محاسبه می‌شود و تکرار به روزانه در روزهای انتخابی تغییر می‌کند. پیش از ذخیره همه نوبت‌ها را بررسی کنید. ادامه می‌دهید؟";
+      if (!window.confirm(message)) return;
+    }
+    setFormBlocks(changeActivityMode(formBlocks, mode, activeMeals));
+  }
+
   function updateFormBlock(index: number, patch: Partial<ScheduleFormBlock>) {
     setFormBlocks((prev) => prev.map((block, i) => (i === index ? { ...block, ...patch } : block)));
   }
@@ -254,10 +265,15 @@ export default function AdminSchedulesPage() {
         startDate: last?.startDate,
       });
       if (!last) return [...prev, { ...base, mealRelation: "NONE", requiresNote: false }];
+      const next = last.timingMode === "MEAL_RELATIVE"
+        ? changeActivityMode([base], last.timingMode, [
+            activeMeals.find((meal) => !prev.some((b) => b.mealSlot === meal.name)) || activeMeals[0]
+          ].filter(Boolean))[0]
+        : base;
       return [
         ...prev,
         {
-          ...base,
+          ...next,
           endDate: last.endDate,
           repeatMode: last.repeatMode,
           intervalUnit: last.intervalUnit,
@@ -350,10 +366,12 @@ export default function AdminSchedulesPage() {
         const data = await res.json();
         setMealSlots(data.slots || []);
         setEditingMealSlots(data.slots || []);
+        return true;
       }
     } catch (err) {
       console.error("Failed to load meal slots:", err);
     }
+    return false;
   }, []);
 
   useEffect(() => {
@@ -385,7 +403,44 @@ export default function AdminSchedulesPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isModalOpen, isAdhocModalOpen, isMealSlotsModalOpen]);
 
+  function notifyMealChange() {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("care-meals");
+    channel.postMessage("changed");
+    channel.close();
+  }
+
   // Save Meal Slots
+  const changedSlots = editingMealSlots.filter((slot) => {
+    const saved = mealSlots.find((row) => row.id === slot.id);
+    return !saved || saved.labelFa !== slot.labelFa || saved.defaultTime !== slot.defaultTime || saved.isActive !== slot.isActive;
+  });
+
+  async function removeMeal(slot: MealSlotItem, choice: string) {
+    if (savingMealSlots || changedSlots.length || (slot.dependencies?.length && !choice)) return;
+    const query = new URLSearchParams({ id: slot.id });
+    if (choice === "detach") query.set("detach", "true");
+    else if (choice) query.set("replacementId", choice);
+    setSavingMealSlots(true);
+    try {
+      const res = await fetch("/api/admin/meal-slots?" + query.toString(), { method: "DELETE" });
+      if (!res.ok) {
+        showToast(await readServerError(res, "حذف وعده انجام نشد"));
+        return;
+      }
+      notifyMealChange();
+      showToast("وعده حذف شد");
+      setPendingRemoval(null);
+      setMealSlots(prev => prev.filter(row => row.id !== slot.id));
+      setIsMealSlotsModalOpen(false);
+      await Promise.all([fetchMealSlots(), fetchSchedules()]);
+    } catch {
+      showToast("اتصال قطع شد. پیش از تلاش دوباره فهرست وعده‌ها را بررسی کنید.");
+    } finally {
+      setSavingMealSlots(false);
+    }
+  }
+
   async function handleSaveMealSlots() {
     for (const slot of editingMealSlots) {
       if (!slot.labelFa?.trim() || !slot.defaultTime?.trim()) {
@@ -394,37 +449,22 @@ export default function AdminSchedulesPage() {
       }
     }
 
+    const affected = changedSlots.reduce((count, slot) => count + (slot.dependencies?.length || 0), 0);
+    if (affected && !window.confirm(`زمان‌بندی ${toPersianDigits(affected)} نوبت وابسته به‌روز می‌شود. تغییرات ذخیره شود؟`)) return;
     try {
       setSavingMealSlots(true);
-
-      // 1. Delete removed slots
-      for (const delId of deletedMealSlotIds) {
-        await fetch(`/api/admin/meal-slots?id=${delId}`, { method: "DELETE" });
-      }
-
-      // 2. Save remaining and new slots
       const res = await fetch("/api/admin/meal-slots", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slots: editingMealSlots }),
+        body: JSON.stringify({ slots: changedSlots.map(({ dependencies, ...slot }) => slot) }),
       });
-      const payload = await res.json().catch(() => ({} as any));
-      // Bulk saves answer 207 with a per-item errors[] array: show the first
-      // real validation error instead of pretending everything was saved.
-      const bulkErrors: any[] = Array.isArray(payload?.errors) ? payload.errors : [];
-
-      if (res.ok && bulkErrors.length === 0) {
+      if (res.ok) {
+        notifyMealChange();
         showToast("ساعات مرجع وعده‌ها با موفقیت ذخیره شد");
-        setDeletedMealSlotIds([]);
         setIsMealSlotsModalOpen(false);
-        fetchMealSlots();
-        fetchSchedules();
-      } else if (res.ok && bulkErrors.length > 0) {
-        showToast(bulkErrors[0]?.error || "ذخیره بخشی از ساعات وعده‌ها ناموفق بود");
-        fetchMealSlots();
-        fetchSchedules();
+        await Promise.all([fetchMealSlots(), fetchSchedules()]);
       } else {
-        showToast(payload?.error || "خطا در ذخیره ساعات وعده‌ها");
+        showToast(await readServerError(res, "خطا در ذخیره ساعات وعده‌ها"));
       }
     } catch {
       showToast("خطا در برقراری ارتباط با سرور");
@@ -714,23 +754,17 @@ export default function AdminSchedulesPage() {
     }
   }, [medications, deepLinkHandled, userRole]);
 
-  // Live preview is driven by the first block's own full timing payload, the
-  // same translation the submit uses.
-  const previewBlock = formBlocks[0] || createTimingBlock({ targetTime: "08:00" });
-  const previewPayload = timingBlockToPayload(previewBlock, mealSlots);
-  const livePreviewSentence = formatRecurrenceText(
-    previewPayload.intervalUnit,
-    previewPayload.intervalValue,
-    previewPayload.targetTime,
-    previewPayload.endDate ? new Date(previewPayload.endDate) : null,
-    new Date(previewPayload.startDate)
-  );
+  const summary = isModalOpen ? activitySummary(formBlocks, activeMeals) : [];
 
   // Submit Form
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (formCategory === "medication" && !formMedicationId) {
       showToast("لطفاً دارو را از لیست انتخاب کنید");
+      return;
+    }
+    if (mixedModes && formCategory === "medication" && (formRxReplacePrevious || !editingSchedule?.isActive)) {
+      showToast("برای نسخه جدید یک نوع زمان‌بندی برای همه نوبت‌ها انتخاب کنید");
       return;
     }
     if (!formTitle.trim()) {
@@ -753,8 +787,12 @@ export default function AdminSchedulesPage() {
       showToast("ساعت انجام باید در قالب HH:MM باشد");
       return;
     }
-    if (formBlocks.some((block) => block.timingMode === "MEAL_RELATIVE" && !block.mealSlot)) {
+    if (formBlocks.some((block) => block.timingMode === "MEAL_RELATIVE" && !findMealSlot(block.mealSlot, activeMeals))) {
       showToast("وعده غذایی مبنای هر نوبت وعده‌محور را انتخاب کنید");
+      return;
+    }
+    if (formBlocks.some((block) => block.endDate && block.endDate < block.startDate)) {
+      showToast("تاریخ پایان نمی‌تواند پیش از شروع باشد");
       return;
     }
     if (formBlocks.some((block) => !block.startDate)) {
@@ -770,7 +808,7 @@ export default function AdminSchedulesPage() {
     // may share a clock time when their day set or interval differs.
     const duplicateBlockIndex = findDuplicateTimingSignature(
       formBlocks.map((block) => {
-        const payload = timingBlockToPayload(block, mealSlots);
+        const payload = timingBlockToPayload(block, activeMeals);
         return {
           targetTime: payload.targetTime,
           daysOfWeek: payload.daysOfWeek,
@@ -789,7 +827,7 @@ export default function AdminSchedulesPage() {
       // Full per-block payload: each row keeps its own timing mode + meal
       // rules, time, custom start date, interval, end date and weekdays. No
       // block ever receives a sibling's mode; the server groups the rows.
-      const resolvedBlocks = formBlocks.map((block) => timingBlockToPayload(block, mealSlots));
+      const resolvedBlocks = formBlocks.map((block) => timingBlockToPayload(block, activeMeals));
 
       // Unified medication prescription + schedule route
       if (formCategory === "medication") {
@@ -1103,8 +1141,8 @@ export default function AdminSchedulesPage() {
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-2xl bg-emerald-900/90 backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-center gap-2 border border-emerald-500/40 animate-bounce">
-          <Check className="w-4 h-4 text-emerald-400" />
+        <div role="status" className="fixed top-20 left-1/2 -translate-x-1/2 z-[150] px-5 py-3 rounded-2xl bg-emerald-900/90 backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-center gap-2 border border-emerald-500/40">
+          <Info className="w-4 h-4 shrink-0" />
           <span>{toastMessage}</span>
         </div>
       )}
@@ -1198,10 +1236,11 @@ export default function AdminSchedulesPage() {
                 </button>
 
                 <button
-                  onClick={() => {
-                    fetchMealSlots();
-                    setDeletedMealSlotIds([]);
-                    setIsMealSlotsModalOpen(true);
+                  disabled={savingMealSlots}
+                  onClick={async () => {
+                    setPendingRemoval(null);
+                    if (await fetchMealSlots()) setIsMealSlotsModalOpen(true);
+                    else showToast("دریافت فهرست وعده‌ها ممکن نشد");
                   }}
                   className="px-4 py-2.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-950 dark:text-amber-200 border border-amber-200 dark:border-amber-800 font-bold text-xs flex items-center gap-1.5 transition active:scale-95"
                   title="مدیریت ساعات مرجع وعده‌های غذایی"
@@ -2510,11 +2549,29 @@ export default function AdminSchedulesPage() {
                   </label>
                   <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                     {formBlocks.length > 1
-                      ? `${toPersianDigits(formBlocks.length)} نوبت در روز`
+                      ? `${toPersianDigits(formBlocks.length)} نوبت`
                       : "یک نوبت"}
                   </span>
                 </div>
 
+                <fieldset className="space-y-2">
+                  <legend className="text-xs font-black">نوع زمان‌بندی فعالیت</legend>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(["FIXED", "MEAL_RELATIVE"] as const).map((mode) => {
+                      const selected = !mixedModes && formBlocks[0]?.timingMode === mode;
+                      return (
+                        <label key={mode} className={`flex items-center gap-2 cursor-pointer rounded-xl border p-3 text-xs font-bold ${selected ? "border-care-600 bg-care-50 text-care-900 dark:bg-care-950 dark:text-care-100" : "border-slate-300 dark:border-slate-700"}`}>
+                          <input type="radio" name="activityMode" value={mode} checked={selected}
+                            disabled={mode === "MEAL_RELATIVE" && !activeMeals.length}
+                            onChange={() => selectMode(mode)} />
+                          {mode === "FIXED" ? "ساعت مشخص" : "بر اساس وعده غذایی"}
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {!activeMeals.length && <p className="text-xs">برای زمان‌بندی وعده‌محور، ابتدا یک وعده فعال تعریف کنید.</p>}
+                  {mixedModes && <p className="text-xs leading-6 text-amber-700 dark:text-amber-300">این فعالیت قدیمی ترکیبی است. برای حفظ تنظیمات قبلی نوع زمان‌بندی را تغییر ندهید. برای افزودن نوبت، یک نوع برای همه نوبت‌ها انتخاب کنید.</p>}
+                </fieldset>
                 {formBlocks.map((block, index) => (
                   <TimingBlock
                     key={block.id || `block-${index}`}
@@ -2523,7 +2580,7 @@ export default function AdminSchedulesPage() {
                     index={index}
                     total={formBlocks.length}
                     onRemove={formBlocks.length > 1 ? () => removeFormBlock(index) : undefined}
-                    mealSlots={mealSlots}
+                    mealSlots={activeMeals}
                     timeLabel={formCategory === "medication" ? "ساعت مصرف" : "ساعت اجرا"}
                     extra={
                       formCategory === "medication" && block.timingMode === "FIXED" ? (
@@ -2566,6 +2623,7 @@ export default function AdminSchedulesPage() {
 
                 <button
                   type="button"
+                  disabled={mixedModes}
                   onClick={addFormBlock}
                   className="w-full py-2 rounded-xl border border-dashed border-care-300 dark:border-emerald-800 bg-care-50/60 dark:bg-emerald-950/20 text-care-800 dark:text-emerald-300 text-[11px] font-bold hover:bg-care-100/70 dark:hover:bg-emerald-950/40 transition flex items-center justify-center gap-1.5"
                 >
@@ -2573,7 +2631,7 @@ export default function AdminSchedulesPage() {
                   <span>{formCategory === "medication" ? "افزودن نوبت مصرف دیگر برای این دارو" : "افزودن زمان دیگر"}</span>
                 </button>
                 <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                  هر نوبت یک بلوک مستقل با نحوه زمان‌بندی (ساعت مشخص یا وعده‌محور)، تاریخ شروع، تکرار و تاریخ پایان خودش می‌سازد؛ می‌توانید در یک تسک هم نوبت ساعتی و هم نوبت وعده‌محور داشته باشید. همه نوبت‌ها یک گروه مشترک دارند و با هم ویرایش یا حذف می‌شوند.
+                  تاریخ شروع، پایان و روزهای اجرای هر نوبت جداگانه تنظیم می‌شوند.
                 </p>
               </div>
 
@@ -2606,8 +2664,15 @@ export default function AdminSchedulesPage() {
               <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900/50 text-indigo-950 dark:text-indigo-200 flex items-start gap-2.5">
                 <Sparkles className="w-5 h-5 text-indigo-600 dark:text-indigo-400 flex-shrink-0 mt-0.5" />
                 <div className="text-xs leading-relaxed">
-                  <span className="font-black">پیش‌نمایش برنامه: </span>
-                  <span className="font-bold">{livePreviewSentence}</span>
+                  <h4 className="font-black">خلاصه کلی فعالیت {formTitle && "«" + formTitle + "»"} • {toPersianDigits(summary.length)} نوبت</h4>
+                  <ol className="mt-1 divide-y divide-indigo-200 dark:divide-indigo-800" aria-live="polite">
+                    {summary.map((line, index) => (
+                      <li key={index} className="py-1.5 leading-6">
+                        <strong>نوبت {toPersianDigits(index + 1)} — </strong>{line}
+                        {(formCategory === "medication" ? formBlocks[index].requiresNote : formRequiresNote) && " • گزارش الزامی"}
+                      </li>
+                    ))}
+                  </ol>
                 </div>
               </div>
 
@@ -2687,11 +2752,13 @@ export default function AdminSchedulesPage() {
                 editingMealSlots.map((slot, idx) => (
                   <div
                     key={slot.id || slot.name || `slot-${idx}`}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50"
+                    className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-800/50"
                   >
                     <div className="flex-1 min-w-0">
                       <input
                         type="text"
+                        disabled={savingMealSlots || !!pendingRemoval}
+                        aria-label="عنوان وعده"
                         value={slot.labelFa}
                         placeholder="نام وعده (مثلاً ناهار، چای عصر...)"
                         onChange={(e) => {
@@ -2707,6 +2774,8 @@ export default function AdminSchedulesPage() {
                     <div className="flex items-center gap-2 self-end sm:self-auto">
                       <input
                         type="time"
+                        disabled={savingMealSlots || !!pendingRemoval}
+                        aria-label={`ساعت ${slot.labelFa}`}
                         value={slot.defaultTime}
                         onChange={(e) => {
                           const newTime = e.target.value;
@@ -2720,11 +2789,11 @@ export default function AdminSchedulesPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          if (slot.id) {
-                            setDeletedMealSlotIds((prev) => [...prev, slot.id]);
-                          }
-                          setEditingMealSlots((prev) => prev.filter((_, i) => i !== idx));
+                          if (!slot.id) setEditingMealSlots((prev) => prev.filter((_, i) => i !== idx));
+                          else if (changedSlots.length) showToast("ابتدا تغییرات ذخیره‌نشده را ذخیره یا لغو کنید");
+                          else setPendingRemoval({ id: slot.id, choice: "" });
                         }}
+                        disabled={savingMealSlots || !!pendingRemoval}
                         aria-label="حذف این وعده"
                         className="inline-flex items-center justify-center min-w-11 min-h-11 p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
                         title="حذف این وعده"
@@ -2732,12 +2801,54 @@ export default function AdminSchedulesPage() {
                         <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
+                    <div className="w-full flex flex-wrap gap-3 items-start text-xs leading-6">
+                      <label>
+                        <input type="checkbox" checked={slot.isActive} className="ml-1"
+                          disabled={savingMealSlots || !!pendingRemoval || (slot.isActive && !!slot.dependencies?.length)}
+                          onChange={() => setEditingMealSlots(rows => rows.map((row, i) => i === idx ? {...row, isActive: !row.isActive} : row))} />
+                        فعال
+                      </label>
+                      {!!slot.dependencies?.length && (
+                        <details className="flex-1">
+                          <summary className="cursor-pointer font-bold text-amber-800 dark:text-amber-300">
+                            {toPersianDigits(slot.dependencies.length)} نوبت وابسته
+                            {changedSlots.includes(slot) && " • با ذخیره، برنامه‌های زیر به‌روز می‌شوند"}
+                          </summary>
+                          {slot.dependencies.map(dep => (
+                            <p key={dep.id}>{dep.title} • {toPersianDigits(dep.targetTime)} {dep.isActive ? "" : "(غیرفعال)"}</p>
+                          ))}
+                        </details>
+                      )}
+                    </div>
+                    {pendingRemoval?.id === slot.id && (
+                      <div className="w-full space-y-2 text-xs leading-6">
+                        <p>حذف «{slot.labelFa}» بلافاصله پس از تأیید اعمال می‌شود.</p>
+                        {!!slot.dependencies?.length && (
+                          <select aria-label="تعیین تکلیف نوبت‌های وابسته" value={pendingRemoval.choice}
+                            className="w-full bg-white dark:bg-slate-900 border p-2 rounded-lg"
+                            onChange={e => setPendingRemoval({ id: slot.id, choice: e.target.value })}>
+                            <option value="">برای نوبت‌های وابسته انتخاب کنید</option>
+                            <option value="detach">حفظ ساعت فعلی هر نوبت به‌صورت ثابت</option>
+                            {activeMeals.filter(row => row.id !== slot.id).map(row => (
+                              <option key={row.id} value={row.id}>انتقال به {row.labelFa} ({toPersianDigits(row.defaultTime)}) با حفظ فاصله</option>
+                            ))}
+                          </select>
+                        )}
+                        <div className="flex gap-4">
+                          <button type="button" disabled={savingMealSlots || (!!slot.dependencies?.length && !pendingRemoval.choice)}
+                            className="rounded-xl bg-rose-700 text-white px-3 py-2 disabled:opacity-40"
+                            onClick={() => removeMeal(slot, pendingRemoval.choice)}>تأیید حذف</button>
+                          <button type="button" disabled={savingMealSlots} onClick={() => setPendingRemoval(null)}>لغو حذف</button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ))
               )}
 
               <button
                 type="button"
+                disabled={savingMealSlots || !!pendingRemoval}
                 onClick={() => {
                   const newOrder = editingMealSlots.length + 1;
                   setEditingMealSlots((prev) => [
@@ -2770,7 +2881,7 @@ export default function AdminSchedulesPage() {
               </button>
               <button
                 type="button"
-                disabled={savingMealSlots}
+                disabled={savingMealSlots || !!pendingRemoval || !changedSlots.length}
                 onClick={handleSaveMealSlots}
                 className="min-h-11 px-6 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-md shadow-amber-600/30 transition flex items-center justify-center gap-1.5 disabled:opacity-50"
               >

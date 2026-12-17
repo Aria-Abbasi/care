@@ -80,7 +80,7 @@ export default function ThemeToggle({ className = "", showLabel = false }: Theme
           ? "bg-slate-800 hover:bg-slate-700 text-amber-400 border border-slate-700 shadow-sm"
           : "bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 shadow-sm"
       } ${className}`}
-      title={isDark ? "تغییر به حالت روز" : "تغییر به حالت شب (شیفت شب)"}
+      title={isDark ? "تغییر به حالت روز" : "تغییر به حالت شب"}
       aria-label={isDark ? "حالت روز" : "حالت شب"}
     >
       {isDark ? (
@@ -90,7 +90,7 @@ export default function ThemeToggle({ className = "", showLabel = false }: Theme
       )}
       {showLabel && (
         <span className="text-xs font-bold">
-          {isDark ? "حالت روز" : "شیفت شب"}
+          {isDark ? "حالت روز" : "حالت شب"}
         </span>
       )}
     </button>

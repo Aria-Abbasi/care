@@ -134,7 +134,7 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        return tx.taskLog.create({
+        const created = await tx.taskLog.create({
           data: {
             scheduleId: cleanScheduleId,
             taskTitle: finalTitle,
@@ -149,6 +149,22 @@ export async function POST(request: NextRequest) {
             offScheduleMinutes,
           },
         });
+        // If notes provided, also log to ClinicalNote for comprehensive history
+        if (notes) {
+          await tx.clinicalNote.create({
+            data: {
+              taskLogId: created.id,
+              nurseId: user.id,
+              category: category || (isAdHoc ? "general" : "task_report"),
+              noteText: isAdHoc
+                ? `اقدام موردی: ${rawTitle} - توضیحات: ${notes}`
+                : `گزارش تسک: ${rawTitle} - توضیحات: ${notes}`,
+              createdAt: new Date(),
+            },
+          });
+        }
+
+        return created;
       })
       .catch((error: unknown) => {
         if (error instanceof OutOfStockError) return null;
@@ -157,20 +173,6 @@ export async function POST(request: NextRequest) {
 
     if (!log) {
       return NextResponse.json({ error: OUT_OF_STOCK_MESSAGE }, { status: 409 });
-    }
-
-    // If notes provided, also log to ClinicalNote for comprehensive history
-    if (notes) {
-      await prisma.clinicalNote.create({
-        data: {
-          nurseId: user.id,
-          category: category || (isAdHoc ? "general" : "task_report"),
-          noteText: isAdHoc
-            ? `اقدام موردی: ${rawTitle} - توضیحات: ${notes}`
-            : `گزارش تسک: ${rawTitle} - توضیحات: ${notes}`,
-          createdAt: new Date(),
-        },
-      });
     }
 
     return NextResponse.json({ success: true, log });

@@ -1,0 +1,11 @@
+.git
+.next
+node_modules
+.env*
+.care-backups
+data
+uploads
+public/uploads
+**/*.db*
+*.tsbuildinfo
+*.pem

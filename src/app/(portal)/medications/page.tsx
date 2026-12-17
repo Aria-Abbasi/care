@@ -29,14 +29,6 @@ interface MealSlotItem {
   isActive: boolean;
 }
 
-const DEFAULT_MEAL_SLOTS: MealSlotItem[] = [
-  { id: "1", name: "BREAKFAST", labelFa: "صبحانه", defaultTime: "08:30", order: 1, isActive: true },
-  { id: "2", name: "MORNING_SNACK", labelFa: "میان‌وعده صبح", defaultTime: "10:30", order: 2, isActive: true },
-  { id: "3", name: "LUNCH", labelFa: "ناهار", defaultTime: "13:00", order: 3, isActive: true },
-  { id: "4", name: "AFTERNOON_SNACK", labelFa: "میان‌وعده عصر", defaultTime: "17:00", order: 4, isActive: true },
-  { id: "5", name: "DINNER", labelFa: "شام", defaultTime: "20:30", order: 5, isActive: true },
-];
-
 const MEAL_RELATION_LABELS: Record<string, string> = {
   FASTING: "ناشتا (صبح زود)",
   BEFORE_MEAL: "قبل از غذا",
@@ -61,12 +53,6 @@ interface ScheduleItem {
   daysOfWeek?: string | null;
   rulesJson?: string | null;
   isActive?: boolean;
-}
-
-// The shared helper needs a slot list; fall back to the built-in meal times
-// until /api/admin/meal-slots answers.
-function effectiveMealSlots(slotsList: MealSlotItem[]): MealSlotItem[] {
-  return slotsList.length > 0 ? slotsList : DEFAULT_MEAL_SLOTS;
 }
 
 /** Trim whitespace and stray wrapping quotes from imported prescription notes. */
@@ -278,6 +264,13 @@ export default function AdminMedicationsPage() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("care-meals");
+    channel.onmessage = () => { void fetchMealSlots(); void fetchMeds(); };
+    return () => channel.close();
+  }, [fetchMealSlots, fetchMeds]);
 
   useEffect(() => {
     fetch("/api/auth/me")
@@ -1787,7 +1780,7 @@ export default function AdminMedicationsPage() {
           activeRx?.schedules && activeRx.schedules.length > 0
             ? activeRx.schedules
             : detailsMed.schedules || [];
-        const slotsForSummary = effectiveMealSlots(mealSlots);
+        const slotsForSummary = mealSlots;
 
         return (
           <div
@@ -1902,7 +1895,7 @@ export default function AdminMedicationsPage() {
                                       {mealTimed && (
                                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[10px] font-black">
                                           <Utensils className="w-2.5 h-2.5" />
-                                          وعده‌محور
+                                          وعده‌محور • ساعت {toPersianDigits(sc.targetTime)}
                                         </span>
                                       )}
                                       {mealRelLabel && (

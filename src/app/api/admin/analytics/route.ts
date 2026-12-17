@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { timerHistory } from "@/lib/photoHistory";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { getTehranTodayStart, formatJalaliDate, formatJalaliTime, toPersianDigits, TEHRAN_TZ, tehranMoment } from "@/lib/jalali";
@@ -9,7 +10,7 @@ export async function GET(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    if (user.role !== "ADMIN") {
+    if (user.role !== "ADMIN" && user.role !== "VIEWER") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -135,7 +136,7 @@ export async function GET(request: NextRequest) {
     const dvtByDay: { [day: string]: { jalaliDate: string; totalMinutes: number } } = {};
     dvtLogs.forEach((d) => {
       const dayKey = tehranMoment(d.recordedAt).format("YYYY-MM-DD");
-      const mins = Math.round((d.valueNum || 0) / 60);
+      const mins = (d.valueNum || 0) / 60;
       if (!dvtByDay[dayKey]) {
         dvtByDay[dayKey] = {
           jalaliDate: toPersianDigits(tehranMoment(d.recordedAt).locale("fa").format("jMM/jDD")),
@@ -144,7 +145,7 @@ export async function GET(request: NextRequest) {
       }
       dvtByDay[dayKey].totalMinutes += mins;
     });
-    const dvtChart = Object.values(dvtByDay).slice(-14);
+    const dvtChart = Object.values(dvtByDay).slice(-14).map(day => ({ ...day, totalMinutes: Math.round(day.totalMinutes) }));
 
     // DVT Circumference measurements
     const dvtMeasurements = vitals
@@ -157,21 +158,39 @@ export async function GET(request: NextRequest) {
       }));
 
     // 6. Comparative Clinical Photos
+    const report = searchParams.get("report") === "1";
     const clinicalPhotos = await prisma.clinicalNote.findMany({
       where: {
         photoUrl: { not: null },
-        createdAt: { lte: now },
+        deletedAt: null,
+        createdAt: { gte: report ? startDate : undefined, lte: now },
       },
       orderBy: { createdAt: "desc" },
       take: 8,
       select: {
         id: true,
         category: true,
+        legSide: true,
+        timerId: true,
         noteText: true,
         photoUrl: true,
         createdAt: true,
       },
     });
+
+    const events = await timerHistory(report
+      ? { createdAt: { gte: startDate, lte: now } }
+      : { timerId: { in: clinicalPhotos.flatMap(n => n.timerId ? [n.timerId] : []) } });
+    const byTimer = new Map(events.slice().reverse().map(e => [e.timerId, e]));
+    const photos = report ? await prisma.clinicalNote.findMany({
+      where: { timerId: { in: events.map(e => e.timerId) }, deletedAt: null },
+      select: { timerId: true, photoUrl: true },
+    }) : [];
+    const urls = new Map(photos.map(n => [n.timerId, n.photoUrl]));
+    const timerEvents = report ? events.map(e => ({
+      ...e,
+      photoUrl: urls.get(e.timerId) ?? null,
+    })) : undefined;
 
     // 7. Laxative timeline & bowel reactions
     const bowelTimeline = vitals
@@ -240,16 +259,20 @@ export async function GET(request: NextRequest) {
         glucoseAvg,
         glucoseSpikesCount,
         glucoseHypoCount,
-        totalDvtMinutes: dvtLogs.reduce((s, d) => s + Math.round((d.valueNum || 0) / 60), 0),
+        totalDvtMinutes: Math.round(dvtLogs.reduce((s, d) => s + (d.valueNum || 0), 0) / 60),
       },
       fluidBalanceChart,
       glucoseChart,
       dvtChart,
       dvtMeasurements,
       bowelTimeline,
-      clinicalPhotos,
+      timerEvents,
+      clinicalPhotos: clinicalPhotos.map(n => ({
+        ...n,
+        execution: n.timerId ? byTimer.get(n.timerId) : null,
+      })),
       medicationPurchases,
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("Analytics API error:", error);
     return NextResponse.json({ error: "Failed to load analytics" }, { status: 500 });

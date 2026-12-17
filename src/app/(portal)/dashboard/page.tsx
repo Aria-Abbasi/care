@@ -1,5 +1,6 @@
 "use client";
 
+import { TimerDetails, legLabel, type TimerRecord } from "@/components/admin/TimerRecord";
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line,
@@ -80,6 +81,8 @@ interface AnalyticsData {
     laxative?: string;
   }>;
   clinicalPhotos: Array<{
+    execution?: TimerRecord;
+    legSide?: string;
     id: string;
     category: string;
     noteText: string;
@@ -112,7 +115,13 @@ export default function AdminDashboardPage() {
   const analyticsReqIdRef = useRef(0);
   const archiveAbortRef = useRef<AbortController | null>(null);
   const archiveReqIdRef = useRef(0);
+  const [zoom, setZoom] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [userRole, setUserRole] = useState<string | null>(null);
   const [selectedPhoto, setSelectedPhoto] = useState<{
+    id: string;
+    execution?: TimerRecord;
+    legSide?: string;
     url: string;
     category?: string;
     date?: string;
@@ -127,7 +136,10 @@ export default function AdminDashboardPage() {
   const [archivePage, setArchivePage] = useState(1);
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const [archiveData, setArchiveData] = useState<{
-    photos: Array<{
+    deleted?: Array<{id: string; createdAt: string; deletedAt: string; deleteReason: string; deletedBy: string; nurseName: string}>;
+    photos?: Array<{
+      execution?: TimerRecord;
+      legSide?: string;
       id: string;
       category: string;
       noteText: string | null;
@@ -163,7 +175,11 @@ export default function AdminDashboardPage() {
         page: String(page),
         limit: "12",
       });
-      if (category && category !== "all") {
+      if (category === "deleted") {
+        params.set("deleted", "1");
+      } else if (["left", "right", "both"].includes(category)) {
+        params.set("legSide", category);
+      } else if (category && category !== "all") {
         params.set("category", category);
       }
       const res = await fetch(`/api/admin/clinical-photos?${params.toString()}`, {
@@ -192,6 +208,12 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     setIsMounted(true);
+    fetch("/api/auth/me")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.user?.role) setUserRole(json.user.role);
+      })
+      .catch(() => {});
   }, []);
 
   // Modal UX: Esc closes the topmost overlay (lightbox before archive) and the
@@ -255,6 +277,34 @@ export default function AdminDashboardPage() {
       analyticsAbortRef.current?.abort();
     };
   }, [fetchAnalytics]);
+
+  useEffect(() => { setZoom(false); }, [selectedPhoto]);
+
+  async function removePhoto() {
+    if (!selectedPhoto || deleting) return;
+    const reason = window.prompt("دلیل حذف از آرشیو را وارد کنید. فایل و سابقهٔ حذف نگهداری می‌شوند.");
+    if (!reason?.trim() || !window.confirm("این تصویر از دسترس کاربران خارج شود؟")) return;
+    setDeleting(true);
+    try {
+      const res = await fetch("/api/admin/clinical-photos", {
+        method: "DELETE", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: selectedPhoto.id, reason }),
+      });
+      if (!res.ok) {
+        window.alert((await res.json()).error || "حذف انجام نشد.");
+        return;
+      }
+      setSelectedPhoto(prev => prev?.id === selectedPhoto.id ? null : prev);
+      setData(prev => prev && ({ ...prev, clinicalPhotos: prev.clinicalPhotos.filter(p => p.id !== selectedPhoto.id) }));
+      setArchiveData(null);
+      if (isArchiveOpen) void fetchArchivePhotos(archiveData?.photos?.length === 1 ? Math.max(1, archivePage - 1) : archivePage, archiveCategory);
+      void fetchAnalytics();
+    } catch {
+      window.alert("ارتباط با سرور برقرار نشد.");
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   const bowelHours = data?.kpi?.hoursSinceLastBowel ?? null;
   // Defensive: null/0 hours without any bowel record means "not recorded", never "0 hours ago".
@@ -457,18 +507,18 @@ export default function AdminDashboardPage() {
         <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
           <div>
             <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-              مجموع بالا بردن پای راست ({range === "today" ? "امروز" : range === "7d" ? "۷ روزه" : range === "30d" ? "۳۰ روزه" : "کل سوابق"})
+              مجموع زمان مراقبت پاها ({range === "today" ? "امروز" : range === "7d" ? "۷ روزه" : range === "30d" ? "۳۰ روزه" : "کل سوابق"})
             </span>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-3xl font-black text-teal-700 dark:text-teal-400 font-mono">
-                {hasDvtData && data ? toPersianDigits(Math.round(data.kpi.totalDvtMinutes / 60)) : data ? "—" : pendingText}
+                {hasDvtData && data ? toPersianDigits(data.kpi.totalDvtMinutes) : data ? "—" : pendingText}
               </span>
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-400">ساعت در این دوره</span>
+              <span className="text-xs font-bold text-slate-600 dark:text-slate-400">دقیقه در این دوره</span>
             </div>
           </div>
           <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
-            <span className="text-slate-500 dark:text-slate-400">هدف توصیه شده:</span>
-            <span className="font-bold text-teal-800 dark:text-teal-300">حداقل ۲ ساعت در روز</span>
+            <span className="text-slate-500 dark:text-slate-400">مبنای جمع</span>
+            <span className="font-bold text-teal-800 dark:text-teal-300">زمان هر پا جداگانه محاسبه می‌شود</span>
           </div>
         </div>
       </div>
@@ -626,7 +676,7 @@ export default function AdminDashboardPage() {
         <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
           <h2 className="text-base font-black text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-4 pb-3 border-b border-slate-100 dark:border-slate-800">
             <Clock className="w-5 h-5 text-teal-600 dark:text-teal-400" />
-            <span>پایش ساعات بالا بردن پای راست (DVT)</span>
+            <span>پایش دقایق بالا بردن پاها (DVT)</span>
           </h2>
 
           <div className="h-64 w-full" dir="ltr">
@@ -737,7 +787,7 @@ export default function AdminDashboardPage() {
                 key={photo.id}
                 onClick={() =>
                   setSelectedPhoto({
-                    url: photo.photoUrl,
+                    id: photo.id, legSide: photo.legSide, execution: photo.execution, url: photo.photoUrl,
                     category: photo.category,
                     date: formatJalaliDateTime(photo.createdAt),
                     note: photo.noteText,
@@ -763,7 +813,7 @@ export default function AdminDashboardPage() {
                 <div className="p-2.5 bg-white dark:bg-slate-800">
                   <div className="text-[11px] font-black text-slate-900 dark:text-slate-100 truncate">
                     {photo.category === "dvt_leg"
-                      ? "عکس پای راست / DVT"
+                      ? legLabel(photo.legSide)
                       : photo.category === "skin_wound"
                       ? "زخم یا قرمزی پوست"
                       : photo.category === "nails"
@@ -854,7 +904,11 @@ export default function AdminDashboardPage() {
               </span>
               {[
                 { id: "all", label: "همه تصاویر" },
-                { id: "dvt_leg", label: "عکس پای راست / DVT" },
+                { id: "dvt_leg", label: "همهٔ تصاویر DVT" },
+                { id: "right", label: "پای راست" },
+                { id: "left", label: "پای چپ" },
+                { id: "both", label: "هر دو پا" },
+                ...(userRole === "ADMIN" ? [{ id: "deleted", label: "تاریخچهٔ حذف" }] : []),
                 { id: "skin_wound", label: "زخم یا قرمزی پوست" },
                 { id: "nails", label: "ناخن‌ها و اندام‌ها" },
                 { id: "incident", label: "رویداد / درد" },
@@ -863,6 +917,7 @@ export default function AdminDashboardPage() {
                   key={cat.id}
                   type="button"
                   onClick={() => {
+                    setArchiveData(null);
                     setArchiveCategory(cat.id);
                     fetchArchivePhotos(1, cat.id);
                   }}
@@ -897,6 +952,16 @@ export default function AdminDashboardPage() {
                   <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
                   <span className="text-xs font-medium">در حال بارگذاری تصاویر آرشیو...</span>
                 </div>
+              ) : archiveData?.deleted?.length ? (
+                <ul className="divide-y text-xs leading-7">
+                  {archiveData.deleted.map(d => (
+                    <li key={d.id} className="py-2 break-words">
+                      <b>حذف توسط {d.deletedBy} · {formatJalaliDateTime(d.deletedAt)}</b>
+                      <p>ثبت توسط {d.nurseName} · {formatJalaliDateTime(d.createdAt)}</p>
+                      <p>علت حذف — {d.deleteReason}</p>
+                    </li>
+                  ))}
+                </ul>
               ) : archiveData?.photos && archiveData.photos.length > 0 ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
                   {archiveData.photos.map((photo) => (
@@ -904,7 +969,7 @@ export default function AdminDashboardPage() {
                       key={photo.id}
                       onClick={() =>
                         setSelectedPhoto({
-                          url: photo.photoUrl,
+                          id: photo.id, legSide: photo.legSide, execution: photo.execution, url: photo.photoUrl,
                           category: photo.category,
                           date: formatJalaliDateTime(photo.createdAt),
                           note: photo.noteText || undefined,
@@ -931,7 +996,7 @@ export default function AdminDashboardPage() {
                         )}
                         <span className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded-lg text-[10px] font-black bg-slate-950/75 backdrop-blur-sm text-white">
                           {photo.category === "dvt_leg"
-                            ? "DVT پای راست"
+                            ? legLabel(photo.legSide)
                             : photo.category === "skin_wound"
                             ? "زخم / قرمزی"
                             : photo.category === "nails"
@@ -1007,9 +1072,9 @@ export default function AdminDashboardPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="max-w-3xl w-full bg-white dark:bg-slate-900 rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col max-h-[90vh]"
+            className="max-w-3xl w-full bg-white dark:bg-slate-900 rounded-3xl overflow-auto border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col max-h-[90vh]"
           >
-            <div className="relative bg-black flex items-center justify-center p-2 min-h-[300px] max-h-[70vh] overflow-hidden">
+            <div className="relative bg-black p-2 shrink-0 max-h-[60vh] overflow-auto">
               {failedPhotoUrls[selectedPhoto.url] ? (
                 <div className="h-64 w-full flex flex-col items-center justify-center gap-2 text-slate-400">
                   <ImageIcon className="w-8 h-8" />
@@ -1020,7 +1085,8 @@ export default function AdminDashboardPage() {
                   src={selectedPhoto.url}
                   alt={selectedPhoto.note || "بزرگنمایی تصویر بالینی"}
                   onError={() => markPhotoFailed(selectedPhoto.url)}
-                  className="w-full h-auto max-h-[68vh] object-contain"
+                  onClick={() => setZoom(!zoom)}
+                  className={zoom ? "w-[200%] max-w-none h-auto cursor-zoom-out" : "w-full h-auto max-h-[56vh] object-contain cursor-zoom-in"}
                 />
               )}
               <button
@@ -1032,12 +1098,18 @@ export default function AdminDashboardPage() {
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <div className="flex justify-between px-4 gap-3 text-xs font-bold">
+              <button className="min-h-11" onClick={() => setZoom(!zoom)}>{zoom ? "اندازهٔ اصلی" : "بزرگ‌نمایی"}</button>
+              {userRole === "ADMIN" && (
+                <button className="min-h-11 text-rose-600 dark:text-rose-400" disabled={deleting} onClick={removePhoto}>حذف از آرشیو</button>
+              )}
+            </div>
             <div className="p-4 bg-white dark:bg-slate-900 flex items-center justify-between border-t border-slate-100 dark:border-slate-800">
               <div>
                 {selectedPhoto.category && (
                   <span className="inline-block px-2.5 py-0.5 rounded-lg text-xs font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 mb-1">
                     {selectedPhoto.category === "dvt_leg"
-                      ? "عکس پای راست / DVT"
+                      ? legLabel(selectedPhoto.legSide)
                       : selectedPhoto.category === "skin_wound"
                       ? "زخم یا قرمزی پوست"
                       : selectedPhoto.category === "nails"
@@ -1051,6 +1123,7 @@ export default function AdminDashboardPage() {
                     {selectedPhoto.nurse && ` • ثبت توسط: ${selectedPhoto.nurse}`}
                   </div>
                 )}
+                {selectedPhoto.execution && <TimerDetails event={selectedPhoto.execution} />}
                 {selectedPhoto.note && (
                   <p className="text-xs text-slate-800 dark:text-slate-200 font-medium mt-1">
                     {selectedPhoto.note}

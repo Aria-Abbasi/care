@@ -34,6 +34,7 @@ import { GET as getClinicalPhotos } from "../src/app/api/admin/clinical-photos/r
 import { GET as getAnalytics } from "../src/app/api/admin/analytics/route";
 import { formatFileSize } from "../src/lib/imageCompression";
 
+if (!process.env.DATABASE_URL?.startsWith("file:/tmp/care-tests.")) throw new Error("Run npm test with an isolated DB");
 let passed = 0;
 let failed = 0;
 
@@ -129,7 +130,8 @@ async function runTests() {
   assert(verified !== null && verified.username === "nurse_test" && verified.role === "NURSE", "JWT token verification");
 
   // Middleware /login redirect tests
-  const adminToken = await signToken({ id: "admin_test_id", username: "admin_test", fullName: "ادمین تست", role: "ADMIN" });
+  const adminFixture = await prisma.user.findFirstOrThrow({ where: { role: "ADMIN" } });
+  const adminToken = await signToken({ id: adminFixture.id, username: adminFixture.username, fullName: adminFixture.fullName, role: "ADMIN" });
   const anonReq = new NextRequest("http://localhost:3000/login");
   const anonRes = await middleware(anonReq);
   assert(anonRes.headers.get("location") === null, "Unauthenticated user visiting /login is not redirected");
@@ -689,7 +691,7 @@ async function runTests() {
       schedules: [
         {
           title: "آسپرین ۸۰ تست نوبت‌ها (صبح ناشتا)",
-          targetTime: "07:30",
+          targetTime: "07:30", timingMode: "MEAL_RELATIVE", mealSlot: "BREAKFAST", mealOffsetRelation: "AFTER", mealOffsetMinutes: 30,
           mealRelation: "FASTING",
           daysOfWeek: "شنبه,دوشنبه,چهارشنبه",
           intervalUnit: "DAYS",
@@ -740,10 +742,10 @@ async function runTests() {
   const fixedSched = foundMed1.schedules.find((s: any) => s.mealRelation === "FASTING");
   assert(
     Boolean(fixedSched && fixedSched.targetTime === "07:30" && fixedSched.daysOfWeek === "شنبه,دوشنبه,چهارشنبه" && fixedSched.requiresNote === true),
-    "Fixed schedule preserved targetTime (07:30), daysOfWeek, and requiresNote"
+    "Breakfast schedule resolved targetTime (07:30), daysOfWeek, and requiresNote"
   );
 
-  const mealSched = foundMed1.schedules.find((s: any) => s.rulesJson && s.rulesJson.includes("MEAL_RELATIVE"));
+  const mealSched = foundMed1.schedules.find((s: any) => s.rulesJson && s.rulesJson.includes("LUNCH"));
   assert(
     Boolean(mealSched && mealSched.rulesJson.includes("LUNCH") && mealSched.daysOfWeek === "ALL"),
     "Meal-relative schedule preserved rulesJson with LUNCH and timingMode"
@@ -789,7 +791,7 @@ async function runTests() {
       schedules: [
         {
           title: "آسپرین نوبت صبح ویرایش‌شده",
-          targetTime: "08:15",
+          targetTime: "08:15", timingMode: "MEAL_RELATIVE", mealSlot: "BREAKFAST", mealOffsetRelation: "AFTER", mealOffsetMinutes: 75,
           mealRelation: "AFTER_MEAL",
           daysOfWeek: "جمعه",
           intervalUnit: "DAYS",
@@ -1798,7 +1800,7 @@ async function runTests() {
       method: "POST",
       headers: { "Content-Type": "application/json", cookie: `care_token=${sec13NurseToken}` },
       body: JSON.stringify({
-        action: "START",
+        action: "START", emergencyReason: "آزمایش حالت اضطراری",
         scheduleId: farDvtSched.id,
         taskTitle: farDvtSched.title,
         occurrenceTime: farTime,
@@ -1810,7 +1812,7 @@ async function runTests() {
     new NextRequest("http://localhost:3000/api/nurse/dvt-timer", {
       method: "POST",
       headers: { "Content-Type": "application/json", cookie: `care_token=${sec13NurseToken}` },
-      body: JSON.stringify({ action: "STOP" }),
+      body: JSON.stringify({ action: "STOP", timerId: (await dvtStartRes.json()).timer.id }),
     })
   );
   assert(dvtStopRes.status === 200, "POST /api/nurse/dvt-timer STOP creates TaskLog with occurrenceTime");

@@ -27,7 +27,7 @@ const MEAL_TAGS = [
   "random",
 ];
 const BOWEL_GRADES = ["partial", "1_plus", "2_plus", "3_plus", "normal"];
-const DVT_TIMER_TYPES = ["dvt_care", "dvt_timer"];
+
 const MAX_DVT_SECONDS = 4 * 60 * 60;
 
 function formatDuration(totalSeconds: number): string {
@@ -162,98 +162,86 @@ export async function POST(request: NextRequest) {
       num = toFiniteNumber(valueNum);
     }
 
-    const vital = await prisma.vitalLog.create({
-      data: {
-        nurseId: user.id,
-        recordedAt: new Date(),
-        type,
-        valueNum: num,
-        valueText: typeof valueText === "string" && valueText.trim() ? valueText.trim() : null,
-        systolic: sys,
-        diastolic: dia,
-        mealTag: mealTag || null,
-        bowelGrade: finalBowelGrade,
-        laxativeGiven: typeof laxativeGiven === "string" && laxativeGiven.trim() ? laxativeGiven.trim() : null,
-        extraData: extraData ? JSON.stringify(extraData) : null,
-      },
-    });
+    const result = await prisma.$transaction(async tx => {
+      const vital = await tx.vitalLog.create({
+        data: {
+          nurseId: user.id,
+          recordedAt: new Date(),
+          type,
+          valueNum: num,
+          valueText: typeof valueText === "string" && valueText.trim() ? valueText.trim() : null,
+          systolic: sys,
+          diastolic: dia,
+          mealTag: mealTag || null,
+          bowelGrade: finalBowelGrade,
+          laxativeGiven: typeof laxativeGiven === "string" && laxativeGiven.trim() ? laxativeGiven.trim() : null,
+          extraData: extraData ? JSON.stringify(extraData) : null,
+        },
+      });
 
-    const cleanScheduleId =
-      scheduleId !== undefined && scheduleId !== null && String(scheduleId).trim()
-        ? String(scheduleId).split("_")[0]
-        : null;
-    let valueSummary = "";
-    if (type === "blood_sugar") valueSummary = `قند خون: ${num} mg/dL${mealTag ? ` (${mealTag})` : ""}`;
-    else if (type === "blood_pressure") valueSummary = `فشار خون: ${sys}/${dia} mmHg`;
-    else if (type === "water_intake") valueSummary = `مصرف مایعات: ${num} cc`;
-    else if (type === "dvt_timer") valueSummary = `مراقبت DVT: ${formatDuration(num as number)} بالا بردن پا`;
-    else if (type === "urine_output") valueSummary = `تخلیه ادرار: ${num} cc${valueText ? ` (${valueText})` : ""}`;
-    else if (type === "bowel_movement")
-      valueSummary = `کارکرد روده: ${finalBowelGrade || "طبیعی"}${laxativeGiven ? ` (ملین: ${laxativeGiven})` : ""}`;
-    else if (type === "laxative") valueSummary = `مصرف ملین: ${laxativeGiven || "داروی ملین"}`;
-    else if (type === "weight") valueSummary = `وزن: ${num} kg`;
+      const cleanScheduleId =
+        scheduleId !== undefined && scheduleId !== null && String(scheduleId).trim()
+          ? String(scheduleId).split("_")[0]
+          : null;
+      let valueSummary = "";
+      if (type === "blood_sugar") valueSummary = `قند خون: ${num} mg/dL${mealTag ? ` (${mealTag})` : ""}`;
+      else if (type === "blood_pressure") valueSummary = `فشار خون: ${sys}/${dia} mmHg`;
+      else if (type === "water_intake") valueSummary = `مصرف مایعات: ${num} cc`;
+      else if (type === "dvt_timer") valueSummary = `مراقبت DVT: ${formatDuration(num as number)} بالا بردن پا`;
+      else if (type === "urine_output") valueSummary = `تخلیه ادرار: ${num} cc${valueText ? ` (${valueText})` : ""}`;
+      else if (type === "bowel_movement")
+        valueSummary = `کارکرد روده: ${finalBowelGrade || "طبیعی"}${laxativeGiven ? ` (ملین: ${laxativeGiven})` : ""}`;
+      else if (type === "laxative") valueSummary = `مصرف ملین: ${laxativeGiven || "داروی ملین"}`;
+      else if (type === "weight") valueSummary = `وزن: ${num} kg`;
 
-    const defaultTitles: Record<string, string> = {
-      blood_sugar: "ثبت قند خون",
-      blood_pressure: "ثبت فشار خون",
-      water_intake: "مصرف آب و مایعات",
-      urine_output: "تخلیه ادرار",
-      dvt_timer: "مراقبت DVT و بالا بردن پا",
-      bowel_movement: "کنترل اجابت مزاج (کارکرد روده)",
-      laxative: "مصرف داروی ملین",
-      weight: "ثبت وزن",
-      mobility: "ثبت تحرک",
-      food_log: "ثبت دریافت غذا",
-    };
-    const finalTaskTitle =
-      typeof taskTitle === "string" && taskTitle.trim()
-        ? taskTitle.trim()
-        : defaultTitles[type] || "ثبت بالینی پای تخت";
+      const defaultTitles: Record<string, string> = {
+        blood_sugar: "ثبت قند خون",
+        blood_pressure: "ثبت فشار خون",
+        water_intake: "مصرف آب و مایعات",
+        urine_output: "تخلیه ادرار",
+        dvt_timer: "مراقبت DVT و بالا بردن پا",
+        bowel_movement: "کنترل اجابت مزاج (کارکرد روده)",
+        laxative: "مصرف داروی ملین",
+        weight: "ثبت وزن",
+        mobility: "ثبت تحرک",
+        food_log: "ثبت دریافت غذا",
+      };
+      const finalTaskTitle =
+        typeof taskTitle === "string" && taskTitle.trim()
+          ? taskTitle.trim()
+          : defaultTitles[type] || "ثبت بالینی پای تخت";
 
-    const taskLog = await prisma.taskLog.create({
-      data: {
-        scheduleId: cleanScheduleId,
-        taskTitle: finalTaskTitle,
-        nurseId: user.id,
-        status: "DONE",
-        notes: valueSummary || valueText || null,
-        completedAt: new Date(),
-        occurrenceTime: cleanOccurrenceTime,
-        templateId:
-          templateId !== undefined && templateId !== null && String(templateId).trim()
-            ? String(templateId).trim()
-            : null,
-      },
-    });
+      const taskLog = await tx.taskLog.create({
+        data: {
+          scheduleId: cleanScheduleId,
+          taskTitle: finalTaskTitle,
+          nurseId: user.id,
+          status: "DONE",
+          notes: valueSummary || valueText || null,
+          completedAt: new Date(),
+          occurrenceTime: cleanOccurrenceTime,
+          templateId:
+            templateId !== undefined && templateId !== null && String(templateId).trim()
+              ? String(templateId).trim()
+              : null,
+        },
+      });
 
-    // Unambiguously link taskLogId inside VitalLog extraData
-    try {
-      let extraObj: Record<string, any> = {};
-      if (extraData) {
-        extraObj = typeof extraData === "object" ? { ...extraData } : JSON.parse(extraData);
+      let metadata = extraData;
+      if (typeof metadata === "string") {
+        try { metadata = JSON.parse(metadata); } catch { metadata = { text: metadata }; }
       }
-      extraObj.taskLogId = taskLog.id;
-      if (cleanScheduleId) extraObj.scheduleId = cleanScheduleId;
-      if (templateId) extraObj.adhocTemplateId = String(templateId);
-      if (category) extraObj.adhocCategory = String(category);
-
-      await prisma.vitalLog.update({
+      const linked = await tx.vitalLog.update({
         where: { id: vital.id },
-        data: { extraData: JSON.stringify(extraObj) },
+        data: { extraData: JSON.stringify({
+          ...(metadata && typeof metadata === "object" ? metadata : {}),
+          taskLogId: taskLog.id, scheduleId: cleanScheduleId || undefined,
+          adhocTemplateId: templateId || undefined, adhocCategory: category || undefined,
+        }) },
       });
-    } catch {
-      // Ignore serialization error if any
-    }
-
-    // A terminal DVT vital log means the nurse's own DVT timer is finished;
-    // only that nurse's timer is cleared (never another nurse's running timer).
-    if (type === "dvt_timer") {
-      await prisma.activeTimer.deleteMany({
-        where: { nurseId: user.id, timerType: { in: DVT_TIMER_TYPES } },
-      });
-    }
-
-    return NextResponse.json({ success: true, vital, taskLog });
+      return { vital: linked, taskLog };
+    });
+    return NextResponse.json({ success: true, ...result });
   } catch (error) {
     console.error("Vital log error:", error);
     return NextResponse.json({ error: "Failed to log vitals" }, { status: 500 });

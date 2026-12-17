@@ -8,7 +8,7 @@ import type { AuthUser } from "@/lib/auth";
 
 // Must match the middleware rule: internal path, not protocol-relative, not /login
 function safeRedirectPath(from: string | null): string | null {
-  if (!from) return null;
+  if (!from || /[\\\x00-\x1f]/.test(from)) return null;
   if (!from.startsWith("/") || from.startsWith("//") || from.startsWith("/login")) {
     return null;
   }

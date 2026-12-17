@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Clock, Repeat, Sparkles, Trash2, Utensils } from "lucide-react";
+import { Clock, Repeat, Sparkles, Trash2, Utensils } from "lucide-react";
 import { toPersianDigits } from "@/lib/jalali";
 import JalaliDatePicker from "@/components/JalaliDatePicker";
 import {
@@ -12,17 +12,8 @@ import {
   type MealSlotLike,
   type ScheduleIntervalUnit,
   type ScheduleTimingBlock,
-  type ScheduleTimingMode,
+  findMealSlot,
 } from "@/lib/scheduleForm";
-
-/** Built-in meal times used until the admin meal-slot list is available. */
-const FALLBACK_MEAL_SLOTS: MealSlotLike[] = [
-  { name: "BREAKFAST", labelFa: "صبحانه", defaultTime: "08:30" },
-  { name: "MORNING_SNACK", labelFa: "میان‌وعده صبح", defaultTime: "10:30" },
-  { name: "LUNCH", labelFa: "ناهار", defaultTime: "13:00" },
-  { name: "AFTERNOON_SNACK", labelFa: "میان‌وعده عصر", defaultTime: "17:00" },
-  { name: "DINNER", labelFa: "شام", defaultTime: "20:30" },
-];
 
 const MEAL_RELATION_OPTIONS: Array<{ id: MealRelationDirection; label: string }> = [
   { id: "AFTER", label: "بعد از" },
@@ -51,15 +42,7 @@ export interface TimingBlockProps {
   disabled?: boolean;
 }
 
-/**
- * Shared per-block timing editor.
- *
- * Both the schedules page form and the medication activity modal render one
- * TimingBlock per clock time. Every block owns its own timing mode (fixed clock
- * time or meal-relative), its own meal fields, its own time, custom-only start
- * date, interval and optional end date, plus the active weekdays. Because the
- * mode lives on the block, one form can mix fixed and meal-based blocks.
- */
+/** Timing editor for one slot. The parent controls the activity mode. */
 export function TimingBlock({
   value,
   onChange,
@@ -75,9 +58,9 @@ export function TimingBlock({
 }: TimingBlockProps) {
   const blockNumber = toPersianDigits(index + 1);
   const canRemove = Boolean(onRemove) && (allowEmpty || total > 1);
-  const availableMealSlots = mealSlots.length > 0 ? mealSlots : FALLBACK_MEAL_SLOTS;
+  const availableMealSlots = mealSlots;
   const mealRelative = value.timingMode === "MEAL_RELATIVE";
-  const resolvedMealSlot = resolveMealSlotName(value.mealSlot, availableMealSlots);
+  const resolvedMealSlot = findMealSlot(value.mealSlot, availableMealSlots)?.name || "";
   const mealComputation = computeMealRelativeTargetTime(
     resolvedMealSlot,
     value.mealOffsetRelation,
@@ -85,10 +68,11 @@ export function TimingBlock({
     value.mealOffsetMinutes,
     availableMealSlots
   );
-  const displayedTime = mealRelative ? mealComputation.time : value.targetTime;
+  const displayedTime = mealRelative ? mealComputation.time || "—" : value.targetTime;
   // One shared one-line description, rendered under every block in both forms.
-  const blockSummary = formatBlockSummary({
+  const blockSummary = mealRelative && !resolvedMealSlot ? "یک وعده فعال انتخاب کنید" : formatBlockSummary({
     ...value,
+    ...(mealRelative ? { repeatMode: "RECURRING", intervalUnit: "DAYS", intervalValue: 1 } : {}),
     mealSlot: resolvedMealSlot,
     mealSlots: availableMealSlots,
   });
@@ -105,17 +89,6 @@ export function TimingBlock({
       availableMealSlots
     );
     onChange({ ...patch, mealSlot: nextMealSlot, targetTime: time });
-  }
-
-  function changeTimingMode(mode: ScheduleTimingMode) {
-    if (mode === value.timingMode) return;
-    if (mode === "MEAL_RELATIVE") {
-      // Switching to meal-relative derives this block's own clock time and
-      // reconciles mealSlot against the active meal-slot list.
-      onChange({ timingMode: mode, mealSlot: resolvedMealSlot, targetTime: mealComputation.time });
-      return;
-    }
-    onChange({ timingMode: mode });
   }
 
   return (
@@ -146,113 +119,7 @@ export function TimingBlock({
         )}
       </div>
 
-      {/* This block's own timing mode: unmistakably mutually exclusive radio cards */}
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <span className="text-[11px] font-black text-slate-700 dark:text-slate-200">
-            روش زمان‌بندی این نوبت (فقط یکی را انتخاب کنید):
-          </span>
-          <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500">
-            {mealRelative ? "حالت فعال: وعده‌محور" : "حالت فعال: ساعت مشخص"}
-          </span>
-        </div>
-
-        <div
-          role="radiogroup"
-          aria-label={`نحوه زمان‌بندی نوبت ${blockNumber}`}
-          className="grid grid-cols-1 sm:grid-cols-2 gap-2"
-        >
-          <button
-            type="button"
-            role="radio"
-            aria-checked={!mealRelative}
-            disabled={disabled}
-            onClick={() => changeTimingMode("FIXED")}
-            className={`relative text-right p-3 rounded-2xl border-2 transition flex items-start gap-2.5 disabled:opacity-40 ${
-              !mealRelative
-                ? "border-indigo-500 dark:border-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/40 shadow-sm ring-2 ring-indigo-500/20"
-                : "border-slate-200 dark:border-slate-700/80 bg-slate-50/60 dark:bg-slate-800/40 opacity-65 hover:opacity-100 hover:border-slate-300 dark:hover:border-slate-600"
-            }`}
-          >
-            <span
-              className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
-                !mealRelative
-                  ? "border-indigo-600 bg-indigo-600 text-white"
-                  : "border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900"
-              }`}
-            >
-              {!mealRelative && <Check className="w-2.5 h-2.5 stroke-[3.5]" />}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-1.5">
-                <span
-                  className={`text-xs font-black flex items-center gap-1.5 ${
-                    !mealRelative
-                      ? "text-indigo-950 dark:text-indigo-100"
-                      : "text-slate-600 dark:text-slate-300"
-                  }`}
-                >
-                  <Clock className="w-3.5 h-3.5 shrink-0" />
-                  <span>بر اساس ساعت مشخص</span>
-                </span>
-                {!mealRelative && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[9px] font-black shrink-0">
-                    انتخاب‌شده
-                  </span>
-                )}
-              </div>
-              <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                اجرا در یک ساعت ثابت دلخواه (مثلاً ۰۸:۰۰)
-              </p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mealRelative}
-            disabled={disabled}
-            onClick={() => changeTimingMode("MEAL_RELATIVE")}
-            className={`relative text-right p-3 rounded-2xl border-2 transition flex items-start gap-2.5 disabled:opacity-40 ${
-              mealRelative
-                ? "border-emerald-500 dark:border-emerald-400 bg-emerald-50/80 dark:bg-emerald-950/40 shadow-sm ring-2 ring-emerald-500/20"
-                : "border-slate-200 dark:border-slate-700/80 bg-slate-50/60 dark:bg-slate-800/40 opacity-65 hover:opacity-100 hover:border-slate-300 dark:hover:border-slate-600"
-            }`}
-          >
-            <span
-              className={`mt-0.5 w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
-                mealRelative
-                  ? "border-emerald-600 bg-emerald-600 text-white"
-                  : "border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900"
-              }`}
-            >
-              {mealRelative && <Check className="w-2.5 h-2.5 stroke-[3.5]" />}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-1.5">
-                <span
-                  className={`text-xs font-black flex items-center gap-1.5 ${
-                    mealRelative
-                      ? "text-emerald-950 dark:text-emerald-100"
-                      : "text-slate-600 dark:text-slate-300"
-                  }`}
-                >
-                  <Utensils className="w-3.5 h-3.5 shrink-0" />
-                  <span>بر اساس وعده غذایی</span>
-                </span>
-                {mealRelative && (
-                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white text-[9px] font-black shrink-0">
-                    انتخاب‌شده
-                  </span>
-                )}
-              </div>
-              <p className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                محاسبه خودکار ساعت نسبت به صبحانه، ناهار یا شام
-              </p>
-            </div>
-          </button>
-        </div>
-
         {/* Active timing configuration panel: shows ONLY the active mode's controls */}
         {mealRelative ? (
           <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300/80 dark:border-emerald-800 space-y-2.5">
@@ -277,6 +144,7 @@ export function TimingBlock({
                   onChange={(e) => changeMealFields({ mealSlot: e.target.value })}
                   className="w-full px-2.5 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-care-500 disabled:opacity-50"
                 >
+                  {!resolvedMealSlot && <option value="" disabled>وعده فعال را انتخاب کنید</option>}
                   {availableMealSlots.map((ms) => (
                     <option key={ms.name} value={ms.name}>
                       {ms.labelFa || ms.name} (پایه: {toPersianDigits(ms.defaultTime || "--:--")})
@@ -323,7 +191,7 @@ export function TimingBlock({
                   onChange={(e) => changeMealFields({ mealOffsetHours: Number(e.target.value) })}
                   className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-50"
                 >
-                  {[0, 1, 2, 3, 4].map((h) => (
+                  {Array.from({ length: 24 }, (_, i) => i).map((h) => (
                     <option key={h} value={h}>
                       {toPersianDigits(h)} ساعت
                     </option>
@@ -336,7 +204,7 @@ export function TimingBlock({
                   onChange={(e) => changeMealFields({ mealOffsetMinutes: Number(e.target.value) })}
                   className="px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 disabled:opacity-50"
                 >
-                  {[0, 15, 30, 45].map((m) => (
+                  {Array.from({ length: 60 }, (_, i) => i).map((m) => (
                     <option key={m} value={m}>
                       {toPersianDigits(m)} دقیقه
                     </option>

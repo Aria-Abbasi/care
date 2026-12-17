@@ -54,8 +54,8 @@ export async function POST(request: NextRequest) {
       id: user.id,
       username: user.username,
       fullName: user.fullName,
-      role: user.role as "ADMIN" | "NURSE",
-    });
+      role: user.role as "ADMIN" | "NURSE" | "VIEWER",
+    }, user.updatedAt);
 
     const response = NextResponse.json({
       success: true,

@@ -21,8 +21,7 @@ export type ScheduleIntervalPayloadUnit = ScheduleIntervalUnit | "ONCE";
 export type ScheduleRepeatMode = "RECURRING" | "ONCE";
 
 /**
- * How one timing block obtains its clock time. Each block owns its own mode,
- * so a single group may mix fixed-time blocks with meal-relative blocks.
+ * Shared by new activity blocks, stored per row for legacy mixed groups.
  */
 export type ScheduleTimingMode = "FIXED" | "MEAL_RELATIVE";
 
@@ -132,8 +131,7 @@ export function findMealSlot(
 /**
  * Canonicalize a mealSlot name against the available slots list so the form's
  * `<select>` value, computed time, and persisted `rulesJson.mealSlot` always
- * refer to the exact same slot. Falls back to the first available slot when the
- * requested slot does not exist in `slotsList`.
+ * refer to the exact same slot. Never substitute another meal for a missing one.
  */
 export function resolveMealSlotName(
   slotName: string | null | undefined,
@@ -141,8 +139,7 @@ export function resolveMealSlotName(
 ): string {
   const matched = findMealSlot(slotName, slotsList);
   if (matched) return matched.name;
-  if (slotsList.length > 0) return slotsList[0].name;
-  return String(slotName || "").trim() || "LUNCH";
+  return String(slotName || "").trim();
 }
 
 // Helper to compute meal-relative target time (clock time + readable label).
@@ -153,9 +150,8 @@ export function computeMealRelativeTargetTime(
   offsetMinutes: number,
   slotsList: MealSlotLike[]
 ): { time: string; label: string } {
-  const slot =
-    findMealSlot(slotName, slotsList) ?? (slotsList.length > 0 ? slotsList[0] : undefined);
-  const baseTime = slot?.defaultTime || "12:30";
+  const slot = findMealSlot(slotName, slotsList);
+  const baseTime = slot?.defaultTime || "00:00";
   const [bH, bM] = baseTime.split(":").map(Number);
   const totalOffsetMin = offsetHours * 60 + offsetMinutes;
   let totalMin = (bH || 0) * 60 + (bM || 0);
@@ -178,7 +174,7 @@ export function computeMealRelativeTargetTime(
   else if (relation === "BEFORE") offsetDesc += "قبل از ";
 
   const label = relation === "WITH" ? `همراه با ${slotLabel}` : `${offsetDesc}${slotLabel}`;
-  return { time: timeStr, label };
+  return { time: slot?.defaultTime ? timeStr : "", label };
 }
 
 /** Parsed stored `rulesJson` of a meal-relative block. */
@@ -236,7 +232,7 @@ export function mealTimingRulesFromBlock(
 ): string | null {
   if (block.timingMode !== "MEAL_RELATIVE") return null;
   const resolvedMealSlot = resolveMealSlotName(block.mealSlot, mealSlots);
-  const offsetMinutes = Math.max(
+  const offsetMinutes = block.mealOffsetRelation === "WITH" ? 0 : Math.max(
     0,
     Math.round(block.mealOffsetHours * 60 + block.mealOffsetMinutes)
   );
@@ -621,6 +617,44 @@ export function timingBlockToPayload(
     daysOfWeek: resolveDaysOfWeek(block.selectedDays),
     rulesJson: mealTimingRulesFromBlock(block, mealSlots),
   };
+}
+
+/** Convert all slots only when the user explicitly chooses an activity mode. */
+export function changeActivityMode<T extends ScheduleTimingBlock>(
+  blocks: T[],
+  mode: ScheduleTimingMode,
+  slots: MealSlotLike[]
+): T[] {
+  return blocks.map((block, index) => {
+    if (block.timingMode === mode) return block;
+    if (mode === "FIXED") {
+      const targetTime = computeMealRelativeTargetTime(
+        block.mealSlot, block.mealOffsetRelation, block.mealOffsetHours, block.mealOffsetMinutes, slots
+      ).time || block.targetTime;
+      return { ...block, timingMode: mode, targetTime };
+    }
+    const mealSlot = slots[index % slots.length]?.name || "";
+    const targetTime = computeMealRelativeTargetTime(
+      mealSlot, block.mealOffsetRelation, block.mealOffsetHours, block.mealOffsetMinutes, slots
+    ).time;
+    return { ...block, timingMode: mode, mealSlot, targetTime };
+  });
+}
+
+/** Summarize the effective payload, including every slot and its start date. */
+export function activitySummary(blocks: ScheduleTimingBlock[], slots: MealSlotLike[]) {
+  return blocks.map((block) => {
+    if (!block.startDate || !block.selectedDays.length || (block.endDate && block.endDate < block.startDate))
+      return "تاریخ و روزهای اجرا را بررسی کنید";
+    if (block.timingMode === "MEAL_RELATIVE" && !findMealSlot(block.mealSlot, slots))
+      return "وعده در دسترس نیست، یک وعده فعال انتخاب کنید";
+    if (block.timingMode === "FIXED" && !SCHEDULE_TIME_REGEX.test(block.targetTime))
+      return "ساعت اجرا را وارد کنید";
+    const payload = timingBlockToPayload(block, slots);
+    const start = payload.intervalUnit === "ONCE" ? "" : "از " + formatJalaliDate(payload.startDate) + " • ";
+    const clock = payload.rulesJson ? " • ساعت " + payload.targetTime : "";
+    return toPersianDigits(start + formatBlockSummary({ ...payload, mealSlots: slots }) + clock);
+  });
 }
 
 /** Fields read by `formatBlockSummary`; a form block and a stored row both fit. */

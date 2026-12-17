@@ -89,7 +89,7 @@ export async function PUT(request: NextRequest) {
     });
 
     // B) Fallback: match by detectedVitalType within 15 minutes
-    if (!relatedVital && detectedVitalType) {
+    if (!relatedVital && !taskLog.timerId && detectedVitalType) {
       const logTime = new Date(taskLog.completedAt).getTime();
       const minTime = new Date(logTime - 15 * 60 * 1000);
       const maxTime = new Date(logTime + 15 * 60 * 1000);
@@ -98,6 +98,7 @@ export async function PUT(request: NextRequest) {
         where: {
           nurseId: taskLog.nurseId,
           type: detectedVitalType,
+          extraData: null,
           recordedAt: { gte: minTime, lte: maxTime },
         },
         orderBy: { recordedAt: "desc" },
@@ -106,7 +107,7 @@ export async function PUT(request: NextRequest) {
 
     // C) Fallback: same Tehran calendar day and same nurse, closest in time.
     //    Never borrows another nurse's vital or crosses the Tehran day boundary.
-    if (!relatedVital && detectedVitalType) {
+    if (!relatedVital && !taskLog.timerId && detectedVitalType) {
       const startOfDay = tehranMoment(taskLog.completedAt).startOf("day").toDate();
       const endOfDay = tehranMoment(taskLog.completedAt).endOf("day").toDate();
 
@@ -114,6 +115,7 @@ export async function PUT(request: NextRequest) {
         where: {
           nurseId: taskLog.nurseId,
           type: detectedVitalType,
+          extraData: null,
           recordedAt: { gte: startOfDay, lte: endOfDay },
         },
       });
@@ -127,121 +129,136 @@ export async function PUT(request: NextRequest) {
       }
     }
 
-    const userCleanNote = cleanUserNote(notes);
-    let updatedSummary = userCleanNote || notes || null;
-
-    if (relatedVital) {
-      const updateData: any = {};
-      if (valueNum !== undefined && valueNum !== null && !isNaN(Number(valueNum))) {
-        updateData.valueNum = Number(valueNum);
-      }
-      if (valueText !== undefined) updateData.valueText = valueText;
-      if (systolic !== undefined && systolic !== null && !isNaN(Number(systolic))) {
-        updateData.systolic = Number(systolic);
-      }
-      if (diastolic !== undefined && diastolic !== null && !isNaN(Number(diastolic))) {
-        updateData.diastolic = Number(diastolic);
-      }
-
-      await prisma.vitalLog.update({
-        where: { id: relatedVital.id },
-        data: updateData,
-      });
-
-      // Update formatted note summary for task card display
-      const finalNum = updateData.valueNum ?? relatedVital.valueNum;
-      const finalSys = updateData.systolic ?? relatedVital.systolic;
-      const finalDia = updateData.diastolic ?? relatedVital.diastolic;
-
-      const noteSuffix = userCleanNote ? ` - ${userCleanNote}` : "";
-      if (relatedVital.type === "blood_sugar") {
-        updatedSummary = `قند خون: ${finalNum} mg/dL${noteSuffix}`;
-      } else if (relatedVital.type === "blood_pressure") {
-        updatedSummary = `فشار خون: ${finalSys}/${finalDia} mmHg${noteSuffix}`;
-      } else if (relatedVital.type === "water_intake") {
-        updatedSummary = `مصرف مایعات: ${finalNum} cc${noteSuffix}`;
-      } else if (relatedVital.type === "urine_output") {
-        updatedSummary = `تخلیه ادرار: ${finalNum} cc${noteSuffix}`;
-      } else if (relatedVital.type === "dvt_timer") {
-        const totalSec = Math.max(0, Math.min(Math.round(Number(finalNum) || 0), 4 * 60 * 60));
-        const minutes = Math.floor(totalSec / 60);
-        const seconds = totalSec % 60;
-        const durStr =
-          minutes > 0 && seconds > 0
-            ? `${minutes} دقیقه و ${seconds} ثانیه`
-            : minutes > 0
-            ? `${minutes} دقیقه`
-            : `${seconds} ثانیه`;
-        updatedSummary = `مراقبت DVT: ${durStr} بالا بردن پا${noteSuffix}`;
-      }
-    } else if (detectedVitalType && (valueNum !== undefined || systolic !== undefined)) {
-      // Vital log didn't exist yet, create it linked to this taskLog so future edits and aggregations are 100% accurate
-      const finalNum = valueNum !== undefined && valueNum !== null && !isNaN(Number(valueNum)) ? Number(valueNum) : null;
-      const finalSys = systolic !== undefined && systolic !== null && !isNaN(Number(systolic)) ? Number(systolic) : null;
-      const finalDia = diastolic !== undefined && diastolic !== null && !isNaN(Number(diastolic)) ? Number(diastolic) : null;
-
-      await prisma.vitalLog.create({
-        data: {
-          nurseId: taskLog.nurseId,
-          recordedAt: taskLog.completedAt,
-          type: detectedVitalType,
-          valueNum: finalNum,
-          valueText: valueText || null,
-          systolic: finalSys,
-          diastolic: finalDia,
-          extraData: JSON.stringify({ taskLogId: taskLog.id }),
-        },
-      });
-
-      const noteSuffix = userCleanNote ? ` - ${userCleanNote}` : "";
-      if (detectedVitalType === "blood_sugar") {
-        updatedSummary = `قند خون: ${finalNum} mg/dL${noteSuffix}`;
-      } else if (detectedVitalType === "blood_pressure") {
-        updatedSummary = `فشار خون: ${finalSys}/${finalDia} mmHg${noteSuffix}`;
-      } else if (detectedVitalType === "water_intake") {
-        updatedSummary = `مصرف مایعات: ${finalNum} cc${noteSuffix}`;
-      } else if (detectedVitalType === "urine_output") {
-        updatedSummary = `تخلیه ادرار: ${finalNum} cc${noteSuffix}`;
-      }
+    if (taskLog.timerId && (!relatedVital || (valueNum != null &&
+        (!Number.isInteger(Number(valueNum)) || Number(valueNum) < 1 || Number(valueNum) > 14400)))) {
+      return NextResponse.json({ error: "مدت یا ارتباط تایمر نامعتبر است." }, { status: 400 });
     }
+    const updatedLog = await prisma.$transaction(async tx => {
+      const userCleanNote = cleanUserNote(notes);
+      let updatedSummary = userCleanNote || notes || null;
 
-    // 2. Update taskLog notes
-    const updatedLog = await prisma.taskLog.update({
-      where: { id: taskLog.id },
-      data: {
-        notes: updatedSummary !== undefined ? updatedSummary : taskLog.notes,
-      },
-    });
+      if (relatedVital) {
+        const updateData: any = {};
+        if (valueNum !== undefined && valueNum !== null && !isNaN(Number(valueNum))) {
+          updateData.valueNum = Number(valueNum);
+        }
+        if (valueText !== undefined) updateData.valueText = valueText;
+        if (systolic !== undefined && systolic !== null && !isNaN(Number(systolic))) {
+          updateData.systolic = Number(systolic);
+        }
+        if (diastolic !== undefined && diastolic !== null && !isNaN(Number(diastolic))) {
+          updateData.diastolic = Number(diastolic);
+        }
 
-    // 3. Update only the clinical note generated for this exact completion
-    //    (exact generated prefix, same nurse, same 15-min window) so unrelated
-    //    notes are never rewritten.
-    if (userCleanNote) {
-      const logTime = new Date(taskLog.completedAt).getTime();
-      const isAdhocNote = taskLog.taskTitle.startsWith("[موردی]");
-      const rawTitle = isAdhocNote
-        ? taskLog.taskTitle.replace(/^\[موردی\]\s*/, "").trim()
-        : taskLog.taskTitle;
-      const notePrefixes = isAdhocNote
-        ? [`اقدام موردی: ${rawTitle} -`, `گزارش تسک: ${taskLog.taskTitle} -`, `گزارش تسک: ${rawTitle} -`]
-        : [`گزارش تسک: ${rawTitle} -`];
-      const noteLabel = isAdhocNote ? "اقدام موردی" : "گزارش تسک";
+        if (taskLog.timerId) {
+          const duration = Number(valueNum ?? taskLog.durationSeconds);
+          updateData.valueNum = duration;
+          updateData.valueText = [Math.floor(duration / 60) && Math.floor(duration / 60) + " دقیقه",
+            duration % 60 && duration % 60 + " ثانیه"].filter(Boolean).join(" و ");
+        }
+        await tx.vitalLog.update({
+          where: { id: relatedVital.id },
+          data: updateData,
+        });
 
-      await prisma.clinicalNote.updateMany({
-        where: {
-          nurseId: taskLog.nurseId,
-          createdAt: {
-            gte: new Date(logTime - 15 * 60 * 1000),
-            lte: new Date(logTime + 15 * 60 * 1000),
+        // Update formatted note summary for task card display
+        const finalNum = updateData.valueNum ?? relatedVital.valueNum;
+        const finalSys = updateData.systolic ?? relatedVital.systolic;
+        const finalDia = updateData.diastolic ?? relatedVital.diastolic;
+
+        const noteSuffix = userCleanNote ? ` - ${userCleanNote}` : "";
+        if (relatedVital.type === "blood_sugar") {
+          updatedSummary = `قند خون: ${finalNum} mg/dL${noteSuffix}`;
+        } else if (relatedVital.type === "blood_pressure") {
+          updatedSummary = `فشار خون: ${finalSys}/${finalDia} mmHg${noteSuffix}`;
+        } else if (relatedVital.type === "water_intake") {
+          updatedSummary = `مصرف مایعات: ${finalNum} cc${noteSuffix}`;
+        } else if (relatedVital.type === "urine_output") {
+          updatedSummary = `تخلیه ادرار: ${finalNum} cc${noteSuffix}`;
+        } else if (relatedVital.type === "dvt_timer") {
+          const totalSec = Math.max(0, Math.min(Math.round(Number(finalNum) || 0), 4 * 60 * 60));
+          const minutes = Math.floor(totalSec / 60);
+          const seconds = totalSec % 60;
+          const durStr =
+            minutes > 0 && seconds > 0
+              ? `${minutes} دقیقه و ${seconds} ثانیه`
+              : minutes > 0
+              ? `${minutes} دقیقه`
+              : `${seconds} ثانیه`;
+          updatedSummary = `مراقبت DVT: ${durStr} بالا بردن پا${taskLog.legSide === "left" ? "ی چپ" : taskLog.legSide === "right" ? "ی راست" : ""}${noteSuffix}`;
+        }
+      } else if (detectedVitalType && (valueNum !== undefined || systolic !== undefined)) {
+        // Vital log didn't exist yet, create it linked to this taskLog so future edits and aggregations are 100% accurate
+        const finalNum = valueNum !== undefined && valueNum !== null && !isNaN(Number(valueNum)) ? Number(valueNum) : null;
+        const finalSys = systolic !== undefined && systolic !== null && !isNaN(Number(systolic)) ? Number(systolic) : null;
+        const finalDia = diastolic !== undefined && diastolic !== null && !isNaN(Number(diastolic)) ? Number(diastolic) : null;
+
+        await tx.vitalLog.create({
+          data: {
+            nurseId: taskLog.nurseId,
+            recordedAt: taskLog.completedAt,
+            type: detectedVitalType,
+            valueNum: finalNum,
+            valueText: valueText || null,
+            systolic: finalSys,
+            diastolic: finalDia,
+            extraData: JSON.stringify({ taskLogId: taskLog.id }),
           },
-          OR: notePrefixes.map((prefix) => ({ noteText: { startsWith: prefix } })),
-        },
+        });
+
+        const noteSuffix = userCleanNote ? ` - ${userCleanNote}` : "";
+        if (detectedVitalType === "blood_sugar") {
+          updatedSummary = `قند خون: ${finalNum} mg/dL${noteSuffix}`;
+        } else if (detectedVitalType === "blood_pressure") {
+          updatedSummary = `فشار خون: ${finalSys}/${finalDia} mmHg${noteSuffix}`;
+        } else if (detectedVitalType === "water_intake") {
+          updatedSummary = `مصرف مایعات: ${finalNum} cc${noteSuffix}`;
+        } else if (detectedVitalType === "urine_output") {
+          updatedSummary = `تخلیه ادرار: ${finalNum} cc${noteSuffix}`;
+        }
+      }
+
+      // 2. Update taskLog notes
+      const updatedLog = await tx.taskLog.update({
+        where: { id: taskLog.id },
         data: {
-          noteText: `${noteLabel}: ${rawTitle} - توضیحات: ${userCleanNote}`,
+          ...(taskLog.timerId && valueNum != null ? { durationSeconds: Number(valueNum) } : {}),
+          notes: updatedSummary !== undefined ? updatedSummary : taskLog.notes,
         },
       });
-    }
 
+      // 3. Update only the clinical note generated for this exact completion
+      //    (exact generated prefix, same nurse, same 15-min window) so unrelated
+      //    notes are never rewritten.
+      if (userCleanNote) {
+        const logTime = new Date(taskLog.completedAt).getTime();
+        const isAdhocNote = taskLog.taskTitle.startsWith("[موردی]");
+        const rawTitle = isAdhocNote
+          ? taskLog.taskTitle.replace(/^\[موردی\]\s*/, "").trim()
+          : taskLog.taskTitle;
+        const notePrefixes = isAdhocNote
+          ? [`اقدام موردی: ${rawTitle} -`, `گزارش تسک: ${taskLog.taskTitle} -`, `گزارش تسک: ${rawTitle} -`]
+          : [`گزارش تسک: ${rawTitle} -`];
+        const noteLabel = isAdhocNote ? "اقدام موردی" : "گزارش تسک";
+
+        await tx.clinicalNote.updateMany({
+          where: {
+            nurseId: taskLog.nurseId,
+            deletedAt: null, photoUrl: null, timerId: null,
+            OR: [{ taskLogId: taskLog.id }, { taskLogId: null, createdAt: {
+              gte: new Date(logTime - 15 * 60 * 1000),
+              lte: new Date(logTime + 15 * 60 * 1000),
+            },
+            OR: notePrefixes.map((prefix) => ({ noteText: { startsWith: prefix } })), }],
+          },
+          data: {
+            noteText: `${noteLabel}: ${rawTitle} - توضیحات: ${userCleanNote}`,
+          },
+        });
+      }
+
+      return updatedLog;
+    });
     return NextResponse.json({
       success: true,
       message: "گزارش تسک با موفقیت به‌روزرسانی شد",

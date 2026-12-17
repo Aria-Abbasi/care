@@ -1,254 +1,170 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma, type ActiveTimer } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { getUserFromRequest } from "@/lib/auth";
+import { getUserFromRequest, type AuthUser } from "@/lib/auth";
+import { DVT_TYPES, REVIEW_SECONDS, listTimers, secondsSince, serializeTimer } from "@/lib/timers";
+import { tehranMoment } from "@/lib/jalali";
 
-// ActiveTimer rows have historically been stored with both "dvt_care" and
-// "dvt_timer"; both are accepted on read/cleanup, and "dvt_care" stays the
-// canonical timerType written for new timers.
-const DVT_TIMER_TYPES = ["dvt_care", "dvt_timer"];
-const CANONICAL_TIMER_TYPE = "dvt_care";
-// A leg-elevation care session cannot realistically run for more than 4 hours.
-const MAX_DVT_SECONDS = 4 * 60 * 60;
-const MAX_TITLE_LENGTH = 200;
-
-function formatDuration(totalSeconds: number): string {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (minutes > 0 && seconds > 0) return `${minutes} دقیقه و ${seconds} ثانیه`;
-  if (minutes > 0) return `${minutes} دقیقه`;
-  return `${seconds} ثانیه`;
+class TimerError extends Error {
+  constructor(message: string, readonly status = 400) { super(message); }
 }
 
-function elapsedSecondsFor(startTime: Date, cap = MAX_DVT_SECONDS): number {
-  const raw = Math.floor((Date.now() - new Date(startTime).getTime()) / 1000);
-  return Math.max(0, Math.min(raw, cap));
-}
-
-function isStaleTimer(startTime: Date): boolean {
-  return Date.now() - new Date(startTime).getTime() > MAX_DVT_SECONDS * 1000;
-}
-
-function serializeTimer(timer: {
-  id: string;
-  timerType: string;
-  startTime: Date;
-  scheduleId: string | null;
-  taskTitle: string | null;
-  nurseId: string | null;
-}) {
-  return {
-    id: timer.id,
-    timerType: timer.timerType,
-    startTime: timer.startTime.toISOString(),
-    scheduleId: timer.scheduleId,
-    taskTitle: timer.taskTitle,
-    nurseId: timer.nurseId,
-    elapsedSeconds: elapsedSecondsFor(timer.startTime),
-  };
-}
-
-// Only this nurse's timer is visible or manageable (no cross-nurse takeover).
-async function findNurseTimer(nurseId: string) {
-  return prisma.activeTimer.findFirst({
-    where: { nurseId, timerType: { in: DVT_TIMER_TYPES } },
-    orderBy: { createdAt: "desc" },
-  });
+function failure(error: unknown) {
+  if (error instanceof TimerError) return NextResponse.json({ error: error.message }, { status: error.status });
+  if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) {
+    return NextResponse.json({ error: "وضعیت تایمر تغییر کرده است؛ دوباره بررسی کنید" }, { status: 409 });
+  }
+  console.error("Timer operation failed", error instanceof Error ? error.name : "unknown");
+  return NextResponse.json({ error: "خطای پردازش تایمر" }, { status: 500 });
 }
 
 export async function GET(request: NextRequest) {
   try {
-    const user = await getUserFromRequest(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const timer = await findNurseTimer(user.id);
-
-    if (!timer) {
-      return NextResponse.json({ active: false, timer: null });
-    }
-
-    // A stale timer (older than the 4h cap) is dropped instead of being
-    // reported as running forever.
-    if (isStaleTimer(timer.startTime)) {
-      await prisma.activeTimer.deleteMany({ where: { id: timer.id, nurseId: user.id } });
-      return NextResponse.json({ active: false, timer: null });
-    }
-
+    if (!await getUserFromRequest(request)) throw new TimerError("ورود الزامی است", 401);
+    const timers = await listTimers();
     return NextResponse.json({
-      active: true,
-      timer: serializeTimer(timer),
-    });
-  } catch (error) {
-    console.error("GET dvt-timer error:", error);
-    return NextResponse.json({ error: "Failed to fetch dvt timer" }, { status: 500 });
+      timers, serverTime: new Date().toISOString(), active: !!timers.length, timer: timers[0] ?? null,
+    }, { headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) { return failure(error); }
+}
+
+function field(value: unknown, length = 200) {
+  if (value == null) return null;
+  if (typeof value !== "string" || value.trim().length > length) throw new TimerError("مقدار نامعتبر است");
+  return value.trim() || null;
+}
+
+function event(timer: ActiveTimer, actorId: string, action: "START" | "STOP" | "CANCEL") {
+  const { id, nurseId, startTime, taskTitle, scheduleId, templateId, occurrenceTime, photoNoteId, emergencyReason } = timer;
+  return {
+    timerId: id, starterId: nurseId, startedAt: startTime, actorId, action,
+    taskTitle, scheduleId, templateId, occurrenceTime, photoNoteId, emergencyReason, legSide: timer.legSide ?? "right",
+  };
+}
+
+async function start(body: Record<string, unknown>, user: AuthUser) {
+  const photoNoteId = field(body.photoNoteId);
+  const emergencyReason = field(body.emergencyReason, 500);
+  if (!!photoNoteId === !!emergencyReason) throw new TimerError("عکس پا یا دلیل شروع اضطراری را ثبت کنید");
+  const legSide = body.legSide ?? "right";
+  if (legSide !== "right" && legSide !== "left") throw new TimerError("سمت پا نامعتبر است");
+  const scheduleId = field(body.scheduleId);
+  const templateId = field(body.templateId);
+  const occurrenceTime = field(body.occurrenceTime, 5);
+  if (scheduleId && templateId) throw new TimerError("منبع فعالیت نامعتبر است");
+  if ((scheduleId && !occurrenceTime) || (occurrenceTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(occurrenceTime))) {
+    throw new TimerError("ساعت نوبت نامعتبر است");
   }
+  const taskTitle = field(body.taskTitle) || (legSide === "left" ? "مراقبت DVT پای چپ" : "مراقبت DVT پای راست");
+  const today = tehranMoment().startOf("day").toDate();
+  const occurrenceKey = JSON.stringify(scheduleId
+    ? ["schedule", scheduleId, today, occurrenceTime, legSide]
+    : templateId ? ["template", templateId, legSide] : ["manual", taskTitle, legSide]);
+
+  const timer = await prisma.$transaction(async tx => {
+    if (scheduleId || templateId) {
+      const source = scheduleId
+        ? await tx.schedule.findUnique({ where: { id: scheduleId } })
+        : await tx.adhocSuggestion.findUnique({ where: { id: templateId! } });
+      if (!source?.isActive || ![source.category, source.vitalType, "itemType" in source && source.itemType]
+        .some(v => typeof v === "string" && DVT_TYPES.includes(v))) {
+        throw new TimerError("فعالیت مراقبت پا یافت نشد", 404);
+      }
+    }
+    if (scheduleId && await tx.taskLog.findFirst({ where: {
+      scheduleId, occurrenceTime, status: "DONE", legSide, startedAt: { gte: today },
+    } })) throw new TimerError("این نوبت قبلاً ثبت شده است", 409);
+    if (await tx.activeTimer.findUnique({ where: { occurrenceKey } })) {
+      throw new TimerError("تایمر این فعالیت در حال اجراست", 409);
+    }
+    // Legacy rows lack an occurrence key and correspond to the right leg.
+    if (legSide === "right" && !templateId && await tx.activeTimer.findFirst({ where: {
+      occurrenceKey: null, timerType: { in: DVT_TYPES }, scheduleId,
+      ...(scheduleId ? { startTime: { gte: today }, OR: [{ occurrenceTime }, { occurrenceTime: null }] } : { taskTitle }),
+    } })) throw new TimerError("تایمر این فعالیت در حال اجراست", 409);
+
+    const row = await tx.activeTimer.create({ data: {
+      timerType: "dvt_care", nurseId: user.id, startTime: new Date(), occurrenceKey,
+      scheduleId, templateId, taskTitle, occurrenceTime, legSide, photoNoteId, emergencyReason,
+    } });
+    let photoUrl = null;
+    if (photoNoteId) {
+      const claimed = await tx.clinicalNote.updateMany({
+        where: {
+          id: photoNoteId, category: "dvt_leg", nurseId: user.id, photoUrl: { not: null },
+          deletedAt: null, timerId: null, taskLogId: null, OR: [{ legSide }, { legSide: null }],
+        },
+        data: { timerId: row.id, legSide },
+      });
+      if (!claimed.count) throw new TimerError("تصویر در دسترس نیست یا قبلاً استفاده شده است", 409);
+      photoUrl = (await tx.clinicalNote.findUniqueOrThrow({ where: { id: photoNoteId } })).photoUrl;
+    }
+    await tx.timerEvent.create({ data: event(row, user.id, "START") });
+    return serializeTimer(row, user.fullName, photoUrl);
+  });
+  return NextResponse.json({ success: true, active: true, timer });
+}
+
+function duration(seconds: number) {
+  const m = Math.floor(seconds / 60), s = seconds % 60;
+  return [m && m + " دقیقه", s && s + " ثانیه"].filter(Boolean).join(" و ");
+}
+
+async function finish(body: Record<string, unknown>, user: AuthUser) {
+  const id = field(body.timerId);
+  if (!id) throw new TimerError("انتخاب تایمر ضروری است");
+  const result = await prisma.$transaction(async tx => {
+    const timer = await tx.activeTimer.findFirst({ where: { id, timerType: { in: DVT_TYPES } } });
+    if (!timer) throw new TimerError("تایمر دیگر فعال نیست", 409);
+    // Delete and append history in the same transaction. Validation errors roll back both.
+    const deleted = await tx.activeTimer.deleteMany({ where: { id } });
+    if (deleted.count !== 1) throw new TimerError("تایمر دیگر فعال نیست", 409);
+    if (body.action === "CANCEL") {
+      await tx.timerEvent.create({ data: event(timer, user.id, "CANCEL") });
+      return {};
+    }
+
+    let elapsedSeconds = Math.max(1, secondsSince(timer.startTime));
+    if (elapsedSeconds > REVIEW_SECONDS) {
+      const value = body.confirmedSeconds;
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > REVIEW_SECONDS) {
+        throw new TimerError("مدت واقعی تایمر را تا سقف چهار ساعت تأیید کنید", 409);
+      }
+      elapsedSeconds = value;
+    }
+    const durationStr = duration(elapsedSeconds);
+    const legSide = timer.legSide ?? "right";
+    const now = new Date();
+    const schedule = timer.scheduleId && await tx.schedule.findUnique({ where: { id: timer.scheduleId } });
+    const taskLog = await tx.taskLog.create({ data: {
+      timerId: timer.id, startedById: timer.nurseId, startedAt: timer.startTime, durationSeconds: elapsedSeconds,
+      emergencyReason: timer.emergencyReason, legSide, scheduleId: schedule ? schedule.id : null,
+      taskTitle: timer.taskTitle || "مراقبت DVT", nurseId: user.id, status: "DONE",
+      notes: "مراقبت DVT: " + durationStr + (legSide === "left" ? " بالا بردن پای چپ" : " بالا بردن پای راست"),
+      completedAt: now, occurrenceTime: timer.occurrenceTime, templateId: timer.templateId,
+    } });
+    const vital = await tx.vitalLog.create({ data: {
+      nurseId: user.id, recordedAt: now, type: "dvt_timer", valueNum: elapsedSeconds, valueText: durationStr,
+      extraData: JSON.stringify({ timerId: id, taskLogId: taskLog.id, legSide, startedById: timer.nurseId }),
+    } });
+    if (timer.photoNoteId) {
+      await tx.clinicalNote.update({ where: { timerId: id }, data: { taskLogId: taskLog.id } });
+    }
+    await tx.timerEvent.create({ data: {
+      ...event(timer, user.id, "STOP"), taskLogId: taskLog.id, vitalLogId: vital.id, durationSeconds: elapsedSeconds,
+    } });
+    return { elapsedSeconds, durationStr, vital, taskLog };
+  });
+  return NextResponse.json({ success: true, timerId: id, ...result });
 }
 
 export async function POST(request: NextRequest) {
   try {
     const user = await getUserFromRequest(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    let body: Record<string, unknown>;
-    try {
-      body = await request.json();
-    } catch {
-      return NextResponse.json({ error: "بدنه درخواست نامعتبر است" }, { status: 400 });
-    }
-
-    const { action, scheduleId, taskTitle, occurrenceTime } = body;
-
-    if (typeof action !== "string" || !["START", "STOP", "CANCEL"].includes(action)) {
-      return NextResponse.json({ error: "عملیات تایمر نامعتبر است" }, { status: 400 });
-    }
-
-    const rawOccurrenceTime =
-      typeof occurrenceTime === "string" ? occurrenceTime.trim() : "";
-    if (rawOccurrenceTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawOccurrenceTime)) {
-      return NextResponse.json(
-        { error: "ساعت نوبت انتخاب‌شده نامعتبر است — قالب درست HH:mm است" },
-        { status: 400 }
-      );
-    }
-    const cleanOccurrenceTime = rawOccurrenceTime || null;
-
-    if (
-      scheduleId !== undefined &&
-      scheduleId !== null &&
-      typeof scheduleId !== "string" &&
-      typeof scheduleId !== "number"
-    ) {
-      return NextResponse.json({ error: "شناسه تسک نامعتبر است" }, { status: 400 });
-    }
-
-    if (
-      taskTitle !== undefined &&
-      taskTitle !== null &&
-      (typeof taskTitle !== "string" || taskTitle.trim().length > MAX_TITLE_LENGTH)
-    ) {
-      return NextResponse.json({ error: "عنوان تایمر نامعتبر است" }, { status: 400 });
-    }
-
-    if (action === "START") {
-      const existing = await findNurseTimer(user.id);
-
-      if (existing && !isStaleTimer(existing.startTime)) {
-        // Never silently delete another active timer: the caller must stop it.
-        return NextResponse.json(
-          {
-            error: "یک تایمر DVT فعال دیگر برای شما در حال اجراست؛ ابتدا آن را پایان دهید",
-            active: true,
-            timer: serializeTimer(existing),
-          },
-          { status: 409 }
-        );
-      }
-
-      if (existing) {
-        await prisma.activeTimer.deleteMany({ where: { id: existing.id, nurseId: user.id } });
-      }
-
-      const cleanScheduleId =
-        scheduleId !== undefined && scheduleId !== null && String(scheduleId).trim()
-          ? String(scheduleId).split("_")[0]
-          : null;
-      const finalTitle =
-        (typeof taskTitle === "string" && taskTitle.trim()) || "مراقبت DVT پای راست";
-
-      const newTimer = await prisma.activeTimer.create({
-        data: {
-          timerType: CANONICAL_TIMER_TYPE,
-          startTime: new Date(),
-          scheduleId: cleanScheduleId,
-          occurrenceTime: cleanOccurrenceTime,
-          taskTitle: finalTitle,
-          nurseId: user.id,
-        },
-      });
-
-      return NextResponse.json({
-        success: true,
-        active: true,
-        timer: serializeTimer(newTimer),
-      });
-    }
-
-    const timer = await findNurseTimer(user.id);
-
-    if (!timer) {
-      return NextResponse.json(
-        { error: "هیچ تایمر فعالی برای توقف یافت نشد" },
-        { status: 400 }
-      );
-    }
-
-    if (action === "STOP") {
-      // Cap the recorded duration so a forgotten timer cannot log an absurd value.
-      const elapsedSeconds = Math.max(1, elapsedSecondsFor(timer.startTime));
-      const durationStr = formatDuration(elapsedSeconds);
-      const noteSummary = `مراقبت DVT: ${durationStr} بالا بردن پا`;
-
-      const stopped = await prisma.$transaction(async (tx) => {
-        // Deleting first makes a concurrent double-STOP safe: only the request
-        // that actually removed the timer row records the log.
-        const deleted = await tx.activeTimer.deleteMany({
-          where: { id: timer.id, nurseId: user.id, timerType: { in: DVT_TIMER_TYPES } },
-        });
-        if (deleted.count === 0) return null;
-
-        const vital = await tx.vitalLog.create({
-          data: {
-            nurseId: user.id,
-            recordedAt: new Date(),
-            type: "dvt_timer",
-            valueNum: elapsedSeconds,
-            valueText: durationStr,
-          },
-        });
-
-        const taskLog = await tx.taskLog.create({
-          data: {
-            scheduleId: timer.scheduleId,
-            taskTitle: timer.taskTitle || "مراقبت DVT پای راست",
-            nurseId: user.id,
-            status: "DONE",
-            notes: noteSummary,
-            completedAt: new Date(),
-            occurrenceTime: timer.occurrenceTime || null,
-          },
-        });
-
-        return { vital, taskLog };
-      });
-
-      if (!stopped) {
-        return NextResponse.json(
-          { error: "این تایمر قبلاً متوقف شده است" },
-          { status: 400 }
-        );
-      }
-
-      return NextResponse.json({
-        success: true,
-        active: false,
-        elapsedSeconds,
-        durationStr,
-        vital: stopped.vital,
-        taskLog: stopped.taskLog,
-      });
-    }
-
-    // CANCEL: only this nurse's own timer(s) are removed.
-    await prisma.activeTimer.deleteMany({
-      where: { nurseId: user.id, timerType: { in: DVT_TIMER_TYPES } },
-    });
-
-    return NextResponse.json({ success: true, active: false });
-  } catch (error) {
-    console.error("POST dvt-timer error:", error);
-    return NextResponse.json({ error: "Failed to process dvt timer action" }, { status: 500 });
-  }
+    if (!user) throw new TimerError("ورود الزامی است", 401);
+    const body = await request.json().catch(() => null);
+    if (body?.action === "START") return await start(body, user);
+    if (body?.action === "STOP" || body?.action === "CANCEL") return await finish(body, user);
+    throw new TimerError("عملیات تایمر نامعتبر است");
+  } catch (error) { return failure(error); }
 }

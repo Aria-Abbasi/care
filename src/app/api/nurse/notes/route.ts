@@ -1,11 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
-import { writeFile, mkdir } from "fs/promises";
-import path from "path";
+import { MAX_UPLOAD_BYTES, saveImage } from "@/lib/clinicalImages";
 
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
-const ALLOWED_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 const ALLOWED_CATEGORIES = [
   "dvt_leg",
   "nails",
@@ -16,28 +13,6 @@ const ALLOWED_CATEGORIES = [
   "task_report",
 ];
 const MAX_NOTE_LENGTH = 5000;
-
-// Magic-byte detection: the stored file is an image only if its bytes really
-// are JPEG/PNG/WEBP, regardless of the client-provided name or MIME type.
-function detectImage(buffer: Buffer): { ext: string; mime: string } | null {
-  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return { ext: ".jpg", mime: "image/jpeg" };
-  }
-  if (
-    buffer.length >= 8 &&
-    buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-  ) {
-    return { ext: ".png", mime: "image/png" };
-  }
-  if (
-    buffer.length >= 12 &&
-    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
-    buffer.subarray(8, 12).toString("ascii") === "WEBP"
-  ) {
-    return { ext: ".webp", mime: "image/webp" };
-  }
-  return null;
-}
 
 function badRequest(error: string) {
   return NextResponse.json({ error }, { status: 400 });
@@ -50,6 +25,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    if (Number(request.headers.get("content-length")) > MAX_UPLOAD_BYTES + 65536) {
+      return NextResponse.json({ error: "حجم درخواست بیش از حد مجاز است" }, { status: 413 });
+    }
     let formData: FormData;
     try {
       formData = await request.formData();
@@ -57,6 +35,9 @@ export async function POST(request: NextRequest) {
       return badRequest("بدنه درخواست نامعتبر است");
     }
 
+    for (const [key, value] of formData.entries()) {
+      if ((key === "photo") === (typeof value === "string")) return badRequest("نوع داده نامعتبر است");
+    }
     const rawCategory = (formData.get("category") as string) || "general";
     const category = ALLOWED_CATEGORIES.includes(rawCategory) ? rawCategory : "general";
     const noteText = ((formData.get("noteText") as string) || "").trim();
@@ -70,6 +51,13 @@ export async function POST(request: NextRequest) {
     // written when the caller explicitly asks to mark the task DONE.
     const markDone =
       markDoneRaw === "1" || markDoneRaw === "true" || markDoneRaw === "on";
+
+    if (user.role === "VIEWER" && (category !== "dvt_leg" || markDone || !photo?.size)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const side = String(formData.get("legSide") || "").toLowerCase();
+    if (side && !["left", "right", "both"].includes(side)) return badRequest("سمت پا نامعتبر است");
+    const legSide = category === "dvt_leg" && side ? side : null;
 
     const rawOccurrenceTime =
       typeof occurrenceTimeRaw === "string" ? occurrenceTimeRaw.trim() : "";
@@ -92,60 +80,11 @@ export async function POST(request: NextRequest) {
     const cleanTaskTitle =
       taskTitle && String(taskTitle).trim() ? String(taskTitle).trim() : null;
 
-    let photoUrl: string | null = null;
-
-    if (photo && photo.size > 0) {
-      if (photo.size > MAX_UPLOAD_BYTES) {
-        return badRequest("حجم تصویر نباید بیشتر از ۵ مگابایت باشد");
-      }
-
-      const originalExt = path.extname(photo.name || "").toLowerCase();
-      if (originalExt && !ALLOWED_EXTENSIONS.includes(originalExt)) {
-        return badRequest("فرمت تصویر مجاز نیست؛ تنها JPG، PNG یا WEBP پذیرفته می‌شود");
-      }
-
-      const bytes = await photo.arrayBuffer();
-      const buffer = Buffer.from(bytes);
-      const detected = detectImage(buffer);
-      if (!detected) {
-        return badRequest("محتوای فایل با فرمت تصویر همخوانی ندارد");
-      }
-
-      const declaredMime = (photo.type || "").toLowerCase();
-      const normalizedMime =
-        declaredMime === "image/jpg" || declaredMime === "image/pjpeg"
-          ? "image/jpeg"
-          : declaredMime;
-      if (
-        normalizedMime &&
-        normalizedMime !== "application/octet-stream" &&
-        normalizedMime !== detected.mime
-      ) {
-        return badRequest("فرمت تصویر مجاز نیست؛ تنها JPG، PNG یا WEBP پذیرفته می‌شود");
-      }
-
-      // Extension and name are taken from the detected bytes (no client path).
-      const filename = `care_${Date.now()}_${Math.random().toString(36).substring(2, 8)}${detected.ext}`;
-      const uploadDir = path.join(process.cwd(), "public", "uploads");
-
-      await mkdir(uploadDir, { recursive: true });
-      const filePath = path.join(uploadDir, filename);
-      await writeFile(filePath, buffer);
-
-      photoUrl = `/uploads/${filename}`;
-    }
+    const saved = photo?.size ? await saveImage(photo) : null;
+    if (photo?.size && !saved) return badRequest("تصویر معتبر JPG، PNG یا WEBP تا سقف ۵ مگابایت ارسال کنید");
+    const photoUrl = saved?.url ?? null;
 
     const result = await prisma.$transaction(async (tx) => {
-      const note = await tx.clinicalNote.create({
-        data: {
-          nurseId: user.id,
-          category,
-          noteText: noteText || (photoUrl ? "ثبت تصویر" : ""),
-          photoUrl,
-          createdAt: new Date(),
-        },
-      });
-
       let taskLog = null;
       if (markDone && (cleanScheduleId || cleanTemplateId || cleanTaskTitle)) {
         taskLog = await tx.taskLog.create({
@@ -162,7 +101,22 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      const note = await tx.clinicalNote.create({
+        data: {
+          nurseId: user.id,
+          category,
+          legSide,
+          taskLogId: taskLog?.id ?? null,
+          noteText: noteText || (photoUrl ? "ثبت تصویر" : ""),
+          photoUrl,
+          createdAt: new Date(),
+        },
+      });
+
       return { note, taskLog };
+    }).catch(async (error) => {
+      await saved?.discard().catch(() => console.error("Failed to clean up orphan upload"));
+      throw error;
     });
 
     return NextResponse.json({

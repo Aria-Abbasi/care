@@ -120,6 +120,12 @@ model Schedule {
 }
 
 model TaskLog {
+  legSide String?
+  timerId         String? @unique
+  startedById     String?
+  startedAt       DateTime?
+  durationSeconds Int?
+  emergencyReason String?
   id          String    @id @default(cuid())
   scheduleId  String?
   schedule    Schedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
@@ -166,6 +172,14 @@ model VitalLog {
 }
 
 model ClinicalNote {
+  legSide String?
+  taskLogId    String?
+  timerId      String? @unique
+  deletedAt    DateTime?
+  deletedById  String?
+  deleteReason String?
+
+  @@index([taskLogId])
   id        String   @id @default(cuid())
   nurseId   String
   nurse     User     @relation(fields: [nurseId], references: [id])
@@ -234,6 +248,11 @@ model MealTimeSlot {
 }
 
 model ActiveTimer {
+  legSide String?
+  occurrenceKey  String? @unique
+  photoNoteId    String?
+  templateId     String?
+  emergencyReason String?
   id             String   @id @default(cuid())
   timerType      String   // dvt_care
   startTime      DateTime
@@ -246,3 +265,26 @@ model ActiveTimer {
 }
 
 
+
+// Immutable execution history survives cancellation and task-log undo.
+model TimerEvent {
+  legSide String?
+  id              String   @id @default(cuid())
+  timerId         String
+  action          String
+  actorId         String
+  starterId       String?
+  startedAt       DateTime
+  createdAt       DateTime @default(now())
+  taskTitle       String?
+  scheduleId      String?
+  templateId      String?
+  occurrenceTime  String?
+  photoNoteId     String?
+  emergencyReason String?
+  durationSeconds Int?
+  taskLogId       String?
+  vitalLogId      String?
+
+  @@unique([timerId, action])
+}

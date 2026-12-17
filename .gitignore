@@ -41,3 +41,11 @@ prisma/*.db-shm
 prisma/*.db-wal
 public/uploads/*
 !public/uploads/.gitkeep
+
+/.care-backups/
+/data/
+/uploads/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal

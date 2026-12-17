@@ -4,7 +4,9 @@ import { getUserFromRequest } from "@/lib/auth";
 export async function GET(request: NextRequest) {
   const user = await getUserFromRequest(request);
   if (!user) {
-    return NextResponse.json({ user: null }, { status: 401 });
+    const response = NextResponse.json({ user: null }, { status: 401 });
+    response.cookies.delete("care_token");
+    return response;
   }
   return NextResponse.json({ user });
 }

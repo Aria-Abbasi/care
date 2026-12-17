@@ -1,3 +1,4 @@
+import { resolveScheduleTimings, MealTimingError } from "@/lib/mealEngine";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
@@ -142,7 +143,7 @@ export async function POST(request: NextRequest) {
         select: {
           id: true,
           title: true,
-          targetTime: true,
+          targetTime: true, rulesJson: true,
           startDate: true,
           endDate: true,
           intervalUnit: true,
@@ -155,7 +156,7 @@ export async function POST(request: NextRequest) {
           select: {
             id: true,
             title: true,
-            targetTime: true,
+            targetTime: true, rulesJson: true,
             startDate: true,
             endDate: true,
             intervalUnit: true,
@@ -198,6 +199,7 @@ export async function POST(request: NextRequest) {
       const runnableSchedules = chosenSchedules.filter(
         (s) => !(s.endDate && s.endDate.getTime() < todayStart.getTime())
       );
+      await resolveScheduleTimings(tx, runnableSchedules);
       const reactivatedScheduleIds = runnableSchedules.map((s) => s.id);
 
       if (reactivatedScheduleIds.length > 0) {
@@ -211,6 +213,7 @@ export async function POST(request: NextRequest) {
       // tomorrow instead of being silently reactivated in the past.
       const clampedScheduleIds: string[] = [];
       for (const schedule of runnableSchedules) {
+        if (schedule.rulesJson) await tx.schedule.update({ where: { id: schedule.id }, data: { targetTime: schedule.targetTime, rulesJson: schedule.rulesJson } });
         if (String(schedule.intervalUnit || "").toUpperCase() !== "ONCE") continue;
         if (!schedule.startDate || schedule.startDate.getTime() >= now.getTime()) continue;
         const clampedStart = clampOnceStart(schedule.targetTime, now);
@@ -313,6 +316,7 @@ export async function POST(request: NextRequest) {
       warning: result.warning,
     });
   } catch (error) {
+    if (error instanceof MealTimingError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error("Reactivate medication error:", error);
     return NextResponse.json({ error: "خطا در فعال‌سازی مجدد دارو" }, { status: 500 });
   }

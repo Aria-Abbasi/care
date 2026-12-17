@@ -13,10 +13,10 @@ services:
       - HOSTNAME=0.0.0.0
       - TZ=Asia/Tehran
       - DATABASE_URL=file:/app/data/care.db
-      - JWT_SECRET=prod-super-secret-care-key-2026-yazdani
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET}
     volumes:
       - ./data:/app/data
-      - ./uploads:/app/public/uploads
+      - ./uploads:/app/uploads
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/api/health || exit 1"]
       interval: 10s

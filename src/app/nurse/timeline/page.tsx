@@ -10,6 +10,8 @@ import {
 import { toPersianDigits, formatJalaliTime } from "@/lib/jalali";
 import { formatOffScheduleBadge } from "@/lib/scheduleForm";
 import QuickActionFAB, { ActiveActionTrigger, QuickModalType } from "@/components/nurse/QuickActionFAB";
+import SharedTimers, { useSharedTimers } from "@/components/nurse/SharedTimers";
+import PhotoPreview from "@/components/nurse/PhotoPreview";
 import DvtStartPhotoModal, { type DvtStartTarget } from "@/components/nurse/DvtStartPhotoModal";
 
 interface LowStockMedicationItem {
@@ -53,6 +55,10 @@ interface ScheduleItem {
   status: string;
   notes?: string | null;
   taskLogId?: string | null;
+  photoUrl?: string | null;
+  starterName?: string | null;
+  legSide?: string | null;
+  durationSeconds?: number | null;
   isOffSchedule?: boolean;
   offScheduleMinutes?: number | null;
 }
@@ -66,7 +72,7 @@ interface AdHocTaskItem {
   notes?: string | null;
 }
 
-interface ShiftStats {
+interface DailyStats {
   waterToday: number;
   urineToday: number;
   lastSugar?: {
@@ -229,7 +235,7 @@ export default function NurseTimelinePage() {
   const [schedules, setSchedules] = useState<ScheduleItem[]>([]);
   // SKIPPED/REFUSED logs are returned separately so they never count as done.
   const [skippedTasks, setSkippedTasks] = useState<AdHocTaskItem[]>([]);
-  const [adhocTasks, setAdhocTasks] = useState<AdHocTaskItem[]>([]);
+  const [syncError, setSyncError] = useState(false);
   const [lowStockMedications, setLowStockMedications] = useState<LowStockMedicationItem[]>([]);
   const [purchaseModalMed, setPurchaseModalMed] = useState<LowStockMedicationItem | null>(null);
   const [purchaseAmount, setPurchaseAmount] = useState("");
@@ -237,7 +243,7 @@ export default function NurseTimelinePage() {
   const [purchaseNotes, setPurchaseNotes] = useState("");
   const [submittingPurchase, setSubmittingPurchase] = useState(false);
   const [dvtPhotoTarget, setDvtPhotoTarget] = useState<DvtStartTarget | null>(null);
-  const [stats, setStats] = useState<ShiftStats>({ waterToday: 0, urineToday: 0 });
+  const [stats, setStats] = useState<DailyStats>({ waterToday: 0, urineToday: 0 });
   const [activeFilter, setActiveFilter] = useState<"all" | "medication" | "vital" | "done">("all");
   const [loading, setLoading] = useState(true);
   const [completingId, setCompletingId] = useState<string | null>(null);
@@ -262,36 +268,21 @@ export default function NurseTimelinePage() {
   const [editDia, setEditDia] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Active DVT timer state (server-tracked)
-  const [activeTimer, setActiveTimer] = useState<{
-    id: string;
-    timerType: string;
-    startTime: string;
-    scheduleId?: string | null;
-    taskTitle?: string | null;
-    elapsedSeconds?: number;
-  } | null>(null);
-  const [dvtElapsedSeconds, setDvtElapsedSeconds] = useState(0);
-
   const fetchTimeline = useCallback(async () => {
     try {
       const res = await fetch("/api/nurse/timeline");
       if (res.ok) {
         const data = await res.json();
+        setSyncError(false);
         setSchedules(data.schedules || []);
         setSkippedTasks(data.skippedTasks || []);
-        setAdhocTasks(data.adhocTasks || []);
         setLowStockMedications(data.lowStockMedications || []);
         if (data.stats) setStats(data.stats);
-        if (data.activeTimer) {
-          setActiveTimer(data.activeTimer);
-          setDvtElapsedSeconds(data.activeTimer.elapsedSeconds || 0);
-        } else {
-          setActiveTimer(null);
-          setDvtElapsedSeconds(0);
-        }
+      } else {
+        setSyncError(true);
       }
     } catch (err) {
+      setSyncError(true);
       console.error("Fetch timeline error:", err);
     } finally {
       setLoading(false);
@@ -299,76 +290,26 @@ export default function NurseTimelinePage() {
   }, []);
 
   useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("care-meals");
+    channel.onmessage = () => { void fetchTimeline(); };
+    return () => channel.close();
+  }, [fetchTimeline]);
+
+  useEffect(() => {
     fetchTimeline();
     const interval = setInterval(fetchTimeline, 30000); // Auto-refresh every 30s
     return () => clearInterval(interval);
   }, [fetchTimeline]);
 
-  // Live stopwatch tick effect
-  useEffect(() => {
-    let interval: NodeJS.Timeout | null = null;
-    if (activeTimer) {
-      interval = setInterval(() => {
-        const startMs = new Date(activeTimer.startTime).getTime();
-        const diffSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
-        setDvtElapsedSeconds(diffSec);
-      }, 1000);
-    } else {
-      setDvtElapsedSeconds(0);
-    }
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [activeTimer]);
+  const shared = useSharedTimers(fetchTimeline);
 
-  function formatStopwatch(totalSec: number) {
-    const m = Math.floor(totalSec / 60);
-    const s = totalSec % 60;
-    return `${toPersianDigits(m.toString().padStart(2, "0"))}:${toPersianDigits(s.toString().padStart(2, "0"))}`;
-  }
-
-  // Open the right-leg photo capture modal before starting DVT timer
   function handleStartDvtTimer(scheduleId?: string, taskTitle?: string, occurrenceTime?: string) {
     setDvtPhotoTarget({
       scheduleId,
-      taskTitle: taskTitle || "مراقبت DVT پای راست",
+      taskTitle: taskTitle || "مراقبت DVT",
       occurrenceTime,
     });
-  }
-
-  async function executeStartDvtTimer(target: DvtStartTarget, withPhoto: boolean) {
-    try {
-      const res = await fetch("/api/nurse/dvt-timer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "START",
-          scheduleId: target.scheduleId || undefined,
-          taskTitle: target.taskTitle || "مراقبت DVT پای راست",
-          occurrenceTime:
-            target.occurrenceTime && /^\d{2}:\d{2}$/.test(target.occurrenceTime)
-              ? target.occurrenceTime
-              : undefined,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setActiveTimer(data.timer);
-        setDvtElapsedSeconds(0);
-        showToast(
-          withPhoto
-            ? "عکس پای راست ثبت شد و تایمر DVT شروع به کار کرد"
-            : "تایمر DVT در حالت اضطراری (بدون عکس) شروع شد"
-        );
-      } else {
-        const err = await res.json().catch(() => ({} as { error?: string }));
-        alert(err.error || "خطا در شروع تایمر DVT");
-        fetchTimeline();
-      }
-    } catch (err) {
-      console.error("Start DVT timer error:", err);
-      alert("خطا در ارتباط با سرور");
-    }
   }
 
   function openPurchaseModal(med: LowStockMedicationItem) {
@@ -417,40 +358,6 @@ export default function NurseTimelinePage() {
     }
   }
 
-  async function handleStopDvtTimer() {
-    try {
-      const res = await fetch("/api/nurse/dvt-timer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "STOP" }),
-      });
-      if (res.ok) {
-        setActiveTimer(null);
-        setDvtElapsedSeconds(0);
-        fetchTimeline();
-      }
-    } catch (err) {
-      console.error("Stop DVT timer error:", err);
-    }
-  }
-
-  async function handleCancelDvtTimer() {
-    try {
-      const res = await fetch("/api/nurse/dvt-timer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "CANCEL" }),
-      });
-      if (res.ok) {
-        setActiveTimer(null);
-        setDvtElapsedSeconds(0);
-        fetchTimeline();
-      }
-    } catch (err) {
-      console.error("Cancel DVT timer error:", err);
-    }
-  }
-
   // Handle task completion click
   function handleTaskClick(item: ScheduleItem) {
     if (item.isCompleted || completingId) return;
@@ -465,16 +372,7 @@ export default function NurseTimelinePage() {
     );
 
     if (isDvtItem) {
-      // Timers are bound to the real schedule id, never to the composite
-      // occurrence id, so the running card always matches its occurrence.
-      const isRunning = Boolean(
-        activeTimer && activeTimer.scheduleId === itemScheduleKey
-      );
-      if (isRunning) {
-        handleStopDvtTimer();
-      } else {
-        handleStartDvtTimer(itemScheduleKey, item.title, item.targetTime);
-      }
+      handleStartDvtTimer(itemScheduleKey, item.title, item.targetTime);
       return;
     }
 
@@ -630,6 +528,7 @@ export default function NurseTimelinePage() {
   function getVitalKind(item: ScheduleItem | null): "blood_pressure" | "numeric_vital" | "none" {
     if (!item) return "none";
     const vt = item.vitalType;
+    if (item.durationSeconds != null) return "numeric_vital";
     if (vt === "blood_pressure") return "blood_pressure";
     if (vt === "water_intake" || vt === "urine_output" || vt === "blood_sugar" || vt === "weight" || vt === "dvt_timer") {
       return "numeric_vital";
@@ -675,7 +574,13 @@ export default function NurseTimelinePage() {
       setEditSys("");
       setEditDia("");
       const numMatch = (item.notes || "").match(/(?:^|:\s*)(\d+(?:\.\d+)?)/);
-      setEditValueNum(numMatch ? numMatch[1] : "");
+      // A duration summary starts with minutes, but the edit API expects seconds.
+      if (item.durationSeconds != null) setEditValueNum(String(item.durationSeconds));
+      else if (item.vitalType === "dvt_timer") {
+        const minutes = Number(item.notes?.match(/(\d+)\s*دقیقه/)?.[1] ?? 0);
+        const seconds = Number(item.notes?.match(/(\d+)\s*ثانیه/)?.[1] ?? 0);
+        setEditValueNum(String(minutes * 60 + seconds || ""));
+      } else setEditValueNum(numMatch ? numMatch[1] : "");
     } else {
       // Non-numeric task: routine tasks, medications, positioning, hygiene, etc.
       setEditValueNum("");
@@ -687,6 +592,11 @@ export default function NurseTimelinePage() {
   // Save edited values/notes
   async function handleSaveEdit() {
     if (!editModalItem) return;
+    if (editModalItem.durationSeconds != null && (!Number.isInteger(Number(editValueNum)) ||
+      Number(editValueNum) < 1 || Number(editValueNum) > 14400)) {
+      alert("مدت مراقبت باید بین ۱ تا ۱۴۴۰۰ ثانیه باشد.");
+      return;
+    }
     setSavingEdit(true);
 
     const kind = getVitalKind(editModalItem);
@@ -722,7 +632,8 @@ export default function NurseTimelinePage() {
   // Completed schedules sorted by most recent completed first
   const completedSchedules = schedules
     .filter((s) => s.isCompleted)
-    .sort((a, b) => (b.completedAt || "").localeCompare(a.completedAt || ""));
+    .sort((a, b) => Date.parse(b.completedAt || "") - Date.parse(a.completedAt || "")
+      || a.id.localeCompare(b.id));
 
   const lastDoneOverall = completedSchedules[0] || null;
   const lastDoneMed = completedSchedules.find((s) => s.category === "medication" || s.itemType === "medication") || null;
@@ -739,7 +650,7 @@ export default function NurseTimelinePage() {
     const pendingVitals = schedules.filter((s) => !s.isCompleted && (s.category === "vital" || s.vitalType));
     displayItems = lastDoneVital ? [lastDoneVital, ...pendingVitals] : pendingVitals;
   } else {
-    // "all" tab: all pending tasks + ONLY the last completed task of shift
+    // "all" tab: all pending tasks + ONLY the last completed task of today
     const pendingAll = schedules.filter((s) => !s.isCompleted);
     displayItems = lastDoneOverall ? [lastDoneOverall, ...pendingAll] : pendingAll;
   }
@@ -761,12 +672,15 @@ export default function NurseTimelinePage() {
         </div>
       )}
 
-      {/* Shift Quick Status Bar */}
+      {syncError && <p role="alert" className="text-xs text-amber-800 dark:text-amber-300">دریافت فعالیت‌های امروز ناموفق بود. فهرست ممکن است به‌روز نباشد.</p>}
+      <SharedTimers {...shared} />
+
+      {/* Daily Quick Status Bar */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-slate-200/80 dark:border-slate-800 transition-colors">
         <div className="flex items-center justify-between mb-3">
-          <span className="text-xs font-black text-slate-700 dark:text-slate-300">خلاصه شیفت امروز</span>
+          <span className="text-xs font-black text-slate-700 dark:text-slate-300">خلاصه امروز</span>
           <button
-            onClick={fetchTimeline}
+            onClick={() => { void fetchTimeline(); void shared.refresh(); }}
             className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 flex items-center gap-1 transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -812,11 +726,11 @@ export default function NurseTimelinePage() {
             </div>
           </div>
 
-          {/* Shift Tasks Progress */}
+          {/* Daily Tasks Progress */}
           <div className="p-2.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-100 dark:border-emerald-900/50 flex flex-col justify-between">
             <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              تسک‌های روتین
+              فعالیت‌های امروز
             </span>
             <div className="mt-1 text-sm font-black text-slate-900 dark:text-slate-100">
               {toPersianDigits(completedCount)} <span className="text-xs font-normal text-slate-500 dark:text-slate-400">از {toPersianDigits(totalCount)}</span>
@@ -871,44 +785,6 @@ export default function NurseTimelinePage() {
           );
         })}
       </div>
-
-      {/* Ad-Hoc Actions Section (shown only in Done tab or if adhoc exists) */}
-      {activeFilter === "done" && adhocTasks.length > 0 && (
-        <div className="bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200/90 dark:border-indigo-900/50 rounded-3xl p-4 shadow-sm space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-black text-indigo-950 dark:text-indigo-200 flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              فعالیت‌های پرتکرار امروز ({toPersianDigits(adhocTasks.length)})
-            </span>
-          </div>
-
-          <div className="space-y-2">
-            {adhocTasks.map((adhoc) => (
-              <div
-                key={adhoc.id}
-                className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-indigo-100 dark:border-indigo-950 shadow-xs flex items-start justify-between gap-2.5"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-black text-xs text-slate-900 dark:text-slate-100">{adhoc.title}</span>
-                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded-md">
-                      {adhoc.completedBy}
-                    </span>
-                  </div>
-                  {adhoc.notes && (
-                    <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 p-2 rounded-xl border border-slate-200/60 dark:border-slate-700/60 leading-relaxed">
-                      {adhoc.notes}
-                    </p>
-                  )}
-                </div>
-                <div className="px-2.5 py-1 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono text-[11px] font-black flex-shrink-0">
-                  {formatJalaliTime(adhoc.completedAt)}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Untimed Tasks: Low-Stock Medication Purchases */}
       {lowStockMedications.length > 0 && activeFilter !== "done" && activeFilter !== "vital" && (
@@ -976,60 +852,11 @@ export default function NurseTimelinePage() {
 
       {/* Chronological Timeline List */}
       <div className="space-y-3">
-        {/* Active DVT In-Progress Card (Bedside action started or ad-hoc) */}
-        {activeTimer &&
-          (!activeTimer.scheduleId ||
-            !schedules.some(
-              (s) =>
-                !s.isCompleted &&
-                (s.scheduleId ?? s.id) === activeTimer.scheduleId
-            )) &&
-          activeFilter !== "done" && (
-            <div className="p-4 rounded-3xl border-2 border-teal-500/80 dark:border-teal-600 bg-teal-50/90 dark:bg-teal-950/60 shadow-md flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between animate-in fade-in duration-200">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <div className="px-3.5 py-2.5 rounded-2xl bg-teal-600 text-white font-mono text-sm font-black flex items-center justify-center gap-1.5 flex-shrink-0 shadow-sm animate-pulse">
-                  <Timer className="w-4 h-4 animate-spin" />
-                  <span>{formatStopwatch(dvtElapsedSeconds)}</span>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 line-clamp-2 break-words">
-                      {activeTimer.taskTitle || "مراقبت DVT پای راست"}
-                    </h2>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-200 dark:bg-teal-900 text-teal-900 dark:text-teal-200 border border-teal-300 dark:border-teal-700">
-                      در حال انجام (پای راست بالا برده شده)
-                    </span>
-                  </div>
-                  <div className="mt-1 text-xs text-teal-800 dark:text-teal-300 font-semibold truncate">
-                    زمان سپری‌شده: {formatStopwatch(dvtElapsedSeconds)}
-                  </div>
-                </div>
-              </div>
-              <div className="flex w-full items-center gap-2 sm:w-auto">
-                <button
-                  type="button"
-                  onClick={handleCancelDvtTimer}
-                  className="px-3 py-2 min-h-11 w-full sm:w-auto rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs transition flex items-center justify-center"
-                >
-                  انصراف
-                </button>
-                <button
-                  type="button"
-                  onClick={handleStopDvtTimer}
-                  className="px-3.5 py-2 min-h-11 w-full sm:w-auto rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-md shadow-teal-600/30 flex items-center justify-center gap-1.5 transition active:scale-95"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>پایان و ثبت DVT</span>
-                </button>
-              </div>
-            </div>
-          )}
-
         {displayItems.length === 0 ? (
           <div className="bg-white dark:bg-slate-900 rounded-3xl p-8 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
             <Clock className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
             <p className="font-bold text-sm">
-              {activeFilter === "done" ? "هنوز تسکی در این شیفت انجام نشده است" : "تمام تسک‌های این بخش انجام شده‌اند"}
+              {loading ? "در حال دریافت فعالیت‌ها…" : syncError ? "برای دریافت فهرست دوباره تلاش کنید" : activeFilter === "done" ? "هنوز فعالیتی برای امروز ثبت نشده است" : "تمام تسک‌های این بخش انجام شده‌اند"}
             </p>
           </div>
         ) : (
@@ -1042,9 +869,8 @@ export default function NurseTimelinePage() {
               item.vitalType === "dvt_care" ||
               item.vitalType === "dvt_timer" ||
               item.category === "dvt_care";
-            const isThisDvtRunning = Boolean(
-              activeTimer &&
-                activeTimer.scheduleId === (item.scheduleId ?? item.id)
+            const isThisDvtRunning = !isCompleted && isDvt && shared.timers.some(timer =>
+              timer.scheduleId === (item.scheduleId ?? item.id) && timer.occurrenceTime === item.targetTime
             );
             const vitalMeta = item.vitalType ? VITAL_META[item.vitalType] : null;
             const VitalIcon = vitalMeta?.icon;
@@ -1130,7 +956,7 @@ export default function NurseTimelinePage() {
                   <div className="mb-2 flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-700">
                     <span className="text-[11px] font-black text-slate-700 dark:text-slate-300 flex items-center gap-1">
                       <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      آخرین تسک انجام‌شده شیفت (قابلیت بازگردانی یا ویرایش)
+                      آخرین فعالیت انجام‌شده امروز
                     </span>
                   </div>
                 )}
@@ -1148,7 +974,7 @@ export default function NurseTimelinePage() {
                         <span>{item.completedBy || "پرستار"}</span>
                         <span>•</span>
                         <span className="text-slate-500 dark:text-slate-400">
-                          مقرر: {toPersianDigits(item.targetTime)}
+                          {item.id.startsWith("adhoc_") ? "خارج از برنامه" : `مقرر: ${toPersianDigits(item.targetTime)}`}
                         </span>
                         {item.isOffSchedule && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 text-[10px] font-black">
@@ -1186,6 +1012,16 @@ export default function NurseTimelinePage() {
                       {item.title}
                     </div>
 
+                    {(item.photoUrl || item.starterName || item.legSide) && (
+                      <div className="flex items-center gap-3 text-xs">
+                        {item.photoUrl && <PhotoPreview compact src={item.photoUrl} alt={item.title} />}
+                        <div className="space-y-1">
+                          {item.legSide && <p>{item.legSide === "left" ? "پای چپ" : item.legSide === "right" ? "پای راست" : "هر دو پا"}</p>}
+                          {item.starterName && <p>شروع توسط {item.starterName} · پایان توسط {item.completedBy}</p>}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Conditional: ثبت مقدار یا یادداشت پرستار */}
                     {item.notes && (
                       <div className="text-xs text-slate-700 dark:text-slate-300 bg-white/70 dark:bg-slate-900/60 p-2 rounded-xl border border-slate-200 dark:border-slate-700">
@@ -1201,40 +1037,6 @@ export default function NurseTimelinePage() {
                         <span>{item.medication.instructions}</span>
                       </div>
                     )}
-                  </div>
-                ) : isThisDvtRunning ? (
-                  /* Active DVT In-Progress Card */
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                      <div className="px-3.5 py-2.5 rounded-2xl bg-teal-600 text-white font-mono text-sm font-black flex items-center justify-center gap-1.5 flex-shrink-0 shadow-sm animate-pulse">
-                        <Timer className="w-4 h-4 animate-spin" />
-                        <span>{formatStopwatch(dvtElapsedSeconds)}</span>
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h2 className="text-sm font-black text-slate-900 dark:text-slate-100 leading-snug line-clamp-2 break-words">
-                            {item.title}
-                          </h2>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-teal-100 dark:bg-teal-950 text-teal-900 dark:text-teal-200 border border-teal-300 dark:border-teal-700">
-                            در حال انجام (پای راست بالا برده شده)
-                          </span>
-                        </div>
-                        <div className="mt-1 text-xs text-teal-800 dark:text-teal-300 font-semibold truncate">
-                          زمان سپری‌شده: {formatStopwatch(dvtElapsedSeconds)}
-                        </div>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleStopDvtTimer}
-                      className="min-h-11 px-3.5 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-md shadow-teal-600/30 flex items-center justify-center gap-1.5 transition active:scale-95 w-full sm:w-auto"
-                      title="پایین آوردن پا و ثبت انجام DVT"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>پایان و ثبت DVT</span>
-                    </button>
                   </div>
                 ) : isDvt ? (
                   /* Pending DVT Card with Direct Start Button */
@@ -1265,7 +1067,7 @@ export default function NurseTimelinePage() {
                           )}
                         </div>
                         <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                          لمس برای شروع تایمر بالا بردن پای راست
+                          {isThisDvtRunning ? "تایمر این نوبت در بالای صفحه فعال است" : "سمت پا را هنگام شروع انتخاب کنید"}
                         </div>
                       </div>
                     </div>
@@ -1277,7 +1079,7 @@ export default function NurseTimelinePage() {
                       title="شروع تایمر DVT"
                     >
                       <Timer className="w-4 h-4" />
-                      <span>شروع تایمر</span>
+                      <span>{isThisDvtRunning ? "شروع برای پای دیگر" : "شروع تایمر"}</span>
                     </button>
                   </div>
                 ) : (
@@ -1420,7 +1222,7 @@ export default function NurseTimelinePage() {
               <div className="mb-4">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   مقدار عددی ثبت‌شده (
-                  {editModalItem.vitalType === "water_intake" || editModalItem.title?.includes("آب") || editModalItem.title?.includes("مایعات")
+                  {editModalItem.durationSeconds != null ? "ثانیه" : editModalItem.vitalType === "water_intake" || editModalItem.title?.includes("آب") || editModalItem.title?.includes("مایعات")
                     ? "سی‌سی cc"
                     : editModalItem.vitalType === "urine_output" || editModalItem.title?.includes("ادرار")
                     ? "سی‌سی cc"
@@ -1678,13 +1480,18 @@ export default function NurseTimelinePage() {
       <DvtStartPhotoModal
         open={Boolean(dvtPhotoTarget)}
         target={dvtPhotoTarget}
+        timers={shared.timers}
         onClose={() => setDvtPhotoTarget(null)}
-        onStartTimer={executeStartDvtTimer}
+        onStarted={() => {
+          void shared.refresh();
+          showToast("تایمر مشترک شروع شد");
+        }}
       />
 
       {/* Floating Action Button with Zero-Typing Modals */}
       <QuickActionFAB
-        onDataLogged={fetchTimeline}
+        timers={shared.timers}
+        onDataLogged={() => { void fetchTimeline(); void shared.refresh(); }}
         activeAction={activeAction}
         onCloseAction={() => setActiveAction(null)}
       />

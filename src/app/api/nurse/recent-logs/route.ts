@@ -26,6 +26,7 @@ export async function GET(request: NextRequest) {
     });
 
     const notes = await prisma.clinicalNote.findMany({
+      where: { deletedAt: null },
       take: 10,
       orderBy: { createdAt: "desc" },
       include: {

@@ -19,7 +19,6 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 
-RUN npx prisma generate
 RUN npm run build
 
 # Production image, copy all the files and run next
@@ -35,7 +34,7 @@ RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs
 
 # Set correct permissions for data and uploads
-RUN mkdir -p /app/data /app/public/uploads && \
+RUN mkdir -p /app/data /app/uploads && \
     chown -R nextjs:nodejs /app
 
 COPY --from=builder /app/public ./public

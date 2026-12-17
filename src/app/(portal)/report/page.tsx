@@ -1,5 +1,6 @@
 "use client";
 
+import { TimerDetails, type TimerRecord } from "@/components/admin/TimerRecord";
 import { useEffect, useState } from "react";
 import { Printer, HeartPulse, Shield, Calendar, User, FileText } from "lucide-react";
 import { toPersianDigits, formatJalaliDate, formatJalaliLong, formatJalaliDateTime } from "@/lib/jalali";
@@ -43,6 +44,8 @@ interface ReportData {
     createdAt: string;
     doctorName?: string | null;
   }>;
+  timerEvents?: TimerRecord[];
+  dvtMeasurements?: Array<{ date: string; value: number; desc: string | null }>;
   recentIncidents: Array<{
     date: string;
     category: string;
@@ -112,13 +115,15 @@ function buildMetrics(analytics: any): ReportData["metrics"] {
 
 export default function DoctorReportPage() {
   const [data, setData] = useState<ReportData | null>(null);
+  const [side, setSide] = useState("all");
+  const [includeStarts, setIncludeStarts] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     async function loadReport() {
       try {
         const [res, medsRes] = await Promise.all([
-          fetch(`/api/admin/analytics?range=${REPORT_RANGE}`),
+          fetch(`/api/admin/analytics?range=${REPORT_RANGE}&report=1`),
           fetch("/api/admin/medications"),
         ]);
         const analytics = res.ok ? await res.json().catch(() => null) : null;
@@ -136,6 +141,8 @@ export default function DoctorReportPage() {
         setData({
           patient: REPORT_PATIENT,
           metrics: buildMetrics(analytics),
+          timerEvents: analytics?.timerEvents,
+          dvtMeasurements: analytics?.dvtMeasurements,
           activeMedications: activeMeds,
           discontinuedMedications: discontinuedMeds,
           medicationHistory: Array.isArray(medsJson?.history) ? medsJson.history : [],
@@ -174,6 +181,13 @@ export default function DoctorReportPage() {
       </div>
     );
   }
+
+  const visibleEvents = data.timerEvents?.filter(e =>
+    (side === "all" || e.legSide === side) && (includeStarts || e.action !== "START")
+  );
+
+  const completedEvents = visibleEvents?.filter(e => e.action === "STOP" && !e.undone) || [];
+  const totalSeconds = completedEvents.reduce((sum, e) => sum + (e.currentSeconds ?? e.durationSeconds ?? 0), 0);
 
   return (
     <div className="space-y-6">
@@ -277,7 +291,7 @@ export default function DoctorReportPage() {
             </div>
 
             <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80">
-              <span className="text-xs text-slate-500 dark:text-slate-400 block">بالا بردن پای راست (DVT):</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400 block">بالا بردن پاها (DVT):</span>
               <span className="text-xl font-black text-teal-700 dark:text-teal-400 font-mono">
                 {dash(data.metrics.dvtAvgDailyMinutes)} <span className="text-xs">دقیقه/روز</span>
               </span>
@@ -419,6 +433,44 @@ export default function DoctorReportPage() {
           </div>
         )}
 
+        <section className="my-6 space-y-3 text-xs">
+          <h3 className="text-sm font-black">گزارش مراقبت پاها و تاریخچهٔ تایمرها · {REPORT_PERIOD}</h3>
+          <div className="flex flex-wrap gap-3 items-center">
+            <label>نمایش
+              <select value={side} onChange={e => setSide(e.target.value)} className="mr-2 rounded-lg p-2 bg-slate-100 dark:bg-slate-800">
+                <option value="all">همه</option><option value="right">پای راست</option><option value="left">پای چپ</option>
+              </select>
+            </label>
+            <label><input type="checkbox" checked={includeStarts} onChange={e => setIncludeStarts(e.target.checked)} /> نمایش رویدادهای شروع</label>
+          </div>
+          {!!completedEvents.length && (
+            <p className="font-bold">تایمرهای پایان‌یافتهٔ معتبر در این فهرست — {toPersianDigits(completedEvents.length)} مورد · {toPersianDigits(Math.floor(totalSeconds / 60))} دقیقه و {toPersianDigits(totalSeconds % 60)} ثانیه</p>
+          )}
+          {!visibleEvents ? <p>دریافت تاریخچه ناموفق بود.</p> : !visibleEvents.length ? (
+            <p>رویدادی با این فیلتر ثبت نشده است.</p>
+          ) : (
+            <div className="divide-y">
+              {visibleEvents.map(e => (
+                <article className="py-2 flex items-center justify-between gap-2 break-inside-avoid" key={e.id}>
+                  <TimerDetails event={e} />
+                  {e.photoUrl && (
+                    <a href={e.photoUrl} target="_blank" rel="noreferrer" className="shrink-0 print:hidden text-emerald-700 dark:text-emerald-300">
+                      <img src={e.photoUrl} alt="تصویر مرتبط با مراقبت پا" loading="lazy" className="rounded-xl object-cover w-16 h-16" />
+                      نمایش تصویر
+                    </a>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+          {!!data.dvtMeasurements?.length && (
+            <div className="space-y-2">
+              <h4 className="font-bold">اندازه‌گیری‌های ثبت‌شدهٔ پاها</h4>
+              {data.dvtMeasurements.map((m,i) => <p key={i}>{formatJalaliDateTime(m.date)} · {toPersianDigits(m.value)} {m.desc}</p>)}
+            </div>
+          )}
+        </section>
+
         {/* Clinical Observations & Incidents */}
         <div className="my-6">
           <h3 className="text-sm font-black text-slate-900 dark:text-slate-100 mb-3 flex items-center gap-2">
@@ -437,7 +489,7 @@ export default function DoctorReportPage() {
                 </div>
               ))
             ) : (
-              <p className="text-xs text-slate-400 dark:text-slate-500">مورد حادی گزارش نشده است.</p>
+              <p className="text-xs text-slate-400 dark:text-slate-500">یادداشت تصویری برای نمایش وجود ندارد.</p>
             )}
           </div>
         </div>

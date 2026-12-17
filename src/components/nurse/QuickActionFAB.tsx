@@ -3,11 +3,13 @@
 import { useState, useEffect, useRef } from "react";
 import {
   Plus, X, Droplets, Activity, Heart, Stethoscope,
-  Smile, Camera, Timer, Check, AlertTriangle, Play, Square, Sparkles, ClipboardPlus, FileText,
+  Smile, Camera, Timer, Check, AlertTriangle, Sparkles, ClipboardPlus, FileText,
   Pill, Utensils, Clock, Search, ChevronLeft
 } from "lucide-react";
 import { toPersianDigits } from "@/lib/jalali";
 import { compressImage, formatFileSize } from "@/lib/imageCompression";
+import PhotoPreview from "./PhotoPreview";
+import type { ActiveTimer } from "./SharedTimers";
 import DvtStartPhotoModal, { type DvtStartTarget } from "@/components/nurse/DvtStartPhotoModal";
 import {
   ADHOC_CATEGORIES,
@@ -40,12 +42,14 @@ export interface ActiveActionTrigger {
 }
 
 interface QuickActionFABProps {
+  timers: ActiveTimer[];
   onDataLogged?: () => void;
   activeAction?: ActiveActionTrigger | null;
   onCloseAction?: () => void;
 }
 
 export default function QuickActionFAB({
+  timers,
   onDataLogged,
   activeAction,
   onCloseAction,
@@ -86,7 +90,6 @@ export default function QuickActionFAB({
   }, [activeAction]);
 
   // DVT Stopwatch state (server-tracked)
-  const [dvtActive, setDvtActive] = useState(false);
   const [dvtPhotoTarget, setDvtPhotoTarget] = useState<DvtStartTarget | null>(null);
 
   // Keypad / input states
@@ -99,6 +102,7 @@ export default function QuickActionFAB({
   const [laxatives, setLaxatives] = useState<string[]>([]);
   const [bowelNotes, setBowelNotes] = useState("");
   const [urineColor, setUrineColor] = useState("");
+  const [noteSide, setNoteSide] = useState("");
   const [noteCategory, setNoteCategory] = useState("dvt_leg");
   const [noteText, setNoteText] = useState("");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
@@ -195,19 +199,9 @@ export default function QuickActionFAB({
     }
   }, [activeModal]);
 
-  // Sync active DVT timer status from server
-  useEffect(() => {
-    async function checkDvtStatus() {
-      try {
-        const res = await fetch("/api/nurse/dvt-timer");
-        if (res.ok) {
-          const data = await res.json();
-          setDvtActive(Boolean(data.active));
-        }
-      } catch {}
-    }
-    checkDvtStatus();
-  }, [activeModal]);
+  useEffect(() => () => {
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+  }, [photoPreview]);
 
   // Listen to navbar + button clicks
   useEffect(() => {
@@ -235,6 +229,8 @@ export default function QuickActionFAB({
     setLaxatives([]);
     setBowelNotes("");
     setUrineColor("");
+    setNoteCategory("dvt_leg");
+    setNoteSide("");
     setPhotoFile(null);
     setPhotoPreview(null);
     setIsCompressing(false);
@@ -256,65 +252,6 @@ export default function QuickActionFAB({
   // Title used by the vital sub-forms: recurring activity title wins, then external trigger title.
   function getActionTitle(fallback: string) {
     return adhocTitle.trim() || activeAction?.taskTitle || fallback;
-  }
-
-  async function startDvtTimerNow(target: DvtStartTarget, withPhoto: boolean) {
-    try {
-      const res = await fetch("/api/nurse/dvt-timer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "START",
-          scheduleId: target.scheduleId,
-          taskTitle: target.taskTitle || "مراقبت DVT پای راست",
-          occurrenceTime: target.occurrenceTime || undefined,
-        }),
-      });
-      if (res.ok) {
-        setDvtActive(true);
-        showToast(
-          withPhoto
-            ? "عکس پای راست ثبت شد و تایمر DVT شروع به کار کرد"
-            : "تایمر DVT در حالت اضطراری (بدون عکس) شروع شد"
-        );
-        onDataLogged?.();
-      } else {
-        showToast("خطا در شروع تایمر DVT");
-      }
-    } catch {
-      showToast("خطا در برقراری ارتباط با سرور");
-    }
-  }
-
-  // Handle DVT Start/Stop via Server API
-  async function toggleDvtTimer(explicitTitle?: string) {
-    if (!dvtActive) {
-      setDvtPhotoTarget({
-        scheduleId: activeAction?.scheduleId,
-        taskTitle: explicitTitle || getActionTitle("مراقبت DVT پای راست"),
-        occurrenceTime: activeAction?.occurrenceTime || undefined,
-      });
-    } else {
-      try {
-        const res = await fetch("/api/nurse/dvt-timer", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "STOP" }),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          setDvtActive(false);
-          const durStr = data.durationStr || "مدت ثبت‌شده";
-          showToast(`DVT ثبت شد: ${toPersianDigits(durStr)} پای راست بالا بود`);
-          resetForm();
-          onDataLogged?.();
-        } else {
-          showToast("خطا در توقف تایمر DVT");
-        }
-      } catch {
-        showToast("خطا در ارتباط با سرور جهت ثبت DVT");
-      }
-    }
   }
 
   // Keypad number tap
@@ -538,6 +475,7 @@ export default function QuickActionFAB({
     try {
       const fd = new FormData();
       fd.append("category", noteCategory);
+      if (noteCategory === "dvt_leg" && noteSide) fd.append("legSide", noteSide);
       fd.append("noteText", noteText);
       if (photoFile) {
         fd.append("photo", photoFile);
@@ -602,7 +540,7 @@ export default function QuickActionFAB({
     if (vital) {
       if (vital.id === "dvt_care") {
         setActiveModal(null);
-        toggleDvtTimer(suggestion.title);
+        setDvtPhotoTarget({ taskTitle: suggestion.title, templateId: suggestion.id });
         return;
       }
       if (vital.bowelMode) setBowelMode(vital.bowelMode);
@@ -735,6 +673,12 @@ export default function QuickActionFAB({
             </div>
 
             <div className="p-4 sm:p-5 space-y-3 overflow-y-auto flex-1">
+              <button type="button" onClick={() => {
+                setActiveModal(null);
+                setDvtPhotoTarget({ taskTitle: "مراقبت DVT" });
+              }} className="flex items-center justify-center gap-2 rounded-xl min-h-11 w-full bg-teal-700 text-white text-xs font-bold">
+                <Timer size={18} />شروع تایمر موردی مراقبت پا
+              </button>
               {/* Search */}
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
@@ -1442,7 +1386,7 @@ export default function QuickActionFAB({
                 <Camera className="w-6 h-6 text-emerald-600" />
                 <h3 className="font-black text-base text-slate-900 dark:text-slate-100">ثبت تصویر یا یادداشت بالینی</h3>
               </div>
-              <button onClick={() => setActiveModal("ADHOC")} className="p-1 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300">
+              <button disabled={isCompressing || submitting} onClick={resetForm} className="p-1 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1470,11 +1414,21 @@ export default function QuickActionFAB({
               ))}
             </div>
 
+            {noteCategory === "dvt_leg" && (
+              <label className="block text-xs font-bold mb-3">سمت پا
+                <select value={noteSide} onChange={e => setNoteSide(e.target.value)}
+                  className="block w-full mt-1 min-h-11 rounded-xl p-2 border dark:bg-slate-800 dark:border-slate-700">
+                  <option value="">تعیین نشده</option>
+                  <option value="right">پای راست</option>
+                  <option value="left">پای چپ</option>
+                  <option value="both">هر دو پا</option>
+                </select>
+              </label>
+            )}
             {/* Photo Capture / Select */}
             <input
               type="file"
               accept="image/*"
-              capture="environment"
               ref={fileInputRef}
               className="hidden"
               onChange={async (e) => {
@@ -1503,9 +1457,10 @@ export default function QuickActionFAB({
             <div className="mb-4">
               {photoPreview ? (
                 <div className="relative rounded-2xl overflow-hidden border-2 border-emerald-500 bg-slate-900/10">
-                  <img src={photoPreview} alt="پیش‌نمایش" className="w-full h-44 object-cover" />
+                  <PhotoPreview src={photoPreview} alt="پیش‌نمایش تصویر بالینی" />
                   <button
                     type="button"
+                    disabled={isCompressing || submitting}
                     onClick={() => {
                       setPhotoFile(null);
                       setPhotoPreview(null);
@@ -1571,12 +1526,17 @@ export default function QuickActionFAB({
         </div>
       )}
 
-      {/* Pre-Start DVT Right-Leg Photo Modal */}
+      {/* Pre-start DVT photo modal */}
       <DvtStartPhotoModal
         open={Boolean(dvtPhotoTarget)}
         target={dvtPhotoTarget}
+        timers={timers}
         onClose={() => setDvtPhotoTarget(null)}
-        onStartTimer={startDvtTimerNow}
+        onStarted={() => {
+          resetForm();
+          onDataLogged?.();
+          showToast("تایمر مشترک شروع شد");
+        }}
       />
     </>
   );

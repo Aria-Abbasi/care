@@ -1,16 +1,8 @@
+import { MealTimingError, syncMeal, mealDependencies } from "@/lib/mealEngine";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
-
-const DEFAULT_MEAL_SLOTS = [
-  { name: "BREAKFAST", labelFa: "ناشتا / صبحانه", defaultTime: "07:00", order: 1 },
-  { name: "MORNING_SNACK", labelFa: "میان‌وعده صبح", defaultTime: "10:00", order: 2 },
-  { name: "LUNCH", labelFa: "ناهار", defaultTime: "12:30", order: 3 },
-  { name: "AFTERNOON_SNACK", labelFa: "میان‌وعده عصر", defaultTime: "16:00", order: 4 },
-  { name: "DINNER", labelFa: "شام", defaultTime: "19:00", order: 5 },
-  { name: "BEDTIME", labelFa: "قبل خواب", defaultTime: "20:00", order: 6 },
-];
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -31,6 +23,7 @@ function toOrder(value: unknown): number | undefined {
 }
 
 function statusFromPrismaError(error: unknown): { status: number; error: string } | null {
+  if (error instanceof MealTimingError) return { error: error.message, status: error.status };
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
     if (error.code === "P2025") {
       return { status: 404, error: "وعده غذایی مورد نظر یافت نشد" };
@@ -59,31 +52,16 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    let slots = await prisma.mealTimeSlot.findMany({
+    const slots = await prisma.mealTimeSlot.findMany({
       orderBy: { order: "asc" },
     });
 
-    if (slots.length === 0) {
-      // Auto-seed default meal slots
-      for (const item of DEFAULT_MEAL_SLOTS) {
-        await prisma.mealTimeSlot.upsert({
-          where: { name: item.name },
-          update: {},
-          create: {
-            name: item.name,
-            labelFa: item.labelFa,
-            defaultTime: item.defaultTime,
-            order: item.order,
-            isActive: true,
-          },
-        });
-      }
-      slots = await prisma.mealTimeSlot.findMany({
-        orderBy: { order: "asc" },
-      });
-    }
-
-    return NextResponse.json({ slots });
+    const dependencies = user.role === "ADMIN" ? await mealDependencies(prisma) : null;
+    return NextResponse.json({ slots: slots.map(slot => {
+      const rows = dependencies?.get(slot.name.toLowerCase()) || [];
+      return { ...slot, dependencyCount: rows.length,
+        dependencies: rows.map(({id, title, isActive, targetTime}) => ({id, title, isActive, targetTime})) };
+    }) });
   } catch (error) {
     console.error("Meal slots GET error:", error);
     return NextResponse.json({ error: "Failed to load meal slots" }, { status: 500 });
@@ -129,21 +107,17 @@ export async function POST(request: NextRequest) {
     const order = toOrder(body.order) ?? 0;
     const isActive = typeof body.isActive === "boolean" ? body.isActive : true;
 
-    const slot = await prisma.mealTimeSlot.upsert({
-      where: { name: slotName },
-      update: {
-        labelFa,
-        defaultTime,
-        order,
-        isActive,
-      },
-      create: {
-        name: slotName,
-        labelFa,
-        defaultTime,
-        order,
-        isActive,
-      },
+    const slot = await prisma.$transaction(async tx => {
+      const existing = await tx.mealTimeSlot.findMany({ select: { name: true } });
+      if (existing.some(row => row.name !== slotName && row.name.toLowerCase() === slotName.toLowerCase()))
+        throw new MealTimingError("شناسه وعده تکراری است.");
+      const row = await tx.mealTimeSlot.upsert({
+        where: { name: slotName },
+        update: { labelFa, defaultTime, order, isActive },
+        create: { name: slotName, labelFa, defaultTime, order, isActive },
+      });
+      await syncMeal(tx, row);
+      return row;
     });
 
     return NextResponse.json({ slot });
@@ -175,74 +149,39 @@ export async function PUT(request: NextRequest) {
     // Support bulk update of array of slots (including new ones)
     if (Array.isArray(body.slots)) {
       const result = await prisma.$transaction(async (tx) => {
-        const errors: { id?: string; status: number; error: string }[] = [];
-
-        for (const rawItem of body.slots as unknown[]) {
-          if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
-            errors.push({ status: 400, error: "یکی از وعده‌های ارسالی نامعتبر است" });
-            continue;
-          }
-
-          const item = rawItem as Record<string, unknown>;
-          const itemId = toTrimmedString(item.id) ?? undefined;
+        const known = await tx.mealTimeSlot.findMany();
+        const names = new Set(known.map(row => row.name.toLowerCase()));
+        const seen = new Set<string>();
+        for (const raw of body.slots as unknown[]) {
+          if (!raw || typeof raw !== "object" || Array.isArray(raw))
+            throw new MealTimingError("یکی از وعده‌های ارسالی نامعتبر است.");
+          const item = raw as Record<string, unknown>;
+          const id = toTrimmedString(item.id);
           const labelFa = toTrimmedString(item.labelFa);
           const defaultTime = toValidTime(item.defaultTime);
-
-          try {
-            if (itemId) {
-              if (!labelFa) {
-                errors.push({ id: itemId, status: 400, error: "عنوان وعده غذایی نمی‌تواند خالی باشد" });
-                continue;
-              }
-              if (!defaultTime) {
-                errors.push({ id: itemId, status: 400, error: "ساعت وعده باید در قالب HH:MM وارد شود" });
-                continue;
-              }
-              await tx.mealTimeSlot.update({
-                where: { id: itemId },
-                data: {
-                  labelFa,
-                  defaultTime,
-                  order: toOrder(item.order),
-                  isActive: typeof item.isActive === "boolean" ? item.isActive : undefined,
-                },
-              });
-            } else if (labelFa && defaultTime) {
-              const slotName =
-                toTrimmedString(item.name) ??
-                `SLOT_${Date.now()}_${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-              await tx.mealTimeSlot.create({
-                data: {
-                  name: slotName,
-                  labelFa,
-                  defaultTime,
-                  order: toOrder(item.order) ?? 0,
-                  isActive: typeof item.isActive === "boolean" ? item.isActive : true,
-                },
-              });
-            } else {
-              errors.push({
-                id: itemId,
-                status: 400,
-                error: "برای ایجاد وعده جدید، عنوان و ساعت الزامی است",
-              });
-            }
-          } catch (itemError) {
-            const mapped = statusFromPrismaError(itemError);
-            if (mapped) {
-              errors.push({ id: itemId, status: mapped.status, error: mapped.error });
-            } else {
-              console.error("Meal slots bulk item error:", itemError);
-              errors.push({ id: itemId, status: 500, error: "خطا در ذخیره این وعده غذایی" });
-            }
+          if (!labelFa || !defaultTime) throw new MealTimingError("عنوان و ساعت معتبر برای همه وعده‌ها الزامی است.");
+          if ((item.order !== undefined && toOrder(item.order) === undefined) ||
+            (item.isActive !== undefined && typeof item.isActive !== "boolean"))
+            throw new MealTimingError("ترتیب یا وضعیت وعده نامعتبر است.");
+          const fields = { labelFa, defaultTime, order: toOrder(item.order),
+            isActive: typeof item.isActive === "boolean" ? item.isActive : undefined };
+          if (id) {
+            if (seen.has(id)) throw new MealTimingError("وعده تکراری است.");
+            seen.add(id);
+            const before = known.find(row => row.id === id);
+            const updated = await tx.mealTimeSlot.update({ where: { id }, data: fields });
+            if (before?.labelFa !== updated.labelFa || before.defaultTime !== updated.defaultTime || before.isActive !== updated.isActive)
+              await syncMeal(tx, updated);
+          } else {
+            const name = toTrimmedString(item.name) ?? `SLOT_${crypto.randomUUID()}`;
+            if (names.has(name.toLowerCase())) throw new MealTimingError("شناسه وعده تکراری است.");
+            names.add(name.toLowerCase());
+            await tx.mealTimeSlot.create({ data: { name, ...fields } });
           }
         }
-
-        const slots = await tx.mealTimeSlot.findMany({ orderBy: { order: "asc" } });
-        return { slots, errors };
+        return tx.mealTimeSlot.findMany({ orderBy: { order: "asc" } });
       });
-
-      return NextResponse.json(result, { status: result.errors.length > 0 ? 207 : 200 });
+      return NextResponse.json({ slots: result, errors: [] });
     }
 
     // Single update
@@ -285,9 +224,10 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "داده‌ای برای ویرایش ارسال نشده است" }, { status: 400 });
     }
 
-    const slot = await prisma.mealTimeSlot.update({
-      where: { id },
-      data,
+    const slot = await prisma.$transaction(async tx => {
+      const row = await tx.mealTimeSlot.update({ where: { id }, data });
+      await syncMeal(tx, row);
+      return row;
     });
 
     return NextResponse.json({ slot });
@@ -317,11 +257,20 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "شناسه وعده غذایی الزامی است" }, { status: 400 });
     }
 
-    await prisma.mealTimeSlot.delete({
-      where: { id },
+    const replacementId = searchParams.get("replacementId")?.trim();
+    const detach = searchParams.get("detach") === "true";
+    if (replacementId && (replacementId === id || detach))
+      throw new MealTimingError("وعده جایگزین نامعتبر است.");
+    const affected = await prisma.$transaction(async tx => {
+      const slot = await tx.mealTimeSlot.findUniqueOrThrow({ where: { id } });
+      const replacement = replacementId ? await tx.mealTimeSlot.findUniqueOrThrow({ where: { id: replacementId } }) : null;
+      if (replacement && !replacement.isActive) throw new MealTimingError("وعده جایگزین غیرفعال است.");
+      const count = await syncMeal(tx, slot, replacement ?? (detach ? "detach" : "delete"));
+      await tx.mealTimeSlot.delete({ where: { id } });
+      return count;
     });
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, affected });
   } catch (error) {
     const mapped = statusFromPrismaError(error);
     if (mapped) {

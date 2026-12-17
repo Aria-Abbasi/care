@@ -1,141 +1,73 @@
-import { NextResponse } from "next/server";
-import type { NextRequest } from "next/server";
-import { jwtVerify } from "jose";
-import type { AuthUser } from "@/lib/auth";
-
-const JWT_SECRET_VALUE = process.env.JWT_SECRET;
-if (!JWT_SECRET_VALUE) {
-  throw new Error("JWT_SECRET environment variable is required");
-}
-const JWT_SECRET = new TextEncoder().encode(JWT_SECRET_VALUE);
+import { NextResponse, type NextRequest } from "next/server";
+import { verifyToken } from "@/lib/session";
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
-
-  // Static assets, public resources, sw.js, and the health probe. Use exact
-  // matches or prefix+slash so "/api/healthz" and "/uploads-evil" stay protected.
-  if (
-    pathname === "/_next" ||
-    pathname.startsWith("/_next/") ||
-    pathname === "/uploads" ||
-    pathname.startsWith("/uploads/") ||
-    pathname === "/api/health" ||
-    pathname.startsWith("/api/health/") ||
-    pathname === "/sw.js" ||
-    pathname === "/favicon.ico" ||
-    pathname === "/manifest.json" ||
-    pathname === "/manifest.webmanifest" ||
-    pathname === "/apple-touch-icon.png" ||
-    /^\/(?:icon(?:-\d+)?|icon-maskable-\d+)\.png$/.test(pathname)
-  ) {
+  const api = pathname.startsWith("/api/");
+  const mutation = !["GET", "HEAD", "OPTIONS"].includes(request.method);
+  if (api && mutation && request.headers.get("sec-fetch-site") === "cross-site") {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  if ([
+    "/api/health", "/api/auth/login", "/api/auth/logout", "/sw.js", "/favicon.ico",
+    "/manifest.json", "/manifest.webmanifest", "/apple-touch-icon.png",
+  ].includes(pathname) || /^\/icon(?:-maskable)?(?:-\d+)?\.png$/.test(pathname)) {
     return NextResponse.next();
   }
 
-  // Allow login/logout API routes without authentication
-  if (
-    pathname === "/api/auth/login" ||
-    pathname.startsWith("/api/auth/login/") ||
-    pathname === "/api/auth/logout" ||
-    pathname.startsWith("/api/auth/logout/")
-  ) {
-    return NextResponse.next();
-  }
-
-  const token = request.cookies.get("care_token")?.value;
-
-  // If user is accessing /login while already authenticated, redirect to their role home
+  const token = request.cookies.get("care_token")?.value ||
+    (api && request.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1]);
+  const user = token ? await verifyToken(token) : null;
+  const home = user?.role === "NURSE" ? "/nurse/timeline" : "/dashboard";
+  const redirect = (path: string) => NextResponse.redirect(new URL(path, request.url));
   if (pathname === "/login" || pathname.startsWith("/login/")) {
-    if (token) {
-      try {
-        const { payload } = await jwtVerify(token, JWT_SECRET);
-        const role = payload.role as AuthUser["role"];
-        const from = request.nextUrl.searchParams.get("from");
-
-        // If a redirect destination was passed and user has access
-        if (from && from.startsWith("/") && !from.startsWith("//") && !from.startsWith("/login")) {
-          return NextResponse.redirect(new URL(from, request.url));
-        }
-
-        // Default home redirect by role
-        if (role === "ADMIN" || role === "VIEWER") {
-          return NextResponse.redirect(new URL("/dashboard", request.url));
-        } else {
-          return NextResponse.redirect(new URL("/nurse/timeline", request.url));
-        }
-      } catch {
-        // Invalid or expired token, proceed to login page
-        return NextResponse.next();
-      }
-    }
-    return NextResponse.next();
+    if (!user) return NextResponse.next();
+    const from = request.nextUrl.searchParams.get("from");
+    if (from && /^\/(?!\/|login)/.test(from) && !/[\\\x00-\x1f]/.test(from)) return redirect(from);
+    return redirect(home);
   }
 
-  // Redirect legacy /admin/* routes to flat /* routes
-  if (pathname === "/admin" || pathname.startsWith("/admin/")) {
-    const target = pathname.replace(/^\/admin/, "") || "/dashboard";
-    return NextResponse.redirect(new URL(target, request.url));
-  }
-
-  if (!token) {
-    if (pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-    const loginUrl = new URL("/login", request.url);
-    loginUrl.searchParams.set("from", pathname);
-    return NextResponse.redirect(loginUrl);
-  }
-
+  // Legacy URLs still refer to files in public/uploads. Never let the static
+  // file server serve them directly, including percent-encoded variants.
+  let decoded: string;
   try {
-    const { payload } = await jwtVerify(token, JWT_SECRET);
-    const role = payload.role as AuthUser["role"];
-
-    // Root path redirects to appropriate role home
-    if (pathname === "/") {
-      if (role === "ADMIN" || role === "VIEWER") {
-        return NextResponse.redirect(new URL("/dashboard", request.url));
-      } else {
-        return NextResponse.redirect(new URL("/nurse/timeline", request.url));
-      }
-    }
-
-    // Protect users management route (ADMIN only)
-    if ((pathname === "/users" || pathname.startsWith("/users/")) && role !== "ADMIN") {
-      return NextResponse.redirect(new URL("/dashboard", request.url));
-    }
-
-    // Enforce read-only constraint for VIEWER: cannot change or mutate any data
-    if (role === "VIEWER" && ["POST", "PUT", "DELETE", "PATCH"].includes(request.method)) {
-      if (pathname !== "/api/auth/logout" && pathname.startsWith("/api/")) {
-        return NextResponse.json(
-          { error: "کاربر با دسترسی مشاهده‌کننده فقط امکان مشاهده اطلاعات را دارد و مجاز به تغییر نیست." },
-          { status: 403 }
-        );
-      }
-    }
-
-    // Set user headers for downstream server components
-    const requestHeaders = new Headers(request.headers);
-    requestHeaders.set("x-user-id", payload.id as string);
-    requestHeaders.set("x-user-role", role);
-    requestHeaders.set("x-user-name", encodeURIComponent(payload.fullName as string));
-
-    return NextResponse.next({
-      request: {
-        headers: requestHeaders,
-      },
-    });
+    decoded = decodeURIComponent(pathname);
   } catch {
-    // API clients must get a JSON 401, not an HTML redirect
-    if (pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-    const loginUrl = new URL("/login", request.url);
-    return NextResponse.redirect(loginUrl);
+    return new NextResponse(null, { status: 400 });
   }
+  if (/^\/uploads(?:\/|$)/i.test(decoded)) {
+    if (!user) return new NextResponse(null, { status: 401 });
+    const name = decoded.slice("/uploads/".length);
+    if (!/^[a-zA-Z0-9_-]+\.(?:jpe?g|webp|png)$/i.test(name)) {
+      return new NextResponse(null, { status: 404 });
+    }
+    return NextResponse.rewrite(new URL("/api/photos/" + name, request.url));
+  }
+
+  if (!user) {
+    if (api) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const login = new URL("/login", request.url);
+    login.searchParams.set("from", pathname);
+    return NextResponse.redirect(login);
+  }
+  if (pathname === "/") return redirect(home);
+  if (/^\/admin(?:\/|$)/.test(pathname)) {
+    return redirect(pathname.replace(/^\/admin\/*/, "/") || "/dashboard");
+  }
+  if (/^\/users(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect("/dashboard");
+
+  // All authenticated users can manage timers. The notes endpoint checks
+  // VIEWER submissions separately and only accepts the required DVT photo.
+  const timerAction = request.method === "POST" &&
+    ["/api/nurse/dvt-timer", "/api/nurse/notes"].includes(pathname);
+  if (user.role === "VIEWER" && api && mutation && !timerAction) {
+    return NextResponse.json({ error: "اجازهٔ تغییر اطلاعات را ندارید." }, { status: 403 });
+  }
+  const response = NextResponse.next();
+  if (api) response.headers.set("Cache-Control", "private, no-store");
+  return response;
 }
 
 export const config = {
-  matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|sw.js).*)",
-  ],
+  matcher: ["/((?!_next/static/|_next/image$).*)"],
 };

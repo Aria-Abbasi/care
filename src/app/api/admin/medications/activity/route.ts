@@ -1,3 +1,4 @@
+import { resolveScheduleTimings, MealTimingError } from "@/lib/mealEngine";
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { prisma } from "@/lib/prisma";
@@ -8,6 +9,7 @@ import {
   SCHEDULE_TIME_REGEX,
   findDuplicateTimingSignature,
   resolveTimingModePatch,
+  readMealTimingRules,
 } from "@/lib/scheduleForm";
 
 const INTERVAL_UNITS = ["ONCE", "HOURS", "DAYS", "WEEKS"];
@@ -68,6 +70,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({ prescriptions });
   } catch (error) {
+    if (error instanceof MealTimingError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error("Prescriptions fetch error:", error);
     return NextResponse.json({ error: "Failed to fetch prescriptions" }, { status: 500 });
   }
@@ -142,6 +145,9 @@ export async function POST(request: NextRequest) {
     // Every write of this registration commits together: a failure must not
     // leave a prescription without its schedules, or a stop without its history.
     const { prescription, createdSchedules } = await prisma.$transaction(async (tx) => {
+      await resolveScheduleTimings(tx, scheduleItems, true);
+      if (findDuplicateTimingSignature(scheduleItems) !== null)
+        throw new MealTimingError("دو نوبت با زمان و الگوی تکرار یکسان مجاز نیست.");
       // 1. If replacing previous prescription of THIS medication:
       // Deactivate previous active prescriptions and ALL active schedules of this medication
       if (replacePreviousPrescription) {
@@ -279,6 +285,7 @@ export async function POST(request: NextRequest) {
       schedules: createdSchedules,
     });
   } catch (error) {
+    if (error instanceof MealTimingError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error("Prescription create error:", error);
     return NextResponse.json({ error: "Failed to record medication activity" }, { status: 500 });
   }
@@ -350,10 +357,16 @@ export async function PUT(request: NextRequest) {
     const result = await prisma.$transaction(async (tx) => {
       const existingActive = await tx.schedule.findMany({
         where: { medicationId, isActive: true },
-        select: { id: true, groupId: true, title: true },
+        select: { id: true, groupId: true, title: true, rulesJson: true },
       });
       const existingById = new Map(existingActive.map((s) => [s.id, s]));
 
+      const legacyMixed = new Set(existingActive.map(row => Boolean(readMealTimingRules(row.rulesJson)))).size > 1;
+      const preserveModes = legacyMixed && scheduleItems.every(row => row.id && existingById.has(row.id) &&
+        Boolean(readMealTimingRules(existingById.get(row.id)?.rulesJson)) === Boolean(readMealTimingRules(row.rulesJson)));
+      await resolveScheduleTimings(tx, scheduleItems, !preserveModes);
+      if (findDuplicateTimingSignature(scheduleItems) !== null)
+        throw new MealTimingError("دو نوبت با زمان و الگوی تکرار یکسان مجاز نیست.");
       for (const item of scheduleItems) {
         if (item.id && !existingById.has(item.id)) {
           return { invalidIdError: "نوبت ارسالی متعلق به این دارو نیست یا غیرفعال شده است." };
@@ -529,6 +542,7 @@ export async function PUT(request: NextRequest) {
       schedules: result.schedules,
     });
   } catch (error) {
+    if (error instanceof MealTimingError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error("Prescription update error:", error);
     return NextResponse.json({ error: "Failed to update medication activity" }, { status: 500 });
   }
@@ -541,7 +555,7 @@ function validateAndNormalizeScheduleItems(
   const scheduleItems: any[] = [];
 
   for (const s of rawScheduleItems) {
-    if (!s || typeof s !== "object" || !s.targetTime) continue;
+    if (!s || typeof s !== "object" || !s.targetTime) return { ok: false, error: "ساعت نوبت الزامی است." };
 
     const targetTime = String(s.targetTime).trim();
     if (!SCHEDULE_TIME_REGEX.test(targetTime)) {
@@ -587,8 +601,7 @@ function validateAndNormalizeScheduleItems(
       return { ok: false, error: "تاریخ پایان باید بعد از تاریخ شروع باشد." };
     }
 
-    // Each entry keeps its OWN timing mode: the stored rulesJson of this
-    // block only, never a value borrowed from a sibling block.
+    // Normalize individual entries before validating the activity as a whole.
     const timingModePatch = resolveTimingModePatch(s);
     if (!timingModePatch.ok) {
       return { ok: false, error: timingModePatch.error };
