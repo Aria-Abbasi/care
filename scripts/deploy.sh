@@ -16,10 +16,21 @@ set -euo pipefail
 umask 077
 stage=$1
 sha=$2
+cleanup_stage() { rm -rf "$stage"; }
+trap cleanup_stage EXIT
+priv() {
+  if [[ "$(id -u)" == 0 ]]; then "$@"; else sudo -n "$@"; fi
+}
+if [[ "$(id -u)" == 0 ]]; then
+  run_uid=1001
+  run_gid=1001
+else
+  run_uid=$(id -u)
+  run_gid=$(id -g)
+fi
 app=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' care-web-app)
 [[ -n "$app" && "$app" != / ]]
 cd "$app"
-[[ "$(id -u)" != 0 ]] || { echo "Use the non-root application owner"; exit 1; }
 [[ -s data/care.db && -d uploads && -f docker-compose.yml ]]
 [[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' care-web-app)" == "$app/data" ]]
 [[ "$(docker inspect -f '{{range .Mounts}}{{if or (eq .Destination "/app/uploads") (eq .Destination "/app/public/uploads")}}{{.Source}}{{end}}{{end}}' care-web-app)" == "$app/uploads" ]]
@@ -33,34 +44,35 @@ printf '%s\n' "$previous" > "$backup/image"
 docker build -t "care-web:$sha" "$stage"
 python3 -B "$stage/scripts/verify_migration.py" data/care.db
 # Check noninteractive privileges before touching the running service.
-sudo -n true
+priv true
 docker compose stop care-app
 rollback() {
   trap - ERR
   cp "$backup/docker-compose.yml" docker-compose.yml
   if [[ -f "$backup/.env" ]]; then cp "$backup/.env" .env; else rm -f .env; fi
-  printf 'services:\n  care-app:\n    image: care-rollback:%s\n    user: "%s:%s"\n' "$sha" "$(id -u)" "$(id -g)" > "$backup/rollback.yml"
+  printf 'services:\n  care-app:\n    image: care-rollback:%s\n    user: "%s:%s"\n' "$sha" "$run_uid" "$run_gid" > "$backup/rollback.yml"
   docker compose -f docker-compose.yml -f "$backup/rollback.yml" up -d --no-build care-app
   echo "Restored previous image with additive schema. Review $backup before further changes."
   exit 1
 }
 trap rollback ERR
-sudo -n cp -a data uploads "$backup/"
-sudo -n chown -R "$(id -u):$(id -g)" "$backup/data" "$backup/uploads"
+priv cp -a data uploads "$backup/"
+priv chown -R "$(id -u):$(id -g)" "$backup/data" "$backup/uploads"
 cmp "$backup/data/care.db" data/care.db
 diff -qr "$backup/uploads" uploads
+python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); assert c.execute("PRAGMA integrity_check").fetchall()==[("ok",)]; c.close()' "$backup/data/care.db"
 
 python3 -B "$stage/scripts/migrate_v2.py" data/care.db
 # Limit private files to the container user. Do not follow links.
-sudo -n chown -R "$(id -u):$(id -g)" data uploads
-sudo -n chmod -R u+rwX,go-rwx data uploads
+priv chown -R "$run_uid:$run_gid" data uploads
+priv chmod -R u+rwX,go-rwx data uploads
 touch .env
 chmod 600 .env
 sed -i '/^JWT_SECRET=/d' .env
 printf '\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
-sed -e "s|context: \.$|context: .care-releases/$sha|" -e "/^  care-app:$/a\\    image: care-web:$sha\\n    user: \"$(id -u):$(id -g)\"" "$stage/docker-compose.yml" > docker-compose.yml
+sed -e "s|context: \.$|context: .care-releases/$sha|" -e "/^  care-app:$/a\\    image: care-web:$sha\\n    user: \"$run_uid:$run_gid\"" "$stage/docker-compose.yml" > docker-compose.yml
 # Retain the exact source alongside its image for reproducible rebuilds.
-mkdir -p .care-releases
+mkdir -p ".care-releases/$sha"
 cp -a "$stage/." ".care-releases/$sha/"
 docker compose up -d --no-build --wait --wait-timeout 90 care-app
 curl -fsS http://127.0.0.1:8080/api/health | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["version"]=="2.0.0" and r["status"]=="ok"'
