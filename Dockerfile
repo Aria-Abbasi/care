@@ -10,7 +10,7 @@ RUN apk add --no-cache libc6-compat
 WORKDIR /build
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --include=dev
 
 # Rebuild the source code only when needed
 FROM base AS builder
