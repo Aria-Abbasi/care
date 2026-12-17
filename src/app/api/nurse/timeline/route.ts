@@ -246,6 +246,7 @@ export async function GET(request: NextRequest) {
           prescription: s.prescription,
           requiresNote: s.requiresNote || false,
           vitalType: s.vitalType || null,
+          targetLegSide: s.legSide || null,
           ...details(matchedLog),
           rulesJson: meal?.rulesJson ?? s.rulesJson,
           mealRelativeLabel: mealRelativeLabel || null,

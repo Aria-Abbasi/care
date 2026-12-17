@@ -22,11 +22,21 @@ export type AdhocModalType =
   | "BOWEL"
   | "NOTE";
 
+export type DvtLegSideOption = "right" | "left" | "both";
+
+export function formatDvtLegSide(side?: string | null): string | null {
+  if (side === "right") return "پای راست";
+  if (side === "left") return "پای چپ";
+  if (side === "both") return "هر دو پا";
+  return null;
+}
+
 export interface AdhocSuggestionItem {
   id: string;
   title: string;
   category?: string | null;
   vitalType?: string | null;
+  legSide?: DvtLegSideOption | null;
   medicationId?: string | null;
   mealRelation?: string | null;
   requiresNote?: boolean;

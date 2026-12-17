@@ -70,6 +70,14 @@ async function start(body: Record<string, unknown>, user: AuthUser) {
         .some(v => typeof v === "string" && DVT_TYPES.includes(v))) {
         throw new TimerError("فعالیت مراقبت پا یافت نشد", 404);
       }
+      if ((source.legSide === "right" || source.legSide === "left") && legSide !== source.legSide) {
+        throw new TimerError(
+          source.legSide === "left"
+            ? "این فعالیت فقط برای پای چپ تعریف شده است"
+            : "این فعالیت فقط برای پای راست تعریف شده است",
+          400
+        );
+      }
     }
     if (scheduleId && await tx.taskLog.findFirst({ where: {
       scheduleId, occurrenceTime, status: "DONE", legSide, startedAt: { gte: today },

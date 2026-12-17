@@ -12,6 +12,7 @@ const VALID_VITAL_TYPES = new Set([
   "laxative",
   "clinical_photo",
 ]);
+const VALID_LEG_SIDES = new Set(["right", "left", "both"]);
 
 function cleanString(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -109,6 +110,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "نوع پارامتر بالینی معتبر نیست." }, { status: 400 });
     }
 
+    const rawLegSide = cleanString(body.legSide);
+    if (vitalType === "dvt_care" && rawLegSide && !VALID_LEG_SIDES.has(rawLegSide)) {
+      return NextResponse.json({ error: "سمت پا باید پای راست، پای چپ یا هر دو پا باشد." }, { status: 400 });
+    }
+    const legSide = vitalType === "dvt_care" ? rawLegSide || "both" : null;
+
     if (category === "medication" && !(await validateMedication(medicationId))) {
       return NextResponse.json({ error: "داروی انتخاب‌شده معتبر نیست." }, { status: 400 });
     }
@@ -118,6 +125,7 @@ export async function POST(request: NextRequest) {
         title,
         category,
         vitalType,
+        legSide,
         medicationId,
         mealRelation,
         requiresNote: Boolean(body.requiresNote),
@@ -184,6 +192,15 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "نوع پارامتر بالینی معتبر نیست." }, { status: 400 });
     }
 
+    let legSide: string | null = null;
+    if (vitalType === "dvt_care") {
+      const candidate = hasField(body, "legSide") ? cleanString(body.legSide) : existing.legSide;
+      if (candidate && !VALID_LEG_SIDES.has(candidate)) {
+        return NextResponse.json({ error: "سمت پا باید پای راست، پای چپ یا هر دو پا باشد." }, { status: 400 });
+      }
+      legSide = candidate || "both";
+    }
+
     const shouldValidateMedication =
       category === "medication" &&
       (hasField(body, "category") || hasField(body, "medicationId"));
@@ -207,6 +224,7 @@ export async function PUT(request: NextRequest) {
         title: mergedTitle,
         category,
         vitalType,
+        legSide,
         medicationId,
         mealRelation,
         requiresNote: hasField(body, "requiresNote")

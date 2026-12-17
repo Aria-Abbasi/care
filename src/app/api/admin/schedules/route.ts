@@ -13,6 +13,7 @@ import {
 
 const TIME_REGEX = SCHEDULE_TIME_REGEX;
 const SCHEDULE_CATEGORIES = ["medication", "meal", "vital", "dvt_care", "routine"];
+const VALID_LEG_SIDES = new Set(["right", "left", "both"]);
 const INTERVAL_UNITS = ["ONCE", "HOURS", "DAYS", "WEEKS"];
 const ITEM_TYPES = ["medication", "vital", "dvt_care", "routine_task", "meal"];
 const MAX_TITLE_LENGTH = 200;
@@ -273,6 +274,7 @@ export async function GET(request: NextRequest) {
         endDate: s.endDate,
         requiresNote: s.requiresNote || false,
         vitalType: s.vitalType || null,
+        legSide: s.legSide || null,
         daysOfWeek: s.daysOfWeek || "ALL",
         rulesJson: s.rulesJson || null,
         isActive: s.isActive,
@@ -332,6 +334,7 @@ export async function POST(request: NextRequest) {
       endDate,
       requiresNote = false,
       vitalType,
+      legSide,
       mealRelation,
       daysOfWeek = "ALL",
       medicationId,
@@ -486,10 +489,19 @@ export async function POST(request: NextRequest) {
       if (findDuplicateTimingSignature(scheduleBlocks.map(row => ({ ...row, targetTime: String(row.targetTime) }))) !== null)
         throw new MealTimingError("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد.");
       const created: any[] = [];
+      const isDvtSchedule =
+        category === "dvt_care" ||
+        itemType === "dvt_care" ||
+        scheduleBlocks.some((b) => b.vitalType === "dvt_care");
+      const cleanLegSide = typeof legSide === "string" && legSide.trim() ? legSide.trim() : null;
+      if (isDvtSchedule && cleanLegSide && !VALID_LEG_SIDES.has(cleanLegSide)) {
+        throw new MealTimingError("سمت پا باید پای راست، پای چپ یا هر دو پا باشد.");
+      }
       const sharedData = {
         title: title.trim(),
         category,
         itemType: itemType || (category === "medication" ? "medication" : "routine_task"),
+        legSide: isDvtSchedule ? cleanLegSide || "both" : null,
         medicationId: medicationId || null,
         isActive: true,
         groupId: sharedGroupId,
@@ -591,6 +603,7 @@ const PATCHABLE_FIELDS = [
   "endDate",
   "requiresNote",
   "vitalType",
+  "legSide",
   "mealRelation",
   "daysOfWeek",
   "medicationId",
@@ -777,6 +790,18 @@ export async function PATCH(request: NextRequest) {
     if ("vitalType" in body) {
       data.vitalType = body.vitalType ? String(body.vitalType) : null;
     }
+    const nextCategory = "category" in data ? data.category : existingSchedule.category;
+    const nextVitalType = "vitalType" in data ? data.vitalType : existingSchedule.vitalType;
+    const nextIsDvt = nextCategory === "dvt_care" || nextVitalType === "dvt_care";
+    if ("legSide" in body) {
+      const cleanSide = typeof body.legSide === "string" && body.legSide.trim() ? body.legSide.trim() : null;
+      if (nextIsDvt && cleanSide && !VALID_LEG_SIDES.has(cleanSide)) {
+        return badRequest("سمت پا باید پای راست، پای چپ یا هر دو پا باشد.");
+      }
+      data.legSide = nextIsDvt ? cleanSide || "both" : null;
+    } else if (!nextIsDvt && ("category" in data || "vitalType" in data)) {
+      data.legSide = null;
+    }
     if ("mealRelation" in body) {
       data.mealRelation = body.mealRelation ? String(body.mealRelation) : null;
     }
@@ -883,6 +908,7 @@ export async function PATCH(request: NextRequest) {
         endDate: existingSchedule.endDate,
         requiresNote: existingSchedule.requiresNote,
         vitalType: existingSchedule.vitalType,
+        legSide: existingSchedule.legSide,
         mealRelation: existingSchedule.mealRelation,
         daysOfWeek: existingSchedule.daysOfWeek,
         medicationId: existingSchedule.medicationId,

@@ -58,6 +58,7 @@ interface ScheduleItem {
   photoUrl?: string | null;
   starterName?: string | null;
   legSide?: string | null;
+  targetLegSide?: "left" | "right" | "both" | null;
   durationSeconds?: number | null;
   isOffSchedule?: boolean;
   offScheduleMinutes?: number | null;
@@ -304,11 +305,17 @@ export default function NurseTimelinePage() {
 
   const shared = useSharedTimers(fetchTimeline);
 
-  function handleStartDvtTimer(scheduleId?: string, taskTitle?: string, occurrenceTime?: string) {
+  function handleStartDvtTimer(
+    scheduleId?: string,
+    taskTitle?: string,
+    occurrenceTime?: string,
+    lockedLegSide?: "left" | "right" | "both" | null
+  ) {
     setDvtPhotoTarget({
       scheduleId,
       taskTitle: taskTitle || "مراقبت DVT",
       occurrenceTime,
+      lockedLegSide,
     });
   }
 
@@ -372,7 +379,7 @@ export default function NurseTimelinePage() {
     );
 
     if (isDvtItem) {
-      handleStartDvtTimer(itemScheduleKey, item.title, item.targetTime);
+      handleStartDvtTimer(itemScheduleKey, item.title, item.targetTime, item.targetLegSide);
       return;
     }
 
@@ -1044,7 +1051,7 @@ export default function NurseTimelinePage() {
                     <div className="flex items-center gap-3 flex-1 min-w-0">
                       <button
                         type="button"
-                        onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title, item.targetTime)}
+                        onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title, item.targetTime, item.targetLegSide)}
                         className="min-h-11 px-3.5 py-2.5 rounded-2xl font-mono text-sm font-black flex items-center justify-center flex-shrink-0 shadow-sm bg-teal-600 hover:bg-teal-700 text-white transition active:scale-90"
                         title="شروع تایمر بالا بردن پا"
                       >
@@ -1074,7 +1081,7 @@ export default function NurseTimelinePage() {
 
                     <button
                       type="button"
-                      onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title, item.targetTime)}
+                      onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title, item.targetTime, item.targetLegSide)}
                       className="min-h-11 px-3 py-2 rounded-2xl bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 hover:bg-teal-600 hover:text-white border border-teal-200 dark:border-teal-800 text-xs font-bold transition flex items-center justify-center gap-1.5 w-full sm:w-auto"
                       title="شروع تایمر DVT"
                     >

@@ -540,7 +540,11 @@ export default function QuickActionFAB({
     if (vital) {
       if (vital.id === "dvt_care") {
         setActiveModal(null);
-        setDvtPhotoTarget({ taskTitle: suggestion.title, templateId: suggestion.id });
+        setDvtPhotoTarget({
+          taskTitle: suggestion.title,
+          templateId: suggestion.id,
+          lockedLegSide: suggestion.legSide ?? null,
+        });
         return;
       }
       if (vital.bowelMode) setBowelMode(vital.bowelMode);

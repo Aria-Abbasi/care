@@ -32,12 +32,14 @@ import JalaliDatePicker from "@/components/JalaliDatePicker";
 import {
   ADHOC_CATEGORIES,
   ADHOC_VITAL_TYPES,
+  formatDvtLegSide,
   getAdhocCategory,
   getAdhocCategoryLabel,
   getAdhocVitalType,
   normalizeAdhocCategory,
   type AdhocCategoryId,
   type AdhocSuggestionItem,
+  type DvtLegSideOption,
 } from "@/lib/adhoc-meta";
 
 interface MealSlotItem {
@@ -101,6 +103,7 @@ interface ScheduleItem {
   endDate?: string | null;
   requiresNote: boolean;
   vitalType?: string | null;
+  legSide?: DvtLegSideOption | null;
   daysOfWeek?: string | null;
   rulesJson?: string | null;
   isActive: boolean;
@@ -186,6 +189,7 @@ export default function AdminSchedulesPage() {
   const [editingSuggestion, setEditingSuggestion] = useState<AdhocSuggestionItem | null>(null);
   const [adhocFormCategory, setAdhocFormCategory] = useState<AdhocCategoryId>("routine");
   const [adhocFormVitalType, setAdhocFormVitalType] = useState<string>("");
+  const [adhocFormLegSide, setAdhocFormLegSide] = useState<DvtLegSideOption>("both");
   const [adhocFormMedicationId, setAdhocFormMedicationId] = useState<string>("");
   const [adhocFormMealRelation, setAdhocFormMealRelation] = useState<string>("");
   const [adhocFormTitle, setAdhocFormTitle] = useState<string>("");
@@ -204,6 +208,7 @@ export default function AdminSchedulesPage() {
   // Form states
   const [formCategory, setFormCategory] = useState<"medication" | "meal" | "vital" | "dvt_care" | "routine">("routine");
   const [formVitalType, setFormVitalType] = useState<string | null>(null);
+  const [formLegSide, setFormLegSide] = useState<DvtLegSideOption>("both");
   const [formMedicationId, setFormMedicationId] = useState<string>("");
   const [formTitle, setFormTitle] = useState("");
   const [formBlocks, setFormBlocks] = useState<ScheduleFormBlock[]>([createTimingBlock()]);
@@ -478,6 +483,7 @@ export default function AdminSchedulesPage() {
     setEditingSuggestion(null);
     setAdhocFormCategory("routine");
     setAdhocFormVitalType("");
+    setAdhocFormLegSide("both");
     setAdhocFormMedicationId("");
     setAdhocFormMealRelation("");
     setAdhocFormTitle("");
@@ -500,6 +506,7 @@ export default function AdminSchedulesPage() {
         : normalized;
     setAdhocFormCategory(effectiveCategory);
     setAdhocFormVitalType(sug.vitalType || "");
+    setAdhocFormLegSide(sug.legSide === "right" || sug.legSide === "left" || sug.legSide === "both" ? sug.legSide : "both");
     setAdhocFormMedicationId(sug.medicationId || "");
     setAdhocFormMealRelation(sug.mealRelation || "");
     setAdhocFormTitle(sug.title || "");
@@ -552,6 +559,7 @@ export default function AdminSchedulesPage() {
       title,
       category: adhocFormCategory,
       vitalType: adhocFormCategory === "vital" ? adhocFormVitalType : null,
+      legSide: adhocFormCategory === "vital" && adhocFormVitalType === "dvt_care" ? adhocFormLegSide : null,
       medicationId: adhocFormCategory === "medication" ? adhocFormMedicationId : null,
       mealRelation: adhocFormCategory === "meal" ? adhocFormMealRelation || null : null,
       requiresNote: adhocFormRequiresNote,
@@ -625,6 +633,7 @@ export default function AdminSchedulesPage() {
     setEditingSchedule(null);
     setFormCategory("routine");
     setFormVitalType(null);
+    setFormLegSide("both");
     setFormMedicationId("");
     setFormTitle("");
     setFormBlocks([
@@ -648,6 +657,7 @@ export default function AdminSchedulesPage() {
     const cat = (s.category === "dvt_care" ? "vital" : s.category as any) || "routine";
     setFormCategory(cat);
     setFormVitalType(s.vitalType || (s.category === "dvt_care" ? "dvt_care" : null));
+    setFormLegSide(s.legSide === "right" || s.legSide === "left" || s.legSide === "both" ? s.legSide : "both");
     setFormMedicationId(s.medication?.id || "");
     const lockedMedTitle =
       cat === "medication" && s.medication?.nameFa
@@ -904,6 +914,10 @@ export default function AdminSchedulesPage() {
         medicationId: null,
         requiresNote: formRequiresNote,
         vitalType: formCategory === "vital" || formCategory === "dvt_care" ? formVitalType : null,
+        legSide:
+          (formCategory === "vital" && formVitalType === "dvt_care") || formCategory === "dvt_care"
+            ? formLegSide
+            : null,
       };
 
       if (editingSchedule) {
@@ -1500,7 +1514,8 @@ export default function AdminSchedulesPage() {
                             {s.vitalType === "blood_pressure" && "🩺 فشار خون"}
                             {s.vitalType === "urine_output" && "⚡ ادرار سوند"}
                             {s.vitalType === "water_intake" && "💧 آب و مایعات"}
-                            {s.vitalType === "dvt_care" && "⏱️ مراقبت DVT"}
+                            {s.vitalType === "dvt_care" &&
+                              `⏱️ مراقبت DVT${formatDvtLegSide(s.legSide) ? ` · ${formatDvtLegSide(s.legSide)}` : ""}`}
                             {s.vitalType === "bowel_movement" && "😊 کارکرد روده"}
                             {s.vitalType === "laxative" && "💊 داروی ملین"}
                             {s.vitalType === "clinical_photo" && "📷 تصویر بالینی"}
@@ -1804,7 +1819,11 @@ export default function AdminSchedulesPage() {
                           </div>
 
                           <div className="mt-1.5 flex items-center gap-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 flex-wrap">
-                            {vital && <span>{"پارامتر بالینی: " + vital.title}</span>}
+                            {vital && (
+                              <span>
+                                {"پارامتر بالینی: " + vital.title + (vital.id === "dvt_care" && formatDvtLegSide(sug.legSide) ? " · " + formatDvtLegSide(sug.legSide) : "")}
+                              </span>
+                            )}
                             {!vital && med && (
                               <span>
                                 {"داروی متصل: " + (med.boxNumber ? "کد " + toPersianDigits(med.boxNumber) + " - " : "") + med.nameFa}
@@ -1961,6 +1980,49 @@ export default function AdminSchedulesPage() {
                         );
                       })}
                     </div>
+
+                    {adhocFormVitalType === "dvt_care" && (
+                      <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-700/80 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-black text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                            سمت پای هدف در این فعالیت:
+                          </label>
+                          <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                            {adhocFormLegSide === "both" ? "انتخاب توسط پرستار" : "قفل برای پرستار"}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          {(
+                            [
+                              { id: "right", label: "پای راست" },
+                              { id: "left", label: "پای چپ" },
+                              { id: "both", label: "هر دو پا" },
+                            ] as const
+                          ).map((opt) => {
+                            const active = adhocFormLegSide === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setAdhocFormLegSide(opt.id)}
+                                className={`min-h-11 px-3 py-2 rounded-xl border-2 text-xs font-black transition ${
+                                  active
+                                    ? "bg-teal-600 border-teal-600 text-white shadow-sm shadow-teal-600/25"
+                                    : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-teal-400 dark:hover:border-teal-600"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                          در حالت «پای راست» یا «پای چپ»، سمت پا هنگام شروع تایمر برای پرستار قفل می‌شود تا اشتباه ثبت نشود.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2299,6 +2361,49 @@ export default function AdminSchedulesPage() {
                         );
                       })}
                     </div>
+
+                    {formVitalType === "dvt_care" && (
+                      <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-700/80 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-xs font-black text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                            سمت پای هدف در این فعالیت:
+                          </label>
+                          <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                            {formLegSide === "both" ? "انتخاب توسط پرستار" : "قفل برای پرستار"}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          {(
+                            [
+                              { id: "right", label: "پای راست" },
+                              { id: "left", label: "پای چپ" },
+                              { id: "both", label: "هر دو پا" },
+                            ] as const
+                          ).map((opt) => {
+                            const active = formLegSide === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => setFormLegSide(opt.id)}
+                                className={`min-h-11 px-3 py-2 rounded-xl border-2 text-xs font-black transition ${
+                                  active
+                                    ? "bg-teal-600 border-teal-600 text-white shadow-sm shadow-teal-600/25"
+                                    : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-teal-400 dark:hover:border-teal-600"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
+                          در حالت «پای راست» یا «پای چپ»، سمت پا هنگام شروع تایمر برای پرستار قفل می‌شود تا اشتباه ثبت نشود.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2555,22 +2660,93 @@ export default function AdminSchedulesPage() {
                 </div>
 
                 <fieldset className="space-y-2">
-                  <legend className="text-xs font-black">نوع زمان‌بندی فعالیت</legend>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(["FIXED", "MEAL_RELATIVE"] as const).map((mode) => {
+                  <legend className="text-[11px] font-black text-slate-700 dark:text-slate-300">
+                    نوع زمان‌بندی فعالیت
+                  </legend>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        {
+                          mode: "FIXED" as const,
+                          title: "ساعت مشخص",
+                          desc: "اجرا در ساعت ثابت دلخواه",
+                          icon: Clock,
+                        },
+                        {
+                          mode: "MEAL_RELATIVE" as const,
+                          title: "بر اساس وعده غذایی",
+                          desc: "خودکار بر پایه صبحانه، ناهار، شام...",
+                          icon: Utensils,
+                        },
+                      ]
+                    ).map(({ mode, title, desc, icon: ModeIcon }) => {
                       const selected = !mixedModes && formBlocks[0]?.timingMode === mode;
+                      const isDisabled = mode === "MEAL_RELATIVE" && !activeMeals.length;
                       return (
-                        <label key={mode} className={`flex items-center gap-2 cursor-pointer rounded-xl border p-3 text-xs font-bold ${selected ? "border-care-600 bg-care-50 text-care-900 dark:bg-care-950 dark:text-care-100" : "border-slate-300 dark:border-slate-700"}`}>
-                          <input type="radio" name="activityMode" value={mode} checked={selected}
-                            disabled={mode === "MEAL_RELATIVE" && !activeMeals.length}
-                            onChange={() => selectMode(mode)} />
-                          {mode === "FIXED" ? "ساعت مشخص" : "بر اساس وعده غذایی"}
+                        <label
+                          key={mode}
+                          className={`group relative flex items-center gap-3 rounded-2xl border-2 p-3 transition-all ${
+                            isDisabled
+                              ? "opacity-50 cursor-not-allowed border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60"
+                              : selected
+                              ? "cursor-pointer border-emerald-600 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-100 shadow-sm ring-2 ring-emerald-500/20"
+                              : "cursor-pointer border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="activityMode"
+                            value={mode}
+                            checked={selected}
+                            disabled={isDisabled}
+                            onChange={() => selectMode(mode)}
+                            className="sr-only"
+                          />
+                          <div
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition ${
+                              selected
+                                ? "bg-emerald-600 text-white shadow-xs"
+                                : "bg-slate-100 dark:bg-slate-700/80 text-slate-500 dark:text-slate-400"
+                            }`}
+                          >
+                            <ModeIcon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-black leading-tight">{title}</div>
+                            <div
+                              className={`text-[10px] font-medium mt-0.5 truncate ${
+                                selected
+                                  ? "text-emerald-800 dark:text-emerald-300"
+                                  : "text-slate-500 dark:text-slate-400"
+                              }`}
+                            >
+                              {desc}
+                            </div>
+                          </div>
+                          <span
+                            aria-hidden="true"
+                            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition ${
+                              selected
+                                ? "border-emerald-600 dark:border-emerald-400 bg-emerald-600 dark:bg-emerald-500 text-white"
+                                : "border-slate-300 dark:border-slate-600"
+                            }`}
+                          >
+                            {selected && <Check className="w-3 h-3 stroke-[3]" />}
+                          </span>
                         </label>
                       );
                     })}
                   </div>
-                  {!activeMeals.length && <p className="text-xs">برای زمان‌بندی وعده‌محور، ابتدا یک وعده فعال تعریف کنید.</p>}
-                  {mixedModes && <p className="text-xs leading-6 text-amber-700 dark:text-amber-300">این فعالیت قدیمی ترکیبی است. برای حفظ تنظیمات قبلی نوع زمان‌بندی را تغییر ندهید. برای افزودن نوبت، یک نوع برای همه نوبت‌ها انتخاب کنید.</p>}
+                  {!activeMeals.length && (
+                    <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      برای زمان‌بندی وعده‌محور، ابتدا یک وعده فعال تعریف کنید.
+                    </p>
+                  )}
+                  {mixedModes && (
+                    <p className="text-xs leading-6 text-amber-700 dark:text-amber-300">
+                      این فعالیت قدیمی ترکیبی است. برای حفظ تنظیمات قبلی نوع زمان‌بندی را تغییر ندهید. برای افزودن نوبت، یک نوع برای همه نوبت‌ها انتخاب کنید.
+                    </p>
+                  )}
                 </fieldset>
                 {formBlocks.map((block, index) => (
                   <TimingBlock

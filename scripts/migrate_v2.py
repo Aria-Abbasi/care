@@ -5,10 +5,10 @@ import sqlite3
 import tempfile
 
 COLUMNS = {
-    "Schedule": {"groupId": "TEXT"},
+    "Schedule": {"groupId": "TEXT", "legSide": "TEXT"},
     "AdhocSuggestion": {"defaultNotes": "TEXT", "mealRelation": "TEXT",
                         "requiresNote": "BOOLEAN NOT NULL DEFAULT false", "medicationId": "TEXT",
-                        "isActive": "BOOLEAN NOT NULL DEFAULT true", "vitalType": "TEXT"},
+                        "isActive": "BOOLEAN NOT NULL DEFAULT true", "vitalType": "TEXT", "legSide": "TEXT"},
     "ClinicalNote": {"legSide": "TEXT", "timerId": "TEXT", "taskLogId": "TEXT",
                      "deletedAt": "DATETIME", "deletedById": "TEXT", "deleteReason": "TEXT"},
     "ActiveTimer": {"occurrenceTime": "TEXT", "legSide": "TEXT", "occurrenceKey": "TEXT", "photoNoteId": "TEXT",

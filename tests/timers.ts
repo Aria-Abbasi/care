@@ -126,6 +126,20 @@ async function main() {
   eq(await prisma.timerEvent.count({ where: { timerId: timed.id, action: "STOP" } }), 1, "exactly one stop");
   await post(a.token, scheduled, 409);
   await post(c.token, { action: "CANCEL", timerId: next.id }, 200);
+  const leftOnly = await prisma.schedule.create({ data: {
+    itemType: "vital", category: "vital", vitalType: "dvt_care", legSide: "left", title: "left-" + suffix, targetTime: "02:00",
+  } });
+  await post(a.token, { ...start, scheduleId: leftOnly.id, occurrenceTime: "02:00", legSide: "right" }, 400);
+  const leftStarted = (await post(a.token, { ...start, scheduleId: leftOnly.id, occurrenceTime: "02:00", legSide: "left" }, 200)).timer;
+  eq(leftStarted.legSide, "left", "locked left schedule starts left");
+  await post(c.token, { action: "CANCEL", timerId: leftStarted.id }, 200);
+  const rightTemplate = await prisma.adhocSuggestion.create({ data: {
+    title: "right-tpl-" + suffix, category: "vital", vitalType: "dvt_care", legSide: "right",
+  } });
+  await post(a.token, { ...start, templateId: rightTemplate.id, legSide: "left" }, 400);
+  const rightStarted = (await post(a.token, { ...start, templateId: rightTemplate.id, legSide: "right" }, 200)).timer;
+  eq(rightStarted.legSide, "right", "locked right template starts right");
+  await post(c.token, { action: "CANCEL", timerId: rightStarted.id }, 200);
   eq((await visible(a.token)).length, 0, "all closed");
   console.log(checks + " timer checks passed");
 }
