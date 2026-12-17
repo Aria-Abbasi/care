@@ -41,7 +41,11 @@ if [[ -f .env ]]; then cp -a .env "$backup/"; fi
 previous=$(docker inspect -f '{{.Image}}' care-web-app)
 docker tag "$previous" "care-rollback:$sha"
 printf '%s\n' "$previous" > "$backup/image"
-docker build -t "care-web:$sha" "$stage"
+if docker image inspect node:22-alpine >/dev/null 2>&1; then
+  docker build -t "care-web:$sha" "$stage"
+else
+  docker build --build-arg BASE_IMAGE="care-rollback:$sha" -t "care-web:$sha" "$stage"
+fi
 python3 -B "$stage/scripts/verify_migration.py" data/care.db
 # Check noninteractive privileges before touching the running service.
 priv true
