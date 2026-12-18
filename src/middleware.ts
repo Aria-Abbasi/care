@@ -1,6 +1,20 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { verifyToken } from "@/lib/session";
 
+function buildRedirectUrl(request: NextRequest, path: string): URL {
+  const hostHeader = request.headers.get("host")?.trim();
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const isForwardedNonLocal = Boolean(forwardedHost && !/^localhost(?::\d+)?$/i.test(forwardedHost));
+  const host = isForwardedNonLocal ? forwardedHost : (hostHeader || forwardedHost);
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const rawProto = forwardedProto || request.nextUrl.protocol.replace(/:$/, "").toLowerCase();
+  const proto = rawProto === "https" ? "https" : "http";
+  if (host && /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(host)) {
+    return new URL(path, `${proto}://${host}`);
+  }
+  return new URL(path, request.url);
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const api = pathname.startsWith("/api/");
@@ -19,7 +33,7 @@ export async function middleware(request: NextRequest) {
     (api && request.headers.get("Authorization")?.match(/^Bearer (\S+)$/i)?.[1]);
   const user = token ? await verifyToken(token) : null;
   const home = user?.role === "NURSE" ? "/nurse/timeline" : "/dashboard";
-  const redirect = (path: string) => NextResponse.redirect(new URL(path, request.url));
+  const redirect = (path: string) => NextResponse.redirect(buildRedirectUrl(request, path));
   if (pathname === "/login" || pathname.startsWith("/login/")) {
     if (!user) return NextResponse.next();
     const from = request.nextUrl.searchParams.get("from");
@@ -46,7 +60,7 @@ export async function middleware(request: NextRequest) {
 
   if (!user) {
     if (api) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    const login = new URL("/login", request.url);
+    const login = buildRedirectUrl(request, "/login");
     login.searchParams.set("from", pathname);
     return NextResponse.redirect(login);
   }

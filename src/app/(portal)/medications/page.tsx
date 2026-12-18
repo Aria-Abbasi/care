@@ -117,7 +117,7 @@ export default function AdminMedicationsPage() {
   const [medications, setMedications] = useState<Medication[]>([]);
   const [history, setHistory] = useState<MedicationHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [userRole, setUserRole] = useState<string>("ADMIN");
+  const [userRole, setUserRole] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"active" | "low_stock" | "discontinued" | "history" | "all">("active");
   const [historyActionFilter, setHistoryActionFilter] = useState<

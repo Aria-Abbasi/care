@@ -25,6 +25,9 @@ function canRoleAccessPath(role: AuthUser["role"], target: string): boolean {
   if (target.startsWith("/users") || target.startsWith("/admin")) {
     return role === "ADMIN";
   }
+  if (target.startsWith("/medical-documents")) {
+    return role === "ADMIN" || role === "VIEWER";
+  }
   return true;
 }
 
@@ -114,12 +117,18 @@ function LoginForm() {
       {/* Unified Single Login Form */}
       <form onSubmit={handleLogin} className="space-y-4">
         <div>
-          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+          <label
+            htmlFor="login-username"
+            className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+          >
             نام کاربری
           </label>
           <div className="relative">
             <input
+              id="login-username"
+              name="username"
               type="text"
+              autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="نام کاربری خود را وارد کنید"
@@ -132,12 +141,18 @@ function LoginForm() {
         </div>
 
         <div>
-          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+          <label
+            htmlFor="login-password"
+            className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5"
+          >
             رمز عبور
           </label>
           <div className="relative">
             <input
+              id="login-password"
+              name="password"
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"

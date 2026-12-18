@@ -71,6 +71,8 @@ if docker buildx version >/dev/null 2>&1; then
   export DOCKER_BUILDKIT=1
 fi
 if docker image inspect node:22-alpine >/dev/null 2>&1; then
+  # Maintain a clean reusable local base tag so future offline deploys never chain rollback images.
+  docker tag node:22-alpine care-base:node22 >/dev/null 2>&1 || true
   docker build -t "care-web:$sha" "$stage"
 elif docker image inspect care-base:node22 >/dev/null 2>&1; then
   docker build --build-arg BASE_IMAGE="care-base:node22" -t "care-web:$sha" "$stage"
@@ -120,6 +122,8 @@ PY
 diff -qr "$backup/uploads" uploads
 
 python3 -B "$stage/scripts/migrate_v2.py" data/care.db --backup-dir "$backup/pre-migrate"
+# Ensure private medical-documents directory exists inside mounted uploads volume.
+mkdir -p uploads/medical-documents uploads/medical-documents/thumbs
 # Limit private files to the container user. Do not follow links.
 priv chown -R "$run_uid:$run_gid" data uploads
 priv chmod -R u+rwX,go-rwx data uploads

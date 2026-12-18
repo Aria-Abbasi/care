@@ -86,19 +86,19 @@ export default function AdminNav({ user, initialUser }: AdminNavProps) {
           : "در حال بارگذاری...";
 
   return (
-    <nav className="no-print bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 shadow-sm transition-colors">
+    <nav className="no-print overflow-x-clip bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 shadow-sm transition-colors">
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between gap-3 h-16">
+        <div className="flex items-center justify-between gap-2 sm:gap-3 h-16">
           {/* Logo & Title */}
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 shrink-0">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-600 flex items-center justify-center text-white shadow-md shadow-emerald-600/30 shrink-0">
-              <HeartPulse className="w-6 h-6" />
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 xl:flex-initial">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-emerald-600 flex items-center justify-center text-white shadow-md shadow-emerald-600/30 shrink-0">
+              <HeartPulse className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-black text-slate-900 dark:text-slate-100 leading-tight truncate">
+              <div className="text-[13px] sm:text-sm font-black text-slate-900 dark:text-slate-100 leading-tight truncate">
                 سامانه مراقبت در منزل
               </div>
-              <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 truncate">
+              <div className="text-[10px] sm:text-[11px] font-bold text-emerald-700 dark:text-emerald-400 truncate">
                 پرونده مراقبت ({roleSubtitle})
               </div>
             </div>
@@ -133,7 +133,7 @@ export default function AdminNav({ user, initialUser }: AdminNavProps) {
           </div>
 
           {/* Quick actions */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <ThemeToggle />
 
             {userRole !== "NURSE" && (

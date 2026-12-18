@@ -214,7 +214,7 @@ export default function AdminSchedulesPage() {
   const [formBlocks, setFormBlocks] = useState<ScheduleFormBlock[]>([createTimingBlock()]);
   const [formMealRelation, setFormMealRelation] = useState("NONE");
   const [formRequiresNote, setFormRequiresNote] = useState<boolean>(false);
-  const [userRole, setUserRole] = useState<string>("ADMIN");
+  const [userRole, setUserRole] = useState<string>("");
 
   // Medication prescription fields (unified with medication activity)
   const [formRxDoctorName, setFormRxDoctorName] = useState("");

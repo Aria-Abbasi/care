@@ -24,7 +24,7 @@ export default function AdminRecipesPage() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<"diet" | "smoothie">("diet");
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [userRole, setUserRole] = useState<string>("ADMIN");
+  const [userRole, setUserRole] = useState<string>("");
 
   // Form state
   const [formTitle, setFormTitle] = useState("");
