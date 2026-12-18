@@ -1,16 +1,17 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   CheckCircle2, Clock, Pill, Check,
   AlertCircle, AlertTriangle, Droplets, Activity, Heart, RefreshCw, ListFilter, Sparkles,
   FileText, X, Stethoscope, Timer, Smile, Camera, HeartPulse, RotateCcw, Edit3, Utensils,
   ShoppingCart, Package, Plus
 } from "lucide-react";
-import { toPersianDigits, formatJalaliTime } from "@/lib/jalali";
+import { toPersianDigits, formatJalaliTime, formatJalaliDate } from "@/lib/jalali";
+import { formatDurationFa } from "@/lib/duration";
 import { formatOffScheduleBadge } from "@/lib/scheduleForm";
 import QuickActionFAB, { ActiveActionTrigger, QuickModalType } from "@/components/nurse/QuickActionFAB";
-import SharedTimers, { useSharedTimers } from "@/components/nurse/SharedTimers";
+import SharedTimers, { useSharedTimers, type TimerNotice } from "@/components/nurse/SharedTimers";
 import PhotoPreview from "@/components/nurse/PhotoPreview";
 import DvtStartPhotoModal, { type DvtStartTarget } from "@/components/nurse/DvtStartPhotoModal";
 
@@ -60,6 +61,10 @@ interface ScheduleItem {
   legSide?: string | null;
   targetLegSide?: "left" | "right" | "both" | null;
   durationSeconds?: number | null;
+  startedAt?: string | null;
+  timerId?: string | null;
+  recoveredAt?: string | null;
+  recoveryReason?: string | null;
   isOffSchedule?: boolean;
   offScheduleMinutes?: number | null;
 }
@@ -249,11 +254,19 @@ export default function NurseTimelinePage() {
   const [loading, setLoading] = useState(true);
   const [completingId, setCompletingId] = useState<string | null>(null);
   const [activeAction, setActiveAction] = useState<ActiveActionTrigger | null>(null);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<TimerNotice | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const timelineVersionRef = useRef(0);
+  const timelineAbortRef = useRef<AbortController | null>(null);
+
+  const showNotice = useCallback((notice: TimerNotice) => {
+    setToast(notice);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 5000);
+  }, []);
 
   function showToast(msg: string) {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4000);
+    showNotice({ kind: "error", message: msg });
   }
 
   // Note popup state for tasks with requiresNote
@@ -270,10 +283,19 @@ export default function NurseTimelinePage() {
   const [savingEdit, setSavingEdit] = useState(false);
 
   const fetchTimeline = useCallback(async () => {
+    const reqVersion = ++timelineVersionRef.current;
+    timelineAbortRef.current?.abort();
+    const controller = new AbortController();
+    timelineAbortRef.current = controller;
     try {
-      const res = await fetch("/api/nurse/timeline");
+      const res = await fetch("/api/nurse/timeline", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (timelineVersionRef.current !== reqVersion) return;
       if (res.ok) {
         const data = await res.json();
+        if (timelineVersionRef.current !== reqVersion) return;
         setSyncError(false);
         setSchedules(data.schedules || []);
         setSkippedTasks(data.skippedTasks || []);
@@ -283,10 +305,13 @@ export default function NurseTimelinePage() {
         setSyncError(true);
       }
     } catch (err) {
+      if (controller.signal.aborted || timelineVersionRef.current !== reqVersion) return;
       setSyncError(true);
       console.error("Fetch timeline error:", err);
     } finally {
-      setLoading(false);
+      if (timelineVersionRef.current === reqVersion) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -298,9 +323,20 @@ export default function NurseTimelinePage() {
   }, [fetchTimeline]);
 
   useEffect(() => {
-    fetchTimeline();
-    const interval = setInterval(fetchTimeline, 30000); // Auto-refresh every 30s
-    return () => clearInterval(interval);
+    const syncIfVisible = () => {
+      if (!document.hidden) void fetchTimeline();
+    };
+    void fetchTimeline();
+    const interval = window.setInterval(syncIfVisible, 30000);
+    document.addEventListener("visibilitychange", syncIfVisible);
+    window.addEventListener("online", syncIfVisible);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", syncIfVisible);
+      window.removeEventListener("online", syncIfVisible);
+      timelineAbortRef.current?.abort();
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
   }, [fetchTimeline]);
 
   const shared = useSharedTimers(fetchTimeline);
@@ -508,22 +544,26 @@ export default function NurseTimelinePage() {
 
       if (res.ok) {
         setSchedules((prev) =>
-          prev.map((s) =>
-            s.id === item.id
-              ? {
-                  ...s,
-                  isCompleted: false,
-                  completedAt: null,
-                  completedBy: null,
-                  notes: null,
-                  taskLogId: null,
-                }
-              : s
-          )
+          item.id.startsWith("adhoc_")
+            ? prev.filter((s) => s.id !== item.id)
+            : prev.map((s) =>
+                s.id === item.id
+                  ? {
+                      ...s,
+                      isCompleted: false,
+                      completedAt: null,
+                      completedBy: null,
+                      notes: null,
+                      taskLogId: null,
+                    }
+                  : s
+              )
         );
+        showNotice({ kind: "warning", message: `ثبت «${item.title}» بازگردانی شد.` });
         fetchTimeline();
       } else {
-        alert("خطا در بازگردانی تسک");
+        const err = await res.json().catch(() => ({} as { error?: string }));
+        alert(err.error || "خطا در بازگردانی تسک");
       }
     } catch (err) {
       console.error("Undo task error:", err);
@@ -624,9 +664,11 @@ export default function NurseTimelinePage() {
 
       if (res.ok) {
         setEditModalItem(null);
+        showNotice({ kind: "success", message: "تغییرات با موفقیت ذخیره شد." });
         fetchTimeline();
       } else {
-        alert("خطا در ذخیره تغییرات");
+        const err = await res.json().catch(() => ({} as { error?: string }));
+        alert(err.error || "خطا در ذخیره تغییرات");
       }
     } catch (err) {
       console.error("Save edit error:", err);
@@ -668,19 +710,31 @@ export default function NurseTimelinePage() {
 
   return (
     <div className="p-4 space-y-4 pb-28">
-      {/* Error / Status Toast */}
-      {toastMessage && (
+      {/* Status Toast */}
+      {toast && (
         <div
           role="alert"
-          className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-2rem)] sm:max-w-md px-4 py-3 rounded-2xl bg-rose-700/95 backdrop-blur-md text-white font-bold text-xs shadow-2xl flex items-center gap-2 border border-rose-400/40"
+          className={`fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-2rem)] sm:max-w-md px-4 py-3 rounded-2xl backdrop-blur-md text-white font-bold text-xs shadow-2xl flex items-center gap-2 border ${
+            toast.kind === "success"
+              ? "bg-emerald-700/95 border-emerald-400/40"
+              : toast.kind === "warning"
+              ? "bg-amber-700/95 border-amber-400/40"
+              : "bg-rose-700/95 border-rose-400/40"
+          }`}
         >
-          <AlertCircle className="w-4 h-4 shrink-0 text-rose-200" />
-          <span className="break-words">{toastMessage}</span>
+          {toast.kind === "success" ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-200" />
+          ) : toast.kind === "warning" ? (
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-200" />
+          )}
+          <span className="break-words">{toast.message}</span>
         </div>
       )}
 
       {syncError && <p role="alert" className="text-xs text-amber-800 dark:text-amber-300">دریافت فعالیت‌های امروز ناموفق بود. فهرست ممکن است به‌روز نباشد.</p>}
-      <SharedTimers {...shared} />
+      <SharedTimers {...shared} onNotify={showNotice} />
 
       {/* Daily Quick Status Bar */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-4 shadow-sm border border-slate-200/80 dark:border-slate-800 transition-colors">
@@ -876,8 +930,12 @@ export default function NurseTimelinePage() {
               item.vitalType === "dvt_care" ||
               item.vitalType === "dvt_timer" ||
               item.category === "dvt_care";
+            const todayJalali = formatJalaliDate(new Date());
             const isThisDvtRunning = !isCompleted && isDvt && shared.timers.some(timer =>
-              timer.scheduleId === (item.scheduleId ?? item.id) && timer.occurrenceTime === item.targetTime
+              timer.scheduleId === (item.scheduleId ?? item.id) &&
+              timer.occurrenceTime === item.targetTime &&
+              formatJalaliDate(timer.startTime) === todayJalali &&
+              (!item.targetLegSide || item.targetLegSide === "both" || timer.legSide === item.targetLegSide)
             );
             const vitalMeta = item.vitalType ? VITAL_META[item.vitalType] : null;
             const VitalIcon = vitalMeta?.icon;
@@ -895,7 +953,7 @@ export default function NurseTimelinePage() {
                   minute: "numeric",
                   hour12: false,
                 }).formatToParts(d);
-                const nowH = parseInt(parts.find((p) => p.type === "hour")?.value || "0", 10);
+                const nowH = parseInt(parts.find((p) => p.type === "hour")?.value || "0", 10) % 24;
                 const nowM = parseInt(parts.find((p) => p.type === "minute")?.value || "0", 10);
                 const nowMin = nowH * 60 + nowM;
                 isOverdue = nowMin - targetMin > 30;
@@ -981,8 +1039,13 @@ export default function NurseTimelinePage() {
                         <span>{item.completedBy || "پرستار"}</span>
                         <span>•</span>
                         <span className="text-slate-500 dark:text-slate-400">
-                          {item.id.startsWith("adhoc_") ? "خارج از برنامه" : `مقرر: ${toPersianDigits(item.targetTime)}`}
+                          {item.id.startsWith("adhoc_") && !item.scheduleId ? "خارج از برنامه" : `مقرر: ${toPersianDigits(item.targetTime)}`}
                         </span>
+                        {item.recoveredAt && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700 text-[10px] font-black">
+                            بازیابی‌شده
+                          </span>
+                        )}
                         {item.isOffSchedule && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 text-[10px] font-black">
                             <AlertTriangle className="w-3 h-3 text-amber-700 dark:text-amber-300" />
@@ -1019,11 +1082,22 @@ export default function NurseTimelinePage() {
                       {item.title}
                     </div>
 
-                    {(item.photoUrl || item.starterName || item.legSide) && (
+                    {(item.photoUrl || item.starterName || item.legSide || item.durationSeconds != null) && (
                       <div className="flex items-center gap-3 text-xs">
                         {item.photoUrl && <PhotoPreview compact src={item.photoUrl} alt={item.title} />}
                         <div className="space-y-1">
-                          {item.legSide && <p>{item.legSide === "left" ? "پای چپ" : item.legSide === "right" ? "پای راست" : "هر دو پا"}</p>}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {item.legSide && (
+                              <span className="px-2 py-0.5 rounded-md bg-teal-100 dark:bg-teal-950 text-teal-900 dark:text-teal-200 font-bold text-[11px]">
+                                {item.legSide === "left" ? "پای چپ" : item.legSide === "right" ? "پای راست" : "هر دو پا"}
+                              </span>
+                            )}
+                            {item.durationSeconds != null && (
+                              <span className="font-black text-emerald-700 dark:text-emerald-300">
+                                مدت: {formatDurationFa(item.durationSeconds)}
+                              </span>
+                            )}
+                          </div>
                           {item.starterName && <p>شروع توسط {item.starterName} · پایان توسط {item.completedBy}</p>}
                         </div>
                       </div>
@@ -1064,7 +1138,7 @@ export default function NurseTimelinePage() {
                             {item.title}
                           </h2>
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-teal-100 dark:bg-teal-950 text-teal-900 dark:text-teal-200 border border-teal-300">
-                            مراقبت DVT
+                            {item.targetLegSide === "left" ? "DVT · پای چپ" : item.targetLegSide === "right" ? "DVT · پای راست" : "مراقبت DVT"}
                           </span>
                           <MealTimingBadge label={item.mealRelativeLabel} />
                           {isOverdue && (
@@ -1074,19 +1148,32 @@ export default function NurseTimelinePage() {
                           )}
                         </div>
                         <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                          {isThisDvtRunning ? "تایمر این نوبت در بالای صفحه فعال است" : "سمت پا را هنگام شروع انتخاب کنید"}
+                          {isThisDvtRunning
+                            ? "تایمر این نوبت در بالای صفحه فعال است"
+                            : item.targetLegSide === "left"
+                            ? "مخصوص پای چپ"
+                            : item.targetLegSide === "right"
+                            ? "مخصوص پای راست"
+                            : "سمت پا را هنگام شروع انتخاب کنید"}
                         </div>
                       </div>
                     </div>
 
                     <button
                       type="button"
+                      disabled={isThisDvtRunning && (item.targetLegSide === "left" || item.targetLegSide === "right")}
                       onClick={() => handleStartDvtTimer(item.scheduleId ?? item.id, item.title, item.targetTime, item.targetLegSide)}
-                      className="min-h-11 px-3 py-2 rounded-2xl bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 hover:bg-teal-600 hover:text-white border border-teal-200 dark:border-teal-800 text-xs font-bold transition flex items-center justify-center gap-1.5 w-full sm:w-auto"
+                      className="min-h-11 px-3 py-2 rounded-2xl bg-teal-50 dark:bg-teal-950/70 text-teal-700 dark:text-teal-300 hover:bg-teal-600 hover:text-white disabled:opacity-50 border border-teal-200 dark:border-teal-800 text-xs font-bold transition flex items-center justify-center gap-1.5 w-full sm:w-auto"
                       title="شروع تایمر DVT"
                     >
                       <Timer className="w-4 h-4" />
-                      <span>{isThisDvtRunning ? "شروع برای پای دیگر" : "شروع تایمر"}</span>
+                      <span>
+                        {isThisDvtRunning
+                          ? item.targetLegSide === "left" || item.targetLegSide === "right"
+                            ? "تایمر فعال است"
+                            : "شروع برای پای دیگر"
+                          : "شروع تایمر"}
+                      </span>
                     </button>
                   </div>
                 ) : (

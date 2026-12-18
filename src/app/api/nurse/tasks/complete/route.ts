@@ -16,6 +16,9 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    if (user.role === "VIEWER") {
+      return NextResponse.json({ error: "کاربر با نقش مشاهده‌گر اجازه ثبت انجام فعالیت ندارد" }, { status: 403 });
+    }
 
     const {
       scheduleId,

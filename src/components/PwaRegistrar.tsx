@@ -18,7 +18,7 @@ export default function PwaRegistrar() {
     // 1. Register Service Worker
     if (typeof window !== "undefined" && "serviceWorker" in navigator) {
       navigator.serviceWorker
-        .register("/sw.js")
+        .register("/sw.js", { updateViaCache: "none" })
         .then((reg) => {
           console.log("PWA Service Worker registered:", reg.scope);
         })

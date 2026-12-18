@@ -16,15 +16,23 @@ COLUMNS = {
     "TaskLog": {"medicationId": "TEXT", "templateId": "TEXT", "occurrenceTime": "TEXT",
                 "isOffSchedule": "BOOLEAN NOT NULL DEFAULT false", "offScheduleMinutes": "INTEGER",
                 "legSide": "TEXT", "timerId": "TEXT", "startedById": "TEXT",
-                "startedAt": "DATETIME", "durationSeconds": "INTEGER", "emergencyReason": "TEXT"},
+                "startedAt": "DATETIME", "durationSeconds": "INTEGER", "emergencyReason": "TEXT",
+                "recoveredAt": "DATETIME", "recoveredById": "TEXT", "recoveryReason": "TEXT"},
+}
+
+TIMER_EVENT_COLUMNS = {
+    "cancelReason": "TEXT",
+    "notes": "TEXT",
 }
 
 
-def migrate(path):
+def migrate(path, backup_dir=None):
     db = sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=rw", uri=True)
     if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
         raise RuntimeError("Source database failed integrity check")
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix="backup-v2-", suffix=".db", delete=False) as backup:
+    target_backup_dir = Path(backup_dir) if backup_dir else path.parent
+    target_backup_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target_backup_dir, prefix="backup-v2-", suffix=".db", delete=False) as backup:
         copy = sqlite3.connect(backup.name)
         db.backup(copy)
         if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
@@ -45,11 +53,17 @@ def migrate(path):
             "actorId" TEXT NOT NULL, "starterId" TEXT, "startedAt" DATETIME NOT NULL,
             "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "taskTitle" TEXT,
             "scheduleId" TEXT, "templateId" TEXT, "occurrenceTime" TEXT, "legSide" TEXT,
-            "photoNoteId" TEXT, "emergencyReason" TEXT, "durationSeconds" INTEGER,
-            "taskLogId" TEXT, "vitalLogId" TEXT)""")
+            "photoNoteId" TEXT, "emergencyReason" TEXT, "cancelReason" TEXT, "notes" TEXT,
+            "durationSeconds" INTEGER, "taskLogId" TEXT, "vitalLogId" TEXT)""")
+        existing_te = {row[1] for row in db.execute('PRAGMA table_info("TimerEvent")')}
+        for name, sql_type in TIMER_EVENT_COLUMNS.items():
+            if name not in existing_te:
+                db.execute(f'ALTER TABLE "TimerEvent" ADD COLUMN "{name}" {sql_type}')
         for table, column in (("ClinicalNote","timerId"), ("ActiveTimer","occurrenceKey"), ("TaskLog","timerId")):
             db.execute(f'CREATE UNIQUE INDEX IF NOT EXISTS "{table}_{column}_key" ON "{table}"("{column}")')
         db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "TimerEvent_timerId_action_key" ON "TimerEvent"("timerId","action")')
+        db.execute('CREATE INDEX IF NOT EXISTS "TimerEvent_createdAt_idx" ON "TimerEvent"("createdAt")')
+        db.execute('CREATE INDEX IF NOT EXISTS "TimerEvent_legSide_createdAt_idx" ON "TimerEvent"("legSide","createdAt")')
         db.execute('CREATE INDEX IF NOT EXISTS "ClinicalNote_taskLogId_idx" ON "ClinicalNote"("taskLogId")')
         db.execute('CREATE INDEX IF NOT EXISTS "Schedule_groupId_idx" ON "Schedule"("groupId")')
         if db.execute("PRAGMA foreign_key_check").fetchone():
@@ -60,4 +74,6 @@ def migrate(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
-    migrate(parser.parse_args().database)
+    parser.add_argument("--backup-dir", type=Path, default=None)
+    args = parser.parse_args()
+    migrate(args.database, backup_dir=args.backup_dir)

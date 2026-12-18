@@ -72,10 +72,15 @@ async function main() {
     eq(shared.length, 2, "shared concurrent timers");
     eq(shared.find((t: {id:string}) => t.id === right.id).starterName, a.fullName, "starter retained");
   }
-  await post(b.token, { action: "CANCEL", timerId: left.id }, 200);
+  await post(b.token, { action: "CANCEL", timerId: left.id }, 400);
+  await post(b.token, { action: "CANCEL", timerId: left.id, cancelReason: "سایر" }, 400);
+  await post(b.token, { action: "CANCEL", timerId: left.id, cancelReason: "سایر", cancelDetail: "ab" }, 400);
+  await post(b.token, { action: "CANCEL", timerId: left.id, cancelReason: "شروع اشتباه" }, 200);
   eq((await visible(a.token)).length, 1, "independent cancel");
   eq(await prisma.taskLog.count({ where: { timerId: left.id } }), 0, "cancel never completes");
-  eq((await prisma.timerEvent.findFirstOrThrow({ where: { timerId: left.id, action: "CANCEL" } })).actorId, b.id, "cancel actor");
+  const cancelEvent = await prisma.timerEvent.findFirstOrThrow({ where: { timerId: left.id, action: "CANCEL" } });
+  eq(cancelEvent.actorId, b.id, "cancel actor");
+  eq(cancelEvent.cancelReason, "شروع اشتباه", "cancel reason persisted");
   const stop = { action: "STOP", timerId: right.id };
   const done = await post(b.token, stop, 200);
   eq(done.taskLog.startedById, a.id, "different starter");
@@ -125,21 +130,21 @@ async function main() {
   eq(await prisma.taskLog.count({ where: { timerId: timed.id } }), 1, "exactly one task");
   eq(await prisma.timerEvent.count({ where: { timerId: timed.id, action: "STOP" } }), 1, "exactly one stop");
   await post(a.token, scheduled, 409);
-  await post(c.token, { action: "CANCEL", timerId: next.id }, 200);
+  await post(c.token, { action: "CANCEL", timerId: next.id, cancelReason: "فعالیت تکراری" }, 200);
   const leftOnly = await prisma.schedule.create({ data: {
     itemType: "vital", category: "vital", vitalType: "dvt_care", legSide: "left", title: "left-" + suffix, targetTime: "02:00",
   } });
   await post(a.token, { ...start, scheduleId: leftOnly.id, occurrenceTime: "02:00", legSide: "right" }, 400);
   const leftStarted = (await post(a.token, { ...start, scheduleId: leftOnly.id, occurrenceTime: "02:00", legSide: "left" }, 200)).timer;
   eq(leftStarted.legSide, "left", "locked left schedule starts left");
-  await post(c.token, { action: "CANCEL", timerId: leftStarted.id }, 200);
+  await post(c.token, { action: "CANCEL", timerId: leftStarted.id, cancelReason: "سایر", cancelDetail: "تست واحد" }, 200);
   const rightTemplate = await prisma.adhocSuggestion.create({ data: {
     title: "right-tpl-" + suffix, category: "vital", vitalType: "dvt_care", legSide: "right",
   } });
   await post(a.token, { ...start, templateId: rightTemplate.id, legSide: "left" }, 400);
   const rightStarted = (await post(a.token, { ...start, templateId: rightTemplate.id, legSide: "right" }, 200)).timer;
   eq(rightStarted.legSide, "right", "locked right template starts right");
-  await post(c.token, { action: "CANCEL", timerId: rightStarted.id }, 200);
+  await post(c.token, { action: "CANCEL", timerId: rightStarted.id, cancelReason: "انتخاب پای اشتباه" }, 200);
   eq((await visible(a.token)).length, 0, "all closed");
   console.log(checks + " timer checks passed");
 }

@@ -3,7 +3,7 @@ import { listTimers } from "@/lib/timers";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
-import { getTehranTodayStart, getTehranTodayEnd, tehranMoment, isScheduleActiveOnDay } from "@/lib/jalali";
+import { tehranMoment, isScheduleActiveOnDay } from "@/lib/jalali";
 
 // A completion log may only be attached to an occurrence within this window.
 const MAX_MATCH_MINUTES = 90;
@@ -14,8 +14,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const startOfDay = getTehranTodayStart();
-    const endOfDay = getTehranTodayEnd();
+    // Single Tehran timestamp prevents split-midnight day boundary drift.
+    const tehranNow = tehranMoment();
+    const startOfDay = tehranNow.clone().startOf("day").toDate();
+    const endOfDay = tehranNow.clone().endOf("day").toDate();
 
     // Fetch active schedules
     const schedules = await prisma.schedule.findMany({
@@ -77,6 +79,10 @@ export async function GET(request: NextRequest) {
       starterName: names.get(log?.startedById ?? "") ?? null,
       legSide: log?.legSide ?? null,
       durationSeconds: log?.durationSeconds ?? null,
+      startedAt: log?.startedAt ? log.startedAt.toISOString() : null,
+      timerId: log?.timerId ?? null,
+      recoveredAt: log?.recoveredAt ? log.recoveredAt.toISOString() : null,
+      recoveryReason: log?.recoveryReason ?? null,
     });
 
     // Compute today's scheduled occurrences based on interval and date range
@@ -154,7 +160,7 @@ export async function GET(request: NextRequest) {
       // Filter occurrences today by exact startDate and endDate timestamp
       const validOccurrences = occurrencesToday.filter((timeStr) => {
         const [occH, occM] = timeStr.split(":").map(Number);
-        const occurrenceDate = tehranMoment().hour(occH || 0).minute(occM || 0).second(0).millisecond(0).toDate();
+        const occurrenceDate = tehranNow.clone().hour(occH || 0).minute(occM || 0).second(0).millisecond(0).toDate();
         if (s.startDate && occurrenceDate.getTime() < new Date(s.startDate).getTime()) {
           return false;
         }
@@ -164,19 +170,45 @@ export async function GET(request: NextRequest) {
         return true;
       });
 
+      const isDvtSchedule =
+        s.vitalType === "dvt_care" ||
+        s.vitalType === "dvt_timer" ||
+        s.category === "dvt_care" ||
+        s.itemType === "dvt_care";
+      const expandBothLegs = isDvtSchedule && s.legSide === "both";
+
       // Match each log to the *nearest* occurrence (max 90 minutes apart)
       // instead of first-log-to-first-occurrence, so out-of-order completions
       // on 6/8/12-hour schedules line up with the right slot.
-      const occurrenceEntries = validOccurrences.map((timeStr, index) => {
+      // When a DVT schedule targets "both" legs, create independent right and left
+      // slots per occurrence so completing one leg never hides or blocks the other.
+      const occurrenceEntries: Array<{
+        timeStr: string;
+        legSlot: "right" | "left" | null;
+        index: number;
+        dateMs: number;
+        matchedLog: any;
+      }> = [];
+      for (const timeStr of validOccurrences) {
         const [occH, occM] = timeStr.split(":").map(Number);
-        const occurrenceDate = tehranMoment()
+        const occurrenceDate = tehranNow
+          .clone()
           .hour(occH || 0)
           .minute(occM || 0)
           .second(0)
           .millisecond(0)
           .toDate();
-        return { timeStr, index, dateMs: occurrenceDate.getTime(), matchedLog: null as any };
-      });
+        const slots: Array<"right" | "left" | null> = expandBothLegs ? ["right", "left"] : [null];
+        for (const legSlot of slots) {
+          occurrenceEntries.push({
+            timeStr,
+            legSlot,
+            index: occurrenceEntries.length,
+            dateMs: occurrenceDate.getTime(),
+            matchedLog: null,
+          });
+        }
+      }
 
       if (occurrenceEntries.length > 0) {
         const availableLogs = taskLogs.filter(
@@ -184,6 +216,12 @@ export async function GET(request: NextRequest) {
         );
         const matchedOccurrences = new Set<number>();
         const matchedLogsInSchedule = new Set<string>();
+
+        const matchesLeg = (tl: typeof taskLogs[number], legSlot: "right" | "left" | null) => {
+          if (!legSlot) return true;
+          const logLeg = tl.legSide || "right";
+          return logLeg === legSlot;
+        };
 
         // Exact-slot pass (runs BEFORE the proximity pairs): a log that names the
         // occurrence it belongs to closes exactly that slot, no matter how far
@@ -195,6 +233,7 @@ export async function GET(request: NextRequest) {
           const exactLog = availableLogs.find(
             (tl) =>
               (tl.occurrenceTime === occ.timeStr || (meal && unit !== "HOURS" && !!tl.occurrenceTime)) &&
+              matchesLeg(tl, occ.legSlot) &&
               !exactMatchedLogIds.has(tl.id) &&
               !matchedLogsInSchedule.has(tl.id)
           );
@@ -211,6 +250,7 @@ export async function GET(request: NextRequest) {
         for (const occ of occurrenceEntries) {
           for (const log of availableLogs) {
             if (log.occurrenceTime) continue;
+            if (!matchesLeg(log, occ.legSlot)) continue;
             const diffMinutes =
               Math.abs(new Date(log.completedAt).getTime() - occ.dateMs) / 60000;
             if (diffMinutes <= MAX_MATCH_MINUTES) {
@@ -234,10 +274,12 @@ export async function GET(request: NextRequest) {
       // list and never counted as completed work.
       for (const occ of occurrenceEntries) {
         const matchedLog: any = occ.matchedLog;
+        const baseId = validOccurrences.length > 1 ? `${s.id}_${occ.timeStr.replace(":", "")}` : s.id;
+        const itemId = occ.legSlot ? `${baseId}_${occ.legSlot}` : baseId;
         const baseItem = {
-          id: occurrenceEntries.length > 1 ? `${s.id}_${occ.timeStr.replace(":", "")}` : s.id,
+          id: itemId,
           scheduleId: s.id,
-          title: s.title,
+          title: occ.legSlot ? `${s.title} (${occ.legSlot === "left" ? "پای چپ" : "پای راست"})` : s.title,
           targetTime: occ.timeStr,
           category: s.category,
           itemType: s.itemType,
@@ -246,7 +288,7 @@ export async function GET(request: NextRequest) {
           prescription: s.prescription,
           requiresNote: s.requiresNote || false,
           vitalType: s.vitalType || null,
-          targetLegSide: s.legSide || null,
+          targetLegSide: occ.legSlot || s.legSide || null,
           ...details(matchedLog),
           rulesJson: meal?.rulesJson ?? s.rulesJson,
           mealRelativeLabel: mealRelativeLabel || null,
@@ -285,10 +327,12 @@ export async function GET(request: NextRequest) {
       const m = timeParts.find((p) => p.type === "minute")?.value || "00";
       const timeStr = `${h}:${m}`;
 
-      // Detect vitalType for adhoc / bedside quick tasks
+      // Detect vitalType for adhoc / bedside quick tasks (use explicit DVT fields before title heuristics)
       let detectedVitalType: string | null = null;
       const t = tl.taskTitle;
-      if (t.includes("قند خون") || t.includes("blood_sugar")) {
+      if (tl.timerId || tl.legSide || tl.durationSeconds != null || t.includes("DVT") || t.includes("بالا بردن پا") || t.includes("dvt_timer")) {
+        detectedVitalType = "dvt_timer";
+      } else if (t.includes("قند خون") || t.includes("blood_sugar")) {
         detectedVitalType = "blood_sugar";
       } else if (t.includes("فشار خون") || t.includes("blood_pressure")) {
         detectedVitalType = "blood_pressure";
@@ -296,8 +340,6 @@ export async function GET(request: NextRequest) {
         detectedVitalType = "water_intake";
       } else if (t.includes("تخلیه ادرار") || t.includes("ادرار") || t.includes("urine_output")) {
         detectedVitalType = "urine_output";
-      } else if (t.includes("DVT") || t.includes("بالا بردن پا") || t.includes("dvt_timer")) {
-        detectedVitalType = "dvt_timer";
       } else if (t.includes("کارکرد روده") || t.includes("اجابت مزاج")) {
         detectedVitalType = "bowel_movement";
       } else if (t.includes("ملین")) {
@@ -308,8 +350,9 @@ export async function GET(request: NextRequest) {
         ...details(tl),
         id: `adhoc_${tl.id}`,
         scheduleId: tl.scheduleId || null,
+        occurrenceTime: tl.occurrenceTime || null,
         title: tl.taskTitle.replace("[موردی] ", ""),
-        targetTime: timeStr,
+        targetTime: tl.occurrenceTime || timeStr,
         category: detectedVitalType ? "vital" : "routine",
         itemType: "routine_task",
         vitalType: detectedVitalType,

@@ -811,14 +811,37 @@ export default function AdminDashboardPage() {
                   />
                 )}
                 <div className="p-2.5 bg-white dark:bg-slate-800">
-                  <div className="text-[11px] font-black text-slate-900 dark:text-slate-100 truncate">
-                    {photo.category === "dvt_leg"
-                      ? legLabel(photo.legSide)
-                      : photo.category === "skin_wound"
-                      ? "زخم یا قرمزی پوست"
-                      : photo.category === "nails"
-                      ? "ناخن‌ها"
-                      : "رویداد / درد"}
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="text-[11px] font-black text-slate-900 dark:text-slate-100 truncate">
+                      {photo.category === "dvt_leg"
+                        ? legLabel(photo.legSide)
+                        : photo.category === "skin_wound"
+                        ? "زخم یا قرمزی پوست"
+                        : photo.category === "nails"
+                        ? "ناخن‌ها"
+                        : "رویداد / درد"}
+                    </div>
+                    {photo.category === "dvt_leg" && photo.execution && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
+                          photo.execution.action === "CANCEL"
+                            ? "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200"
+                            : photo.execution.action === "RECOVER"
+                            ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200"
+                            : photo.execution.undone || photo.execution.action === "UNDO"
+                            ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200"
+                            : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+                        }`}
+                      >
+                        {photo.execution.action === "CANCEL"
+                          ? "لغو بدون ثبت"
+                          : photo.execution.action === "RECOVER"
+                          ? "بازیابی‌شده"
+                          : photo.execution.undone || photo.execution.action === "UNDO"
+                          ? "بازگردانی‌شده"
+                          : "ثبت‌شده"}
+                      </span>
+                    )}
                   </div>
                   <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {formatJalaliDateTime(photo.createdAt)}

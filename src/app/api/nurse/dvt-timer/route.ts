@@ -3,6 +3,7 @@ import { Prisma, type ActiveTimer } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest, type AuthUser } from "@/lib/auth";
 import { DVT_TYPES, REVIEW_SECONDS, listTimers, secondsSince, serializeTimer } from "@/lib/timers";
+import { DVT_CANCEL_REASONS, formatDurationFa } from "@/lib/duration";
 import { tehranMoment } from "@/lib/jalali";
 
 class TimerError extends Error {
@@ -113,14 +114,28 @@ async function start(body: Record<string, unknown>, user: AuthUser) {
   return NextResponse.json({ success: true, active: true, timer });
 }
 
-function duration(seconds: number) {
-  const m = Math.floor(seconds / 60), s = seconds % 60;
-  return [m && m + " دقیقه", s && s + " ثانیه"].filter(Boolean).join(" و ");
+function validateCancelReason(body: Record<string, unknown>): string {
+  const reason = field(body.cancelReason, 200);
+  const detail = field(body.cancelDetail, 500);
+  if (!reason) {
+    throw new TimerError("انتخاب دلیل لغو تایمر الزامی است", 400);
+  }
+  if (reason === "سایر") {
+    if (!detail || detail.length < 3) {
+      throw new TimerError("برای دلیل «سایر»، وارد کردن توضیح الزامی است", 400);
+    }
+    return `سایر: ${detail}`;
+  }
+  if (!DVT_CANCEL_REASONS.includes(reason as (typeof DVT_CANCEL_REASONS)[number]) && reason.length < 2) {
+    throw new TimerError("دلیل لغو تایمر نامعتبر است", 400);
+  }
+  return detail ? `${reason} — ${detail}` : reason;
 }
 
 async function finish(body: Record<string, unknown>, user: AuthUser) {
   const id = field(body.timerId);
   if (!id) throw new TimerError("انتخاب تایمر ضروری است");
+  const cancelReason = body.action === "CANCEL" ? validateCancelReason(body) : null;
   const result = await prisma.$transaction(async tx => {
     const timer = await tx.activeTimer.findFirst({ where: { id, timerType: { in: DVT_TYPES } } });
     if (!timer) throw new TimerError("تایمر دیگر فعال نیست", 409);
@@ -128,8 +143,15 @@ async function finish(body: Record<string, unknown>, user: AuthUser) {
     const deleted = await tx.activeTimer.deleteMany({ where: { id } });
     if (deleted.count !== 1) throw new TimerError("تایمر دیگر فعال نیست", 409);
     if (body.action === "CANCEL") {
-      await tx.timerEvent.create({ data: event(timer, user.id, "CANCEL") });
-      return {};
+      const elapsedSeconds = Math.max(1, secondsSince(timer.startTime));
+      await tx.timerEvent.create({
+        data: {
+          ...event(timer, user.id, "CANCEL"),
+          cancelReason,
+          durationSeconds: elapsedSeconds,
+        },
+      });
+      return { cancelled: true, cancelReason, elapsedSeconds };
     }
 
     let elapsedSeconds = Math.max(1, secondsSince(timer.startTime));
@@ -140,7 +162,7 @@ async function finish(body: Record<string, unknown>, user: AuthUser) {
       }
       elapsedSeconds = value;
     }
-    const durationStr = duration(elapsedSeconds);
+    const durationStr = formatDurationFa(elapsedSeconds);
     const legSide = timer.legSide ?? "right";
     const now = new Date();
     const schedule = timer.scheduleId && await tx.schedule.findUnique({ where: { id: timer.scheduleId } });

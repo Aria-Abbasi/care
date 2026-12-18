@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
+import { formatDurationFa } from "@/lib/duration";
 
 // Canonical VitalLog types (see prisma/schema.prisma comment). "dvt_care" is
 // the ad-hoc/UI alias of the "dvt_timer" VitalLog type (src/lib/adhoc-meta.ts).
@@ -13,6 +14,7 @@ const ALLOWED_VITAL_TYPES = [
   "bowel_movement",
   "laxative",
   "dvt_timer",
+  "dvt_measurement",
   "weight",
   "mobility",
   "food_log",
@@ -31,11 +33,7 @@ const BOWEL_GRADES = ["partial", "1_plus", "2_plus", "3_plus", "normal"];
 const MAX_DVT_SECONDS = 4 * 60 * 60;
 
 function formatDuration(totalSeconds: number): string {
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (minutes > 0 && seconds > 0) return `${minutes} دقیقه و ${seconds} ثانیه`;
-  if (minutes > 0) return `${minutes} دقیقه`;
-  return `${seconds} ثانیه`;
+  return formatDurationFa(totalSeconds);
 }
 
 function badRequest(error: string) {
@@ -57,6 +55,9 @@ export async function POST(request: NextRequest) {
     const user = await getUserFromRequest(request);
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (user.role === "VIEWER") {
+      return NextResponse.json({ error: "کاربر با نقش مشاهده‌گر اجازه ثبت علائم حیاتی ندارد" }, { status: 403 });
     }
 
     let body: Record<string, any>;

@@ -20,8 +20,8 @@ export async function timerHistory(where: Prisma.TimerEventWhereInput) {
   const current = new Map(tasks.map(t => [t.id, t.durationSeconds]));
   return events.map(e => ({
     ...e,
-    undone: e.action === "STOP" && !!e.taskLogId && !current.has(e.taskLogId),
-    currentSeconds: e.action === "STOP" && e.taskLogId ? current.get(e.taskLogId) : undefined,
+    undone: (e.action === "STOP" || e.action === "RECOVER") && !!e.taskLogId && !current.has(e.taskLogId),
+    currentSeconds: (e.action === "STOP" || e.action === "RECOVER") && e.taskLogId ? current.get(e.taskLogId) : undefined,
     starterName: e.starterId ? names.get(e.starterId) || "نامشخص" : "نامشخص",
     actorName: names.get(e.actorId) || "نامشخص",
   }));

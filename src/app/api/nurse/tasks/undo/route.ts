@@ -25,6 +25,9 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    if (user.role === "VIEWER") {
+      return NextResponse.json({ error: "کاربر با نقش مشاهده‌گر اجازه لغو ثبت ندارد" }, { status: 403 });
+    }
 
     let body: Record<string, any>;
     try {
@@ -33,7 +36,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "بدنه درخواست نامعتبر است" }, { status: 400 });
     }
 
-    const { taskLogId, scheduleId } = body;
+    const { taskLogId, scheduleId, occurrenceTime, legSide } = body;
 
     if (!taskLogId && !scheduleId) {
       return NextResponse.json({ error: "شناسه لاگ یا تسک الزامی است" }, { status: 400 });
@@ -63,8 +66,10 @@ export async function POST(request: NextRequest) {
         where: {
           scheduleId: cleanScheduleId,
           completedAt: { gte: todayStart, lte: todayEnd },
+          ...(typeof occurrenceTime === "string" && occurrenceTime ? { occurrenceTime } : {}),
+          ...(legSide === "left" || legSide === "right" ? { legSide } : {}),
           // Fallback lookups never touch another nurse's completion.
-          ...(isAdmin ? {} : { nurseId: user.id }),
+          ...(isAdmin ? {} : { OR: [{ nurseId: user.id }, { startedById: user.id }] }),
         },
         orderBy: { completedAt: "desc" },
         include: { schedule: true },
@@ -75,8 +80,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "لاگ مورد نظر یافت نشد" }, { status: 404 });
     }
 
-    // Ownership: a nurse may only undo their own completion; admins may undo any.
-    if (taskLog.nurseId !== user.id && !isAdmin) {
+    // Ownership: starter or finisher nurse may undo their DVT/task completion; admins may undo any.
+    if (taskLog.nurseId !== user.id && taskLog.startedById !== user.id && !isAdmin) {
       return NextResponse.json(
         { error: "شما اجازه لغو این ثبت را ندارید" },
         { status: 403 }

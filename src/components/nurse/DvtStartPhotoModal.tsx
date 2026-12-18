@@ -62,16 +62,21 @@ export default function DvtStartPhotoModal({
   const leftBusy = running.some(t => t.legSide === "left");
   const sideBusy = legSide === "left" ? leftBusy : rightBusy;
 
+  const initializedRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (open) {
-      if (!photoPreview && !submitting) {
+    if (open && target) {
+      const key = `${target.scheduleId ?? ""}|${target.templateId ?? ""}|${target.taskTitle ?? ""}|${target.occurrenceTime ?? ""}|${lockedSide ?? ""}`;
+      if (initializedRef.current !== key) {
+        initializedRef.current = key;
         if (lockedSide) {
           setLegSide(lockedSide);
         } else {
           setLegSide(rightBusy || (!leftBusy && target?.taskTitle?.includes("چپ")) ? "left" : "right");
         }
       }
-    } else {
+    } else if (!open) {
+      initializedRef.current = null;
       setPhotoNoteId(null);
       setPhotoFile(null);
       setPhotoPreview(null);
@@ -152,13 +157,18 @@ ${noteText.trim()}`.trim());
         }),
       });
       if (!res.ok) {
-        setErrorMsg((await res.json()).error || "تایمر شروع نشد.");
+        const errData = await res.json().catch(() => ({} as { error?: string }));
+        if (res.status === 409) {
+          onStarted();
+        }
+        setErrorMsg(errData.error || "تایمر شروع نشد.");
         return;
       }
       onStarted();
       onClose();
     } catch {
-      setErrorMsg("پاسخ سرور دریافت نشد. پیش از تلاش مجدد وضعیت تایمرها را بررسی کنید.");
+      onStarted();
+      setErrorMsg("پاسخ سرور دریافت نشد. وضعیت تایمرها مجدداً بررسی شد؛ پیش از تلاش مجدد بالای صفحه را ببینید.");
     } finally {
       setSubmitting(false);
     }

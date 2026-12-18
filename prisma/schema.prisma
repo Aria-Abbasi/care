@@ -144,6 +144,9 @@ model TaskLog {
   occurrenceTime     String?
   isOffSchedule      Boolean  @default(false)
   offScheduleMinutes Int?
+  recoveredAt        DateTime?
+  recoveredById      String?
+  recoveryReason     String?
   createdAt          DateTime @default(now())
 
   @@index([completedAt])
@@ -284,9 +287,13 @@ model TimerEvent {
   occurrenceTime  String?
   photoNoteId     String?
   emergencyReason String?
+  cancelReason    String?
+  notes           String?
   durationSeconds Int?
   taskLogId       String?
   vitalLogId      String?
 
   @@unique([timerId, action])
+  @@index([createdAt])
+  @@index([legSide, createdAt])
 }

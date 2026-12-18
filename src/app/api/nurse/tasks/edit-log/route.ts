@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { tehranMoment } from "@/lib/jalali";
+import { formatDurationFa } from "@/lib/duration";
 
 export async function PUT(request: NextRequest) {
   try {
@@ -9,8 +10,11 @@ export async function PUT(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+    if (user.role === "VIEWER") {
+      return NextResponse.json({ error: "کاربر با نقش مشاهده‌گر اجازه ویرایش ثبت ندارد" }, { status: 403 });
+    }
 
-    const { taskLogId, scheduleId, notes, valueNum, systolic, diastolic, valueText } = await request.json();
+    const { taskLogId, scheduleId, occurrenceTime, legSide, notes, valueNum, systolic, diastolic, valueText } = await request.json();
 
     if (!taskLogId && !scheduleId) {
       return NextResponse.json({ error: "شناسه لاگ یا تسک الزامی است" }, { status: 400 });
@@ -33,8 +37,10 @@ export async function PUT(request: NextRequest) {
         where: {
           scheduleId: cleanScheduleId,
           completedAt: { gte: todayStart, lte: todayEnd },
+          ...(typeof occurrenceTime === "string" && occurrenceTime ? { occurrenceTime } : {}),
+          ...(legSide === "left" || legSide === "right" ? { legSide } : {}),
           // Fallback lookups never touch another nurse's completion.
-          ...(isAdmin ? {} : { nurseId: user.id }),
+          ...(isAdmin ? {} : { OR: [{ nurseId: user.id }, { startedById: user.id }] }),
         },
         orderBy: { completedAt: "desc" },
         include: { schedule: true },
@@ -45,8 +51,8 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "لاگ مورد نظر یافت نشد" }, { status: 404 });
     }
 
-    // Ownership: a nurse may only edit their own completion; admins may edit any.
-    if (taskLog.nurseId !== user.id && !isAdmin) {
+    // Ownership: starter or finisher nurse may edit their completion; admins may edit any.
+    if (taskLog.nurseId !== user.id && taskLog.startedById !== user.id && !isAdmin) {
       return NextResponse.json(
         { error: "شما اجازه ویرایش این ثبت را ندارید" },
         { status: 403 }
@@ -153,8 +159,7 @@ export async function PUT(request: NextRequest) {
         if (taskLog.timerId) {
           const duration = Number(valueNum ?? taskLog.durationSeconds);
           updateData.valueNum = duration;
-          updateData.valueText = [Math.floor(duration / 60) && Math.floor(duration / 60) + " دقیقه",
-            duration % 60 && duration % 60 + " ثانیه"].filter(Boolean).join(" و ");
+          updateData.valueText = formatDurationFa(duration);
         }
         await tx.vitalLog.update({
           where: { id: relatedVital.id },
@@ -177,14 +182,7 @@ export async function PUT(request: NextRequest) {
           updatedSummary = `تخلیه ادرار: ${finalNum} cc${noteSuffix}`;
         } else if (relatedVital.type === "dvt_timer") {
           const totalSec = Math.max(0, Math.min(Math.round(Number(finalNum) || 0), 4 * 60 * 60));
-          const minutes = Math.floor(totalSec / 60);
-          const seconds = totalSec % 60;
-          const durStr =
-            minutes > 0 && seconds > 0
-              ? `${minutes} دقیقه و ${seconds} ثانیه`
-              : minutes > 0
-              ? `${minutes} دقیقه`
-              : `${seconds} ثانیه`;
+          const durStr = formatDurationFa(totalSec);
           updatedSummary = `مراقبت DVT: ${durStr} بالا بردن پا${taskLog.legSide === "left" ? "ی چپ" : taskLog.legSide === "right" ? "ی راست" : ""}${noteSuffix}`;
         }
       } else if (detectedVitalType && (valueNum !== undefined || systolic !== undefined)) {

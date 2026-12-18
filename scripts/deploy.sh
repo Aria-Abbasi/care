@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 server=care
 sha=$(git rev-parse HEAD)
+expected_version=$(node -p "require('./package.json').version")
 [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$sha" ]] || { echo "Push main before release"; exit 1; }
 if git ls-tree -r --name-only HEAD | grep -E '(^data/|^uploads/|^public/uploads/[^.]|^\.env$|\.db($|-))'; then
   echo "Remove private files from the Git index before deployment"; exit 1
@@ -11,13 +12,25 @@ fi
 stage=$(ssh "$server" 'umask 077; mktemp -d /tmp/care-release.XXXXXXXX')
 [[ "$stage" =~ ^/tmp/care-release\.[[:alnum:]]+$ ]]
 git archive "$sha" | ssh "$server" "tar xf - -C '$stage'"
-ssh "$server" bash -s -- "$stage" "$sha" <<'REMOTE'
+ssh "$server" bash -s -- "$stage" "$sha" "$expected_version" <<'REMOTE'
 set -euo pipefail
 umask 077
 stage=$1
 sha=$2
+expected_version=$3
+
+deploy_t0=$(date +%s)
+stage_t0=$deploy_t0
+log_stage() {
+  local now
+  now=$(date +%s)
+  printf '[DEPLOY +%ss | step %ss] %s\n' "$((now - deploy_t0))" "$((now - stage_t0))" "$1"
+  stage_t0=$now
+}
+
 cleanup_stage() { rm -rf "$stage"; }
 trap cleanup_stage EXIT
+
 priv() {
   if [[ "$(id -u)" == 0 ]]; then "$@"; else sudo -n "$@"; fi
 }
@@ -28,64 +41,104 @@ else
   run_uid=$(id -u)
   run_gid=$(id -g)
 fi
+
+log_stage "Inspecting running container and disk space"
+avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+if [[ "$avail_kb" -lt 2097152 ]]; then
+  echo "Insufficient disk space (< 2GB free on /): ${avail_kb}KB" >&2
+  exit 1
+fi
+
 app=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' care-web-app)
 [[ -n "$app" && "$app" != / ]]
 cd "$app"
 [[ -s data/care.db && -d uploads && -f docker-compose.yml ]]
 [[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' care-web-app)" == "$app/data" ]]
 [[ "$(docker inspect -f '{{range .Mounts}}{{if or (eq .Destination "/app/uploads") (eq .Destination "/app/public/uploads")}}{{.Source}}{{end}}{{end}}' care-web-app)" == "$app/uploads" ]]
-backup=$(mktemp -d "$HOME/care-pre-v2.XXXXXXXX")
+
+mkdir -p "$HOME/care-backups"
+chmod 700 "$HOME/care-backups"
+backup=$(mktemp -d "$HOME/care-backups/pre-release-${expected_version}-XXXXXXXX")
 echo "Backup: $backup"
 cp -a docker-compose.yml "$backup/"
-if [[ -f .env ]]; then cp -a .env "$backup/"; fi
+if [[ -f .env ]]; then cp -a .env "$backup/"; chmod 600 "$backup/.env"; fi
 previous=$(docker inspect -f '{{.Image}}' care-web-app)
 docker tag "$previous" "care-rollback:$sha"
 printf '%s\n' "$previous" > "$backup/image"
+
+log_stage "Building Docker image care-web:$sha"
+if docker buildx version >/dev/null 2>&1; then
+  export DOCKER_BUILDKIT=1
+fi
 if docker image inspect node:22-alpine >/dev/null 2>&1; then
   docker build -t "care-web:$sha" "$stage"
+elif docker image inspect care-base:node22 >/dev/null 2>&1; then
+  docker build --build-arg BASE_IMAGE="care-base:node22" -t "care-web:$sha" "$stage"
 elif docker image inspect care-app-care-app:latest >/dev/null 2>&1; then
   docker build --build-arg BASE_IMAGE="care-app-care-app:latest" -t "care-web:$sha" "$stage"
 else
   docker build --build-arg BASE_IMAGE="care-rollback:$sha" -t "care-web:$sha" "$stage"
 fi
+
+log_stage "Pre-flight migration rehearsal and uploads snapshot"
 python3 -B "$stage/scripts/verify_migration.py" data/care.db
-# Check noninteractive privileges before touching the running service.
+# Pre-copy immutable uploads and release archive BEFORE stopping container to minimize downtime.
+mkdir -p "$backup/uploads"
+rsync -a uploads/ "$backup/uploads/"
+mkdir -p ".care-releases/$sha"
+cp -a "$stage/." ".care-releases/$sha/"
 priv true
+
+log_stage "Stopping container for consistent DB backup and additive migration"
 docker compose stop care-app
 rollback() {
-  trap - ERR
+  trap - ERR HUP INT TERM
+  echo "Deployment failed — initiating rollback to care-rollback:$sha" >&2
   cp "$backup/docker-compose.yml" docker-compose.yml
-  if [[ -f "$backup/.env" ]]; then cp "$backup/.env" .env; else rm -f .env; fi
+  if [[ -f "$backup/.env" ]]; then cp "$backup/.env" .env; chmod 600 .env; else rm -f .env; fi
   printf 'services:\n  care-app:\n    image: care-rollback:%s\n    user: "%s:%s"\n' "$sha" "$run_uid" "$run_gid" > "$backup/rollback.yml"
-  docker compose -f docker-compose.yml -f "$backup/rollback.yml" up -d --no-build care-app
-  echo "Restored previous image with additive schema. Review $backup before further changes."
+  docker compose -f docker-compose.yml -f "$backup/rollback.yml" up -d --no-build --wait --wait-timeout 90 care-app || true
+  curl -fsS --max-time 10 http://127.0.0.1:8080/api/health || true
+  echo "Restored previous image with additive schema. Review $backup before further changes." >&2
   exit 1
 }
-trap rollback ERR
-priv cp -a data uploads "$backup/"
-priv chown -R "$(id -u):$(id -g)" "$backup/data" "$backup/uploads"
-cmp "$backup/data/care.db" data/care.db
-diff -qr "$backup/uploads" uploads
-python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); assert c.execute("PRAGMA integrity_check").fetchall()==[("ok",)]; c.close()' "$backup/data/care.db"
+trap rollback ERR HUP INT TERM
 
-python3 -B "$stage/scripts/migrate_v2.py" data/care.db
+# Sync any last-second upload delta and take clean SQLite backup OUTSIDE data/
+rsync -a uploads/ "$backup/uploads/"
+mkdir -p "$backup/data"
+python3 - "$app/data/care.db" "$backup/data/care.db" <<'PY'
+import sqlite3, sys
+src = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+dst = sqlite3.connect(sys.argv[2])
+src.backup(dst)
+assert dst.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+assert dst.execute("PRAGMA foreign_key_check").fetchall() == []
+src.close()
+dst.close()
+PY
+diff -qr "$backup/uploads" uploads
+
+python3 -B "$stage/scripts/migrate_v2.py" data/care.db --backup-dir "$backup/pre-migrate"
 # Limit private files to the container user. Do not follow links.
 priv chown -R "$run_uid:$run_gid" data uploads
 priv chmod -R u+rwX,go-rwx data uploads
+
 touch .env
 chmod 600 .env
-existing_jwt=$(grep '^JWT_SECRET=' .env | tail -n1 | cut -d= -f2- | tr -d '\r\n' || true)
-if [[ ${#existing_jwt} -lt 32 ]] || [[ "$existing_jwt" =~ super-secret-care-key|change-in-production ]]; then
+existing_jwt=$(grep '^JWT_SECRET=' .env | tail -n1 | cut -d= -f2- | tr -d '\r\n"'\'' ' || true)
+existing_jwt_lc=$(printf '%s' "$existing_jwt" | tr '[:upper:]' '[:lower:]')
+if [[ ${#existing_jwt} -lt 32 ]] || [[ "$existing_jwt_lc" =~ super-secret-care-key|change-in-production ]]; then
   sed -i '/^JWT_SECRET=/d' .env
   printf '\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
 fi
+
 sed -e "s|context: \.$|context: .care-releases/$sha|" -e "/^  care-app:$/a\\    image: care-web:$sha\\n    user: \"$run_uid:$run_gid\"" "$stage/docker-compose.yml" > docker-compose.yml
-# Retain the exact source alongside its image for reproducible rebuilds.
-mkdir -p ".care-releases/$sha"
-cp -a "$stage/." ".care-releases/$sha/"
+
+log_stage "Starting new container care-web:$sha"
 docker compose up -d --no-build --wait --wait-timeout 90 care-app
-curl -fsS http://127.0.0.1:8080/api/health | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["version"]=="2.0.0" and r["status"]=="ok"'
+curl -fsS --max-time 10 http://127.0.0.1:8080/api/health | python3 -c 'import json,sys; r=json.load(sys.stdin); exp=sys.argv[1]; assert r["version"]==exp and r["status"]=="ok", f"Unexpected health: {r} vs {exp}"' "$expected_version"
 printf '%s\n' "$sha" > .care-release
-trap - ERR
-echo "Healthy release $sha"
+trap - ERR HUP INT TERM
+log_stage "Healthy release $sha (v$expected_version)"
 REMOTE
