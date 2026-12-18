@@ -23,6 +23,10 @@ model User {
   clinicalNotes ClinicalNote[]
   startedDvtSessions  DvtSession[] @relation("DvtSessionStarter")
   finishedDvtSessions DvtSession[] @relation("DvtSessionFinisher")
+  createdMedicalDocs  MedicalDocument[] @relation("MedicalDocCreator")
+  updatedMedicalDocs  MedicalDocument[] @relation("MedicalDocUpdater")
+  uploadedAttachments MedicalDocumentAttachment[] @relation("MedicalAttachmentUploader")
+  medicalDocHistories MedicalDocumentHistory[] @relation("MedicalDocHistoryActor")
 }
 
 model Medication {
@@ -346,4 +350,152 @@ model DvtSession {
   @@index([scheduleId, occurrenceTime])
   @@index([starterId])
   @@index([finisherId])
+}
+
+// ============================================================
+// V2.2.0 — Independent Medical Documents Module
+// ============================================================
+
+model DocumentSequence {
+  yearKey    String   @id // e.g. "1405"
+  lastNumber Int      @default(0)
+  updatedAt  DateTime @updatedAt
+}
+
+model MedicalDocumentType {
+  id               String            @id @default(cuid())
+  name             String            @unique
+  slug             String            @unique
+  isActive         Boolean           @default(true)
+  requiresBodyPart Boolean           @default(false)
+  sortOrder        Int               @default(0)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  documents        MedicalDocument[]
+}
+
+model BodyPart {
+  id        String                    @id @default(cuid())
+  name      String                    @unique
+  isActive  Boolean                   @default(true)
+  sortOrder Int                       @default(0)
+  createdAt DateTime                  @default(now())
+  documents MedicalDocumentBodyPart[]
+}
+
+model Doctor {
+  id        String            @id @default(cuid())
+  name      String            @unique
+  specialty String?
+  isActive  Boolean           @default(true)
+  createdAt DateTime          @default(now())
+  documents MedicalDocument[]
+}
+
+model MedicalCenter {
+  id        String            @id @default(cuid())
+  name      String            @unique
+  city      String?
+  isActive  Boolean           @default(true)
+  createdAt DateTime          @default(now())
+  documents MedicalDocument[]
+}
+
+model MedicalDocument {
+  id                    String                      @id @default(cuid())
+  registrationNumber    String                      @unique
+  documentDate          DateTime
+  status                String                      @default("CURRENT") // CURRENT, DOCTOR, ARCHIVED
+  documentTypeId        String
+  documentType          MedicalDocumentType         @relation(fields: [documentTypeId], references: [id], onDelete: Restrict)
+  doctorId              String?
+  doctor                Doctor?                     @relation(fields: [doctorId], references: [id], onDelete: SetNull)
+  medicalCenterId       String?
+  medicalCenter         MedicalCenter?              @relation(fields: [medicalCenterId], references: [id], onDelete: SetNull)
+  description           String?
+  extractedText         String?
+  internalNotes         String?
+  physicalLocation      String?
+  deliveredToDoctorAt   DateTime?
+  returnedFromDoctorAt  DateTime?
+  isPinned              Boolean                     @default(false)
+  externalUrl           String?
+  hasCd                 Boolean                     @default(false)
+  hasFilm               Boolean                     @default(false)
+  hasPrintedReport      Boolean                     @default(false)
+  physicalMaterialsNote String?
+  createdById           String
+  createdBy             User                        @relation("MedicalDocCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedById           String?
+  updatedBy             User?                       @relation("MedicalDocUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  archivedAt            DateTime?
+  archivedById          String?
+  deletedAt             DateTime?
+  deletedById           String?
+  deleteReason          String?
+  createdAt             DateTime                    @default(now())
+  updatedAt             DateTime                    @updatedAt
+
+  bodyParts   MedicalDocumentBodyPart[]
+  attachments MedicalDocumentAttachment[]
+  history     MedicalDocumentHistory[]
+
+  @@index([documentDate])
+  @@index([status, deletedAt])
+  @@index([isPinned, deletedAt])
+  @@index([documentTypeId])
+  @@index([doctorId])
+  @@index([medicalCenterId])
+  @@index([createdAt])
+  @@index([updatedAt])
+}
+
+model MedicalDocumentBodyPart {
+  documentId String
+  bodyPartId String
+  document   MedicalDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  bodyPart   BodyPart        @relation(fields: [bodyPartId], references: [id], onDelete: Restrict)
+
+  @@id([documentId, bodyPartId])
+  @@index([bodyPartId])
+}
+
+model MedicalDocumentAttachment {
+  id           String          @id @default(cuid())
+  documentId   String
+  document     MedicalDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  storageKey   String          @unique
+  thumbKey     String?
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  sha256       String
+  pageCount    Int?
+  caption      String?
+  sortOrder    Int             @default(0)
+  uploadedById String
+  uploadedBy   User            @relation("MedicalAttachmentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  deletedAt    DateTime?
+  deletedById  String?
+  deleteReason String?
+  createdAt    DateTime        @default(now())
+
+  @@index([documentId, deletedAt, sortOrder])
+  @@index([sha256])
+}
+
+model MedicalDocumentHistory {
+  id         String          @id @default(cuid())
+  documentId String
+  document   MedicalDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  action     String          // CREATED, UPDATED, STATUS_CHANGED, ARCHIVED, RESTORED, SOFT_DELETED, ATTACHMENT_ADDED, ATTACHMENT_REMOVED, PIN_CHANGED
+  actorId    String
+  actor      User            @relation("MedicalDocHistoryActor", fields: [actorId], references: [id], onDelete: Restrict)
+  fromStatus String?
+  toStatus   String?
+  reason     String?
+  diffJson   String?
+  createdAt  DateTime        @default(now())
+
+  @@index([documentId, createdAt])
 }

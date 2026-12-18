@@ -55,6 +55,13 @@ export async function middleware(request: NextRequest) {
     return redirect(pathname.replace(/^\/admin\/*/, "/") || "/dashboard");
   }
   if (/^\/users(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect("/dashboard");
+  // NURSE has zero access to Medical Documents (UI and API)
+  if (/^\/medical-documents(?:\/|$)/.test(pathname) && user.role === "NURSE") {
+    return redirect("/nurse/timeline");
+  }
+  if (/^\/api\/medical-documents(?:\/|$)/.test(pathname) && user.role === "NURSE") {
+    return NextResponse.json({ error: "دسترسی به اسناد پزشکی برای این نقش مجاز نیست." }, { status: 403 });
+  }
 
   // All authenticated users can manage timers. The notes endpoint checks
   // VIEWER submissions separately and only accepts the required DVT photo.

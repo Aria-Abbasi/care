@@ -42,6 +42,7 @@ export async function GET() {
     await prisma.$queryRaw`SELECT timerId FROM TimerEvent LIMIT 1`;
     await prisma.$queryRaw`SELECT deletedAt FROM ClinicalNote LIMIT 1`;
     await prisma.$queryRaw`SELECT status FROM DvtSession LIMIT 1`;
+    await prisma.$queryRaw`SELECT registrationNumber FROM MedicalDocument LIMIT 1`;
     const jwtOk = checkJwtConfigured();
     const uploadsOk = checkUploadsWritable();
     if (!jwtOk) {

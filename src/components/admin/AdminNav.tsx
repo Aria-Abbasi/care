@@ -8,6 +8,7 @@ import {
   Users,
   UtensilsCrossed,
   FileText,
+  FolderHeart,
   Stethoscope,
   LogOut,
   HeartPulse,
@@ -65,6 +66,7 @@ export default function AdminNav({ user, initialUser }: AdminNavProps) {
             { href: "/medications", label: "داروها", icon: Pill },
             { href: "/recipes", label: "غذا", icon: UtensilsCrossed },
             { href: "/report", label: "پرونده پزشکی", icon: FileText },
+            { href: "/medical-documents", label: "اسناد پزشکی", icon: FolderHeart },
             ...(userRole === "ADMIN"
               ? [{ href: "/users", label: "کاربران", icon: Users }]
               : []),
@@ -111,7 +113,7 @@ export default function AdminNav({ user, initialUser }: AdminNavProps) {
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition ${
+                  className={`flex items-center gap-1.5 min-h-11 px-2.5 2xl:px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition ${
                     isActive
                       ? "bg-slate-900 dark:bg-emerald-600 text-white shadow-sm"
                       : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"

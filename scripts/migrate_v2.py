@@ -117,10 +117,204 @@ def migrate(path, backup_dir=None):
         db.execute('CREATE INDEX IF NOT EXISTS "DvtSession_finisherId_idx" ON "DvtSession"("finisherId")')
 
         _backfill_dvt_sessions(db)
+        _migrate_medical_documents(db)
 
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("Foreign key check failed")
     db.close()
+
+
+INITIAL_DOC_TYPES = [
+    ("mdt_ultrasound", "سونوگرافی", "ultrasound", 1, 1),
+    ("mdt_ct", "سی‌تی‌اسکن", "ct-scan", 1, 2),
+    ("mdt_mri", "MRI", "mri", 1, 3),
+    ("mdt_xray", "رادیولوژی / عکس‌برداری", "radiology", 1, 4),
+    ("mdt_blood", "آزمایش خون", "blood-test", 0, 5),
+    ("mdt_urine", "آزمایش ادرار", "urine-test", 0, 6),
+    ("mdt_echo", "اکوکاردیوگرافی", "echocardiography", 1, 7),
+    ("mdt_ecg", "نوار قلب", "ecg", 0, 8),
+    ("mdt_pathology", "پاتولوژی", "pathology", 0, 9),
+    ("mdt_report", "گزارش پزشکی", "medical-report", 0, 10),
+    ("mdt_other", "سایر", "other", 0, 99),
+]
+
+INITIAL_BODY_PARTS = [
+    ("bp_head", "سر", 1),
+    ("bp_brain", "مغز", 2),
+    ("bp_ear", "گوش", 3),
+    ("bp_neck", "گردن", 4),
+    ("bp_heart", "قلب", 5),
+    ("bp_lung", "ریه", 6),
+    ("bp_chest", "قفسه سینه", 7),
+    ("bp_abdomen", "شکم", 8),
+    ("bp_stomach", "معده", 9),
+    ("bp_liver", "کبد", 10),
+    ("bp_kidney", "کلیه", 11),
+    ("bp_pelvis", "لگن", 12),
+    ("bp_spine", "ستون فقرات", 13),
+    ("bp_knee", "زانو", 14),
+    ("bp_right_leg", "پای راست", 15),
+    ("bp_left_leg", "پای چپ", 16),
+]
+
+
+def _migrate_medical_documents(db: sqlite3.Connection):
+    """Idempotently add V2.2 Medical Documents tables, indexes, and initial reference records."""
+    import time
+
+    now_ms = int(time.time() * 1000)
+
+    db.execute("""CREATE TABLE IF NOT EXISTS "DocumentSequence" (
+        "yearKey" TEXT NOT NULL PRIMARY KEY,
+        "lastNumber" INTEGER NOT NULL DEFAULT 0,
+        "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+
+    db.execute("""CREATE TABLE IF NOT EXISTS "MedicalDocumentType" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "name" TEXT NOT NULL,
+        "slug" TEXT NOT NULL,
+        "isActive" BOOLEAN NOT NULL DEFAULT true,
+        "requiresBodyPart" BOOLEAN NOT NULL DEFAULT false,
+        "sortOrder" INTEGER NOT NULL DEFAULT 0,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "MedicalDocumentType_name_key" ON "MedicalDocumentType"("name")')
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "MedicalDocumentType_slug_key" ON "MedicalDocumentType"("slug")')
+
+    db.execute("""CREATE TABLE IF NOT EXISTS "BodyPart" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "name" TEXT NOT NULL,
+        "isActive" BOOLEAN NOT NULL DEFAULT true,
+        "sortOrder" INTEGER NOT NULL DEFAULT 0,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "BodyPart_name_key" ON "BodyPart"("name")')
+
+    db.execute("""CREATE TABLE IF NOT EXISTS "Doctor" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "name" TEXT NOT NULL,
+        "specialty" TEXT,
+        "isActive" BOOLEAN NOT NULL DEFAULT true,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "Doctor_name_key" ON "Doctor"("name")')
+
+    db.execute("""CREATE TABLE IF NOT EXISTS "MedicalCenter" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "name" TEXT NOT NULL,
+        "city" TEXT,
+        "isActive" BOOLEAN NOT NULL DEFAULT true,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )""")
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "MedicalCenter_name_key" ON "MedicalCenter"("name")')
+
+    db.execute("""CREATE TABLE IF NOT EXISTS "MedicalDocument" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "registrationNumber" TEXT NOT NULL,
+        "documentDate" DATETIME NOT NULL,
+        "status" TEXT NOT NULL DEFAULT 'CURRENT',
+        "documentTypeId" TEXT NOT NULL,
+        "doctorId" TEXT,
+        "medicalCenterId" TEXT,
+        "description" TEXT,
+        "extractedText" TEXT,
+        "internalNotes" TEXT,
+        "physicalLocation" TEXT,
+        "deliveredToDoctorAt" DATETIME,
+        "returnedFromDoctorAt" DATETIME,
+        "isPinned" BOOLEAN NOT NULL DEFAULT false,
+        "externalUrl" TEXT,
+        "hasCd" BOOLEAN NOT NULL DEFAULT false,
+        "hasFilm" BOOLEAN NOT NULL DEFAULT false,
+        "hasPrintedReport" BOOLEAN NOT NULL DEFAULT false,
+        "physicalMaterialsNote" TEXT,
+        "createdById" TEXT NOT NULL,
+        "updatedById" TEXT,
+        "archivedAt" DATETIME,
+        "archivedById" TEXT,
+        "deletedAt" DATETIME,
+        "deletedById" TEXT,
+        "deleteReason" TEXT,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "MedicalDocument_documentTypeId_fkey" FOREIGN KEY ("documentTypeId") REFERENCES "MedicalDocumentType" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+        CONSTRAINT "MedicalDocument_doctorId_fkey" FOREIGN KEY ("doctorId") REFERENCES "Doctor" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+        CONSTRAINT "MedicalDocument_medicalCenterId_fkey" FOREIGN KEY ("medicalCenterId") REFERENCES "MedicalCenter" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+        CONSTRAINT "MedicalDocument_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+        CONSTRAINT "MedicalDocument_updatedById_fkey" FOREIGN KEY ("updatedById") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+    )""")
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "MedicalDocument_registrationNumber_key" ON "MedicalDocument"("registrationNumber")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocument_documentDate_idx" ON "MedicalDocument"("documentDate")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocument_status_deletedAt_idx" ON "MedicalDocument"("status","deletedAt")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocument_isPinned_deletedAt_idx" ON "MedicalDocument"("isPinned","deletedAt")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocument_documentTypeId_idx" ON "MedicalDocument"("documentTypeId")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocument_doctorId_idx" ON "MedicalDocument"("doctorId")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocument_medicalCenterId_idx" ON "MedicalDocument"("medicalCenterId")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocument_createdAt_idx" ON "MedicalDocument"("createdAt")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocument_updatedAt_idx" ON "MedicalDocument"("updatedAt")')
+
+    db.execute("""CREATE TABLE IF NOT EXISTS "MedicalDocumentBodyPart" (
+        "documentId" TEXT NOT NULL,
+        "bodyPartId" TEXT NOT NULL,
+        PRIMARY KEY ("documentId", "bodyPartId"),
+        CONSTRAINT "MedicalDocumentBodyPart_documentId_fkey" FOREIGN KEY ("documentId") REFERENCES "MedicalDocument" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+        CONSTRAINT "MedicalDocumentBodyPart_bodyPartId_fkey" FOREIGN KEY ("bodyPartId") REFERENCES "BodyPart" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    )""")
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocumentBodyPart_bodyPartId_idx" ON "MedicalDocumentBodyPart"("bodyPartId")')
+
+    db.execute("""CREATE TABLE IF NOT EXISTS "MedicalDocumentAttachment" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "documentId" TEXT NOT NULL,
+        "storageKey" TEXT NOT NULL,
+        "thumbKey" TEXT,
+        "originalName" TEXT NOT NULL,
+        "mimeType" TEXT NOT NULL,
+        "sizeBytes" INTEGER NOT NULL,
+        "sha256" TEXT NOT NULL,
+        "pageCount" INTEGER,
+        "caption" TEXT,
+        "sortOrder" INTEGER NOT NULL DEFAULT 0,
+        "uploadedById" TEXT NOT NULL,
+        "deletedAt" DATETIME,
+        "deletedById" TEXT,
+        "deleteReason" TEXT,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "MedicalDocumentAttachment_documentId_fkey" FOREIGN KEY ("documentId") REFERENCES "MedicalDocument" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+        CONSTRAINT "MedicalDocumentAttachment_uploadedById_fkey" FOREIGN KEY ("uploadedById") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    )""")
+    db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "MedicalDocumentAttachment_storageKey_key" ON "MedicalDocumentAttachment"("storageKey")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocumentAttachment_documentId_deletedAt_sortOrder_idx" ON "MedicalDocumentAttachment"("documentId","deletedAt","sortOrder")')
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocumentAttachment_sha256_idx" ON "MedicalDocumentAttachment"("sha256")')
+
+    db.execute("""CREATE TABLE IF NOT EXISTS "MedicalDocumentHistory" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "documentId" TEXT NOT NULL,
+        "action" TEXT NOT NULL,
+        "actorId" TEXT NOT NULL,
+        "fromStatus" TEXT,
+        "toStatus" TEXT,
+        "reason" TEXT,
+        "diffJson" TEXT,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "MedicalDocumentHistory_documentId_fkey" FOREIGN KEY ("documentId") REFERENCES "MedicalDocument" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+        CONSTRAINT "MedicalDocumentHistory_actorId_fkey" FOREIGN KEY ("actorId") REFERENCES "User" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    )""")
+    db.execute('CREATE INDEX IF NOT EXISTS "MedicalDocumentHistory_documentId_createdAt_idx" ON "MedicalDocumentHistory"("documentId","createdAt")')
+
+    for dt_id, name, slug, req_bp, sort_order in INITIAL_DOC_TYPES:
+        db.execute(
+            """INSERT OR IGNORE INTO "MedicalDocumentType" ("id","name","slug","isActive","requiresBodyPart","sortOrder","createdAt","updatedAt")
+               VALUES (?,?,?,1,?,?,?,?)""",
+            (dt_id, name, slug, req_bp, sort_order, now_ms, now_ms),
+        )
+    for bp_id, name, sort_order in INITIAL_BODY_PARTS:
+        db.execute(
+            """INSERT OR IGNORE INTO "BodyPart" ("id","name","isActive","sortOrder","createdAt")
+               VALUES (?,?,1,?,?)""",
+            (bp_id, name, sort_order, now_ms),
+        )
 
 
 def _backfill_dvt_sessions(db: sqlite3.Connection):
