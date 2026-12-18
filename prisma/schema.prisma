@@ -21,6 +21,8 @@ model User {
   taskLogs      TaskLog[]
   vitalLogs     VitalLog[]
   clinicalNotes ClinicalNote[]
+  startedDvtSessions  DvtSession[] @relation("DvtSessionStarter")
+  finishedDvtSessions DvtSession[] @relation("DvtSessionFinisher")
 }
 
 model Medication {
@@ -114,7 +116,8 @@ model Schedule {
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 
-  taskLogs TaskLog[]
+  taskLogs    TaskLog[]
+  dvtSessions DvtSession[]
 
   @@index([medicationId, isActive])
   @@index([groupId])
@@ -296,4 +299,51 @@ model TimerEvent {
   @@unique([timerId, action])
   @@index([createdAt])
   @@index([legSide, createdAt])
+}
+
+// Canonical DVT session state: single source of truth for lifecycle, per-leg analytics,
+// interval-union unique patient time, recovery status, and correction history.
+model DvtSession {
+  id                      String    @id @default(cuid())
+  timerId                 String?   @unique
+  status                  String    @default("RUNNING") // RUNNING, COMPLETED, CANCELLED, RECOVERED, UNDONE, STALE, INCOMPLETE_REVIEW
+  legSide                 String    @default("unknown") // right, left, unknown
+  taskTitle               String    @default("مراقبت DVT")
+  scheduleId              String?
+  schedule                Schedule? @relation(fields: [scheduleId], references: [id], onDelete: SetNull)
+  templateId              String?
+  occurrenceTime          String?
+  starterId               String?
+  starter                 User?     @relation("DvtSessionStarter", fields: [starterId], references: [id], onDelete: SetNull)
+  finisherId              String?
+  finisher                User?     @relation("DvtSessionFinisher", fields: [finisherId], references: [id], onDelete: SetNull)
+  startedAt               DateTime
+  endedAt                 DateTime?
+  durationSeconds         Int?
+  originalDurationSeconds Int?
+  photoNoteId             String?   @unique
+  taskLogId               String?   @unique
+  vitalLogId              String?   @unique
+  emergencyReason         String?
+  cancelReason            String?
+  recoveredAt             DateTime?
+  recoveredById           String?
+  recoveryReason          String?
+  isLegacy                Boolean   @default(false)
+  isManual                Boolean   @default(false)
+  manualReason            String?
+  needsReview             Boolean   @default(false)
+  notes                   String?
+  editedAt                DateTime?
+  editedById              String?
+  editHistoryJson         String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+
+  @@index([startedAt])
+  @@index([endedAt])
+  @@index([status, legSide])
+  @@index([scheduleId, occurrenceTime])
+  @@index([starterId])
+  @@index([finisherId])
 }

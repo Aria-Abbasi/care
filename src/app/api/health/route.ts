@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { accessSync, constants } from "node:fs";
+import path from "node:path";
 import { prisma } from "@/lib/prisma";
 import packageJson from "../../../../package.json";
 
@@ -8,6 +10,22 @@ export const revalidate = 0;
 export const runtime = "nodejs";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
+
+function checkJwtConfigured(): boolean {
+  const secret = (process.env.JWT_SECRET || "").trim();
+  if (secret.length < 32) return false;
+  return !/super-secret-care-key|change-in-production/i.test(secret);
+}
+
+function checkUploadsWritable(): boolean {
+  try {
+    const dir = path.resolve(process.env.CARE_UPLOAD_DIR || "uploads");
+    accessSync(dir, constants.R_OK | constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export async function GET() {
   const startedAt = Date.now();
@@ -23,11 +41,21 @@ export async function GET() {
   try {
     await prisma.$queryRaw`SELECT timerId FROM TimerEvent LIMIT 1`;
     await prisma.$queryRaw`SELECT deletedAt FROM ClinicalNote LIMIT 1`;
+    await prisma.$queryRaw`SELECT status FROM DvtSession LIMIT 1`;
+    const jwtOk = checkJwtConfigured();
+    const uploadsOk = checkUploadsWritable();
+    if (!jwtOk) {
+      return NextResponse.json(
+        { ...base, status: "error", auth: { configured: false } },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
     return NextResponse.json(
       {
         ...base,
         status: "ok",
         db: { status: "up", latencyMs: Date.now() - startedAt },
+        storage: { uploadsWritable: uploadsOk },
       },
       { headers: NO_STORE_HEADERS }
     );

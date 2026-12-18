@@ -1,19 +1,39 @@
 "use client";
 
+import Link from "next/link";
 import { TimerDetails, legLabel, type TimerRecord } from "@/components/admin/TimerRecord";
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line,
-  XAxis, YAxis, Tooltip, CartesianGrid, ReferenceArea, ReferenceLine, Legend
+  XAxis, YAxis, Tooltip, CartesianGrid, ReferenceArea, ReferenceLine
 } from "recharts";
 import {
   AlertTriangle, Droplets, Activity, Heart, Clock,
-  Calendar, CheckCircle, ShieldAlert, Sparkles, RefreshCw, Eye, Image as ImageIcon,
-  FolderArchive, ChevronRight, ChevronLeft, X, Filter, Loader2, Package, Pill, User
+  ShieldAlert, RefreshCw, Image as ImageIcon,
+  FolderArchive, ChevronRight, ChevronLeft, X, Filter, Loader2, Package, Pill, User,
+  Timer, ArrowLeft, Layers, History
 } from "lucide-react";
 import {
   toPersianDigits, toEnglishDigits, formatJalaliDate, formatJalaliDateTime, isValidDate
 } from "@/lib/jalali";
+import { formatDurationFa, formatDurationSummaryFa } from "@/lib/duration";
+import { JalaliDatePicker } from "@/components/JalaliDatePicker";
+import {
+  DVT_RANGE_OPTIONS,
+  buildRangeParams,
+  defaultCustomRange,
+  dvtLegBadgeClass,
+  dvtLegLabel,
+  dvtRangeLabel,
+  dvtStatusMeta,
+  getLegActiveTimer,
+  getLegAvgSeconds,
+  getLegCount,
+  getLegLastSessionAt,
+  getLegSeconds,
+  type DvtRange,
+  type DvtSummaryResponse,
+} from "@/components/dvt/types";
 
 /**
  * Purchase dates are stored in two shapes: a Jalali value ("۱۴۰۵/۰۹/۱۰", the
@@ -62,9 +82,21 @@ interface AnalyticsData {
     isHypo: boolean;
   }>;
   dvtChart: Array<{
+    dateIso?: string;
     jalaliDate: string;
     totalMinutes: number;
+    rightMinutes?: number;
+    leftMinutes?: number;
+    unknownMinutes?: number;
+    rightSeconds?: number;
+    leftSeconds?: number;
+    unknownSeconds?: number;
+    rightCount?: number;
+    leftCount?: number;
+    unknownCount?: number;
+    uniqueMinutes?: number;
   }>;
+  dvtSummary?: DvtSummaryResponse | null;
   dvtMeasurements: Array<{
     date: string;
     jalaliDate: string;
@@ -105,7 +137,9 @@ interface AnalyticsData {
 
 export default function AdminDashboardPage() {
   const [data, setData] = useState<AnalyticsData | null>(null);
-  const [range, setRange] = useState<"today" | "7d" | "30d" | "all">("7d");
+  const [range, setRange] = useState<DvtRange>("7d");
+  const [customFrom, setCustomFrom] = useState<string>(() => defaultCustomRange().from);
+  const [customTo, setCustomTo] = useState<string>(() => defaultCustomRange().to);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isMounted, setIsMounted] = useState(false);
@@ -243,6 +277,7 @@ export default function AdminDashboardPage() {
   }, [isAnyModalOpen]);
 
   const fetchAnalytics = useCallback(async () => {
+    if (range === "custom" && (!customFrom || !customTo)) return;
     analyticsAbortRef.current?.abort();
     const controller = new AbortController();
     analyticsAbortRef.current = controller;
@@ -251,7 +286,8 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/admin/analytics?range=${range}`, {
+      const params = buildRangeParams(range, customFrom, customTo);
+      const res = await fetch(`/api/admin/analytics?${params.toString()}`, {
         signal: controller.signal,
       });
       if (!res.ok) {
@@ -269,7 +305,7 @@ export default function AdminDashboardPage() {
     } finally {
       if (reqId === analyticsReqIdRef.current) setLoading(false);
     }
-  }, [range]);
+  }, [range, customFrom, customTo]);
 
   useEffect(() => {
     fetchAnalytics();
@@ -320,8 +356,62 @@ export default function AdminDashboardPage() {
       (d) => Number(d?.intake) > 0 || Number(d?.output) > 0
     ) ??
       false);
-  const hasDvtData =
-    !!data && ((data.dvtChart?.length ?? 0) > 0 || (data.kpi.totalDvtMinutes ?? 0) > 0);
+  const dvtSummary = data?.dvtSummary ?? null;
+  const rangeLabelText = dvtRangeLabel(range, customFrom, customTo);
+  const rightActiveTimer = getLegActiveTimer(dvtSummary, "right");
+  const leftActiveTimer = getLegActiveTimer(dvtSummary, "left");
+  const rightLastAt = getLegLastSessionAt(dvtSummary, "right");
+  const leftLastAt = getLegLastSessionAt(dvtSummary, "left");
+  const unknownLastAt = getLegLastSessionAt(dvtSummary, "unknown");
+  const rightSec = getLegSeconds(dvtSummary?.right);
+  const leftSec = getLegSeconds(dvtSummary?.left);
+  const unknownSec = getLegSeconds(dvtSummary?.unknown);
+  const combinedSec = getLegSeconds(dvtSummary?.combined);
+  const rightCount = getLegCount(dvtSummary?.right);
+  const leftCount = getLegCount(dvtSummary?.left);
+  const unknownCount = getLegCount(dvtSummary?.unknown);
+  const combinedCount = getLegCount(dvtSummary?.combined);
+  const rightAvgSec = getLegAvgSeconds(dvtSummary?.right);
+  const leftAvgSec = getLegAvgSeconds(dvtSummary?.left);
+
+  // Build unified dual-leg chart series with graceful fallback to legacy dvtChart
+  const dvtChartSeries = (() => {
+    if (dvtSummary?.dailyChart && dvtSummary.dailyChart.length > 0) {
+      return dvtSummary.dailyChart;
+    }
+    if (data?.dvtChart && data.dvtChart.length > 0) {
+      return data.dvtChart.map((d) => {
+        const rightMinutes = Number(d.rightMinutes ?? 0);
+        const leftMinutes = Number(d.leftMinutes ?? 0);
+        const unknownMinutes =
+          d.unknownMinutes !== undefined
+            ? Number(d.unknownMinutes)
+            : rightMinutes === 0 && leftMinutes === 0 && Number(d.totalMinutes) > 0
+              ? Number(d.totalMinutes)
+              : 0;
+        return {
+          dateIso: d.dateIso ?? d.jalaliDate,
+          jalaliDate: d.jalaliDate,
+          rightSeconds: d.rightSeconds ?? Math.round(rightMinutes * 60),
+          leftSeconds: d.leftSeconds ?? Math.round(leftMinutes * 60),
+          unknownSeconds: d.unknownSeconds ?? Math.round(unknownMinutes * 60),
+          rightMinutes,
+          leftMinutes,
+          unknownMinutes,
+          combinedMinutes: Number(d.totalMinutes ?? rightMinutes + leftMinutes + unknownMinutes),
+          uniqueMinutes: Number(d.uniqueMinutes ?? 0),
+          rightCount: Number(d.rightCount ?? 0),
+          leftCount: Number(d.leftCount ?? 0),
+          unknownCount: Number(d.unknownCount ?? 0),
+          totalCount: Number(d.rightCount ?? 0) + Number(d.leftCount ?? 0) + Number(d.unknownCount ?? 0),
+        };
+      });
+    }
+    return [];
+  })();
+  const hasUnknownSeries = dvtChartSeries.some((d) => d.unknownMinutes > 0);
+  const recentDvtPreview = (dvtSummary?.recentItems ?? []).slice(0, 4);
+  const fallbackTotalSeconds = Math.round((data?.kpi?.totalDvtMinutes ?? 0) * 60);
 
   // «...» only while a request is in flight; after a failure cards must not stay at «...».
   const pendingText = error ? "—" : "...";
@@ -347,8 +437,9 @@ export default function AdminDashboardPage() {
           </div>
 
           <button
+            type="button"
             onClick={fetchAnalytics}
-            className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 flex items-center gap-1 flex-shrink-0 pt-1 transition active:scale-95"
+            className="min-h-11 px-3 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 flex items-center gap-1.5 flex-shrink-0 transition active:scale-95"
             title="بروزرسانی داده‌ها"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -357,25 +448,50 @@ export default function AdminDashboardPage() {
         </div>
 
         {/* Timeframe Chips */}
-        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl max-w-full overflow-x-auto scrollbar-none">
-          {[
-            { id: "today", label: "امروز" },
-            { id: "7d", label: "۷ روز گذشته" },
-            { id: "30d", label: "۳۰ روز اخیر" },
-            { id: "all", label: "کل سوابق" },
-          ].map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setRange(t.id as any)}
-              className={`shrink-0 min-h-11 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                range === t.id
-                  ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm font-black"
-                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="space-y-3">
+          <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-2xl max-w-full overflow-x-auto scrollbar-none">
+            {DVT_RANGE_OPTIONS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setRange(t.id)}
+                className={`shrink-0 min-h-11 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                  range === t.id
+                    ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-sm font-black"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {range === "custom" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  از تاریخ (شمسی)
+                </label>
+                <JalaliDatePicker
+                  value={customFrom}
+                  onChange={setCustomFrom}
+                  ariaLabel="از تاریخ"
+                  placeholder="انتخاب تاریخ شروع"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  تا تاریخ (شمسی)
+                </label>
+                <JalaliDatePicker
+                  value={customTo}
+                  onChange={setCustomTo}
+                  ariaLabel="تا تاریخ"
+                  placeholder="انتخاب تاریخ پایان"
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -395,7 +511,7 @@ export default function AdminDashboardPage() {
             type="button"
             onClick={fetchAnalytics}
             disabled={loading}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-black text-rose-700 dark:text-rose-200 bg-white dark:bg-rose-900/40 rounded-xl border border-rose-300 dark:border-rose-800 disabled:opacity-50 transition active:scale-95 flex-shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 min-h-11 px-4 py-2 text-xs font-black text-rose-700 dark:text-rose-200 bg-white dark:bg-rose-900/40 rounded-xl border border-rose-300 dark:border-rose-800 disabled:opacity-50 transition active:scale-95 flex-shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>تلاش مجدد</span>
@@ -434,8 +550,8 @@ export default function AdminDashboardPage() {
         </div>
       )}
 
-      {/* Real-time KPI Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Real-time General Clinical KPI Metric Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         {/* KPI 1: Bowel Movement Status */}
         <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
           <div>
@@ -461,7 +577,7 @@ export default function AdminDashboardPage() {
         <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
           <div>
             <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-              بالانس مایعات ({range === "today" ? "امروز" : range === "7d" ? "۷ روزه" : range === "30d" ? "۳۰ روزه" : "کل سوابق"})
+              بالانس مایعات ({rangeLabelText})
             </span>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-2xl font-black text-sky-700 dark:text-sky-400 font-mono">
@@ -486,7 +602,7 @@ export default function AdminDashboardPage() {
         <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
           <div>
             <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-              میانگین قند خون ({range === "today" ? "امروز" : range === "7d" ? "۷ روزه" : range === "30d" ? "۳۰ روزه" : "کل سوابق"})
+              میانگین قند خون ({rangeLabelText})
             </span>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-3xl font-black text-slate-900 dark:text-slate-100 font-mono">
@@ -502,26 +618,367 @@ export default function AdminDashboardPage() {
             </span>
           </div>
         </div>
+      </div>
 
-        {/* KPI 4: DVT Leg Elevation */}
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
+      {/* Redesigned Compact DVT Summary & Dual-Leg Monitoring Section */}
+      <section className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
           <div>
-            <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-              مجموع زمان مراقبت پاها ({range === "today" ? "امروز" : range === "7d" ? "۷ روزه" : range === "30d" ? "۳۰ روزه" : "کل سوابق"})
-            </span>
-            <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-3xl font-black text-teal-700 dark:text-teal-400 font-mono">
-                {hasDvtData && data ? toPersianDigits(data.kpi.totalDvtMinutes) : data ? "—" : pendingText}
-              </span>
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-400">دقیقه در این دوره</span>
-            </div>
+            <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Timer className="w-5 h-5 text-teal-600 dark:text-teal-400" />
+              <span>خلاصه پایش مراقبت DVT ({rangeLabelText})</span>
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              تفکیک دقیق مدت و تعداد جلسات پای راست، پای چپ و زمان سپری‌شده یکتای بیمار
+            </p>
           </div>
-          <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
-            <span className="text-slate-500 dark:text-slate-400">مبنای جمع</span>
-            <span className="font-bold text-teal-800 dark:text-teal-300">زمان هر پا جداگانه محاسبه می‌شود</span>
+          <div className="flex items-center gap-2 flex-wrap">
+            {dvtSummary && dvtSummary.cancelledCount > 0 && (
+              <span className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70">
+                لغوشده: {toPersianDigits(dvtSummary.cancelledCount)} مورد
+              </span>
+            )}
+            <Link
+              href="/dvt"
+              className="inline-flex items-center gap-1.5 min-h-11 px-4 py-2 rounded-2xl text-xs font-black bg-teal-600 hover:bg-teal-700 text-white shadow-sm shadow-teal-600/20 transition"
+            >
+              <span>بخش کامل مراقبت DVT</span>
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
           </div>
         </div>
-      </div>
+
+        {/* Compact DVT Metric Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {/* Right Leg */}
+          <div className="p-4 rounded-2xl bg-teal-50/60 dark:bg-teal-950/30 border border-teal-200/80 dark:border-teal-800/60 flex flex-col justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-teal-900 dark:text-teal-200">پای راست</span>
+              {rightActiveTimer ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-600 text-white">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                  تایمر فعال
+                </span>
+              ) : (
+                <span className="text-[11px] font-bold text-teal-700 dark:text-teal-400">
+                  {dvtSummary ? `${toPersianDigits(rightCount)} جلسه` : data ? "—" : pendingText}
+                </span>
+              )}
+            </div>
+            <div className="text-xl sm:text-2xl font-black text-teal-800 dark:text-teal-300">
+              {dvtSummary
+                ? formatDurationSummaryFa(rightSec)
+                : data
+                  ? "—"
+                  : pendingText}
+            </div>
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 space-y-0.5 pt-2 border-t border-teal-200/60 dark:border-teal-800/50">
+              <div className="flex justify-between gap-2">
+                <span>میانگین جلسه:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {dvtSummary && rightCount > 0
+                    ? formatDurationSummaryFa(rightAvgSec)
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span>آخرین جلسه:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                  {rightLastAt ? formatJalaliDateTime(rightLastAt) : "—"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Left Leg */}
+          <div className="p-4 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/60 flex flex-col justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-indigo-900 dark:text-indigo-200">پای چپ</span>
+              {leftActiveTimer ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-600 text-white">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                  تایمر فعال
+                </span>
+              ) : (
+                <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-400">
+                  {dvtSummary ? `${toPersianDigits(leftCount)} جلسه` : data ? "—" : pendingText}
+                </span>
+              )}
+            </div>
+            <div className="text-xl sm:text-2xl font-black text-indigo-800 dark:text-indigo-300">
+              {dvtSummary
+                ? formatDurationSummaryFa(leftSec)
+                : data
+                  ? "—"
+                  : pendingText}
+            </div>
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 space-y-0.5 pt-2 border-t border-indigo-200/60 dark:border-indigo-800/50">
+              <div className="flex justify-between gap-2">
+                <span>میانگین جلسه:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {dvtSummary && leftCount > 0
+                    ? formatDurationSummaryFa(leftAvgSec)
+                    : "—"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span>آخرین جلسه:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                  {leftLastAt ? formatJalaliDateTime(leftLastAt) : "—"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Combined Legs */}
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 flex flex-col justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-slate-800 dark:text-slate-200">
+                مجموع مدت جلسات پاها
+              </span>
+              <Layers className="w-4 h-4 text-slate-400 shrink-0" />
+            </div>
+            <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100">
+              {dvtSummary
+                ? formatDurationSummaryFa(combinedSec)
+                : data
+                  ? formatDurationSummaryFa(fallbackTotalSeconds)
+                  : pendingText}
+            </div>
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 space-y-0.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+              <div className="flex justify-between gap-2">
+                <span>تعداد کل جلسات:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {dvtSummary ? `${toPersianDigits(combinedCount)} جلسه` : "—"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span>مبنای جمع:</span>
+                <span className="font-bold text-slate-700 dark:text-slate-300">جمع مدت هر دو پا</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Unique Patient Elapsed Time */}
+          <div className="p-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 flex flex-col justify-between gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-black text-emerald-900 dark:text-emerald-200">
+                زمان واقعی سپری‌شده بیمار (بدون هم‌پوشانی)
+              </span>
+              <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            </div>
+            <div className="text-xl sm:text-2xl font-black text-emerald-800 dark:text-emerald-300">
+              {dvtSummary
+                ? formatDurationSummaryFa(dvtSummary.uniquePatientSeconds)
+                : data
+                  ? "—"
+                  : pendingText}
+            </div>
+            <div className="text-[11px] text-slate-600 dark:text-slate-400 space-y-0.5 pt-2 border-t border-emerald-200/60 dark:border-emerald-800/50">
+              <div className="flex justify-between gap-2">
+                <span>هم‌پوشانی حذف‌شده:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {dvtSummary ? formatDurationSummaryFa(dvtSummary.overlapSeconds ?? 0) : "—"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span>وضعیت لغو:</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  {dvtSummary ? `${toPersianDigits(dvtSummary.cancelledCount)} مورد` : "—"}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Conditional Legacy Unknown Leg Card */}
+        {dvtSummary && unknownCount > 0 && (
+          <div className="p-3.5 rounded-2xl bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0" />
+              <span className="font-black text-slate-800 dark:text-slate-200">
+                سوابق تاریخی بدون ثبت سمت پا:
+              </span>
+              <span className="font-bold text-slate-700 dark:text-slate-300">
+                {formatDurationSummaryFa(unknownSec)} ({toPersianDigits(unknownCount)} جلسه)
+              </span>
+            </div>
+            {unknownLastAt && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                آخرین ثبت: {formatJalaliDateTime(unknownLastAt)}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Dual-Leg BarChart + Recent DVT Preview */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-1">
+          {/* Upgraded Dual-Leg Recharts BarChart */}
+          <div className="lg:col-span-7 flex flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200">
+                روند روزانه مراقبت پاها (به تفکیک پای راست و پای چپ)
+              </h3>
+              <div className="flex items-center gap-3 text-[11px] font-bold">
+                <span className="flex items-center gap-1.5 text-teal-700 dark:text-teal-400">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-teal-600 inline-block" />
+                  پای راست
+                </span>
+                <span className="flex items-center gap-1.5 text-indigo-700 dark:text-indigo-400">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-indigo-600 inline-block" />
+                  پای چپ
+                </span>
+                {hasUnknownSeries && (
+                  <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-slate-500 inline-block" />
+                    سمت نامشخص
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="h-64 sm:h-72 w-full" dir="ltr">
+              {isMounted && dvtChartSeries.length > 0 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={dvtChartSeries} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" strokeOpacity={0.35} />
+                    <XAxis
+                      dataKey="jalaliDate"
+                      stroke="#94a3b8"
+                      fontSize={10}
+                      tickLine={false}
+                      minTickGap={14}
+                      interval="preserveStartEnd"
+                    />
+                    <YAxis
+                      stroke="#94a3b8"
+                      fontSize={10}
+                      tickLine={false}
+                      tickFormatter={(v) => toPersianDigits(v)}
+                    />
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const row = payload[0]?.payload;
+                        if (!row) return null;
+                        return (
+                          <div
+                            dir="rtl"
+                            className="rounded-2xl bg-slate-900/95 text-white p-3 shadow-xl border border-slate-700 text-xs space-y-1.5 min-w-[200px]"
+                          >
+                            <div className="font-black text-slate-200 border-b border-slate-700 pb-1">
+                              {row.jalaliDate}
+                            </div>
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="text-teal-300 font-bold">پای راست:</span>
+                              <span>
+                                {formatDurationSummaryFa(row.rightSeconds ?? Math.round(row.rightMinutes * 60))} ({toPersianDigits(row.rightCount ?? 0)} جلسه)
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="text-indigo-300 font-bold">پای چپ:</span>
+                              <span>
+                                {formatDurationSummaryFa(row.leftSeconds ?? Math.round(row.leftMinutes * 60))} ({toPersianDigits(row.leftCount ?? 0)} جلسه)
+                              </span>
+                            </div>
+                            {row.unknownMinutes > 0 && (
+                              <div className="flex items-center justify-between gap-3">
+                                <span className="text-slate-300 font-bold">سمت نامشخص:</span>
+                                <span>
+                                  {formatDurationSummaryFa(row.unknownSeconds ?? Math.round(row.unknownMinutes * 60))} ({toPersianDigits(row.unknownCount ?? 0)} جلسه)
+                                </span>
+                              </div>
+                            )}
+                            <div className="flex items-center justify-between gap-3 pt-1 border-t border-slate-700">
+                              <span className="text-emerald-300 font-bold">زمان یکتای بیمار:</span>
+                              <span className="font-black">
+                                {formatDurationSummaryFa(Math.round((row.uniqueMinutes ?? 0) * 60))}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                    <Bar dataKey="rightMinutes" name="پای راست" fill="#0d9488" radius={[5, 5, 0, 0]} maxBarSize={26} />
+                    <Bar dataKey="leftMinutes" name="پای چپ" fill="#4f46e5" radius={[5, 5, 0, 0]} maxBarSize={26} />
+                    {hasUnknownSeries && (
+                      <Bar dataKey="unknownMinutes" name="سمت نامشخص" fill="#64748b" radius={[5, 5, 0, 0]} maxBarSize={26} />
+                    )}
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="h-full flex items-center justify-center text-slate-400 text-sm">
+                  {chartEmptyText}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Recent 3-4 DVT Activities Preview */}
+          <div className="lg:col-span-5 flex flex-col justify-between bg-slate-50/70 dark:bg-slate-800/40 rounded-2xl border border-slate-200/80 dark:border-slate-700/70 p-4 space-y-3">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <History className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                  <span>آخرین فعالیت‌های ثبت‌شده DVT</span>
+                </h3>
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  {recentDvtPreview.length > 0 ? `${toPersianDigits(recentDvtPreview.length)} مورد اخیر` : ""}
+                </span>
+              </div>
+
+              {recentDvtPreview.length > 0 ? (
+                <div className="space-y-2">
+                  {recentDvtPreview.map((item) => {
+                    const st = dvtStatusMeta(item.status);
+                    return (
+                      <div
+                        key={item.id}
+                        className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 flex items-start justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${dvtLegBadgeClass(item.legSide)}`}>
+                              {dvtLegLabel(item.legSide)}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border ${st.badgeClass}`}>
+                              {st.label}
+                            </span>
+                          </div>
+                          <div className="font-bold text-slate-800 dark:text-slate-200 truncate">
+                            {item.taskTitle}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {formatJalaliDateTime(item.startedAt)}
+                            {item.starterName ? ` · ${item.starterName}` : ""}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-left">
+                          <div className="font-black text-teal-700 dark:text-teal-300 text-xs">
+                            {item.durationSeconds != null ? formatDurationFa(item.durationSeconds, { omitSecondsAtHour: true }) : "—"}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  {data ? "در این بازه فعالیت DVT ثبت نشده است." : "در حال بارگذاری..."}
+                </div>
+              )}
+            </div>
+
+            <Link
+              href="/dvt?tab=history"
+              className="w-full min-h-11 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-teal-50 dark:hover:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-300 font-black text-xs flex items-center justify-center gap-1.5 transition"
+            >
+              <span>مشاهده تاریخچه کامل در مراقبت DVT</span>
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+          </div>
+        </div>
+      </section>
 
       {/* Chart 1: Fluid Balance (Intake vs Urine) */}
       <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -629,76 +1086,44 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Grid: Bowel & Laxatives Timeline + DVT Elevation Analytics */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Bowel & Laxative Monitoring */}
-        <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
-          <h2 className="text-base font-black text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-4 pb-3 border-b border-slate-100 dark:border-slate-800">
-            <Activity className="w-5 h-5 text-orange-500" />
-            <span>پایش کارکرد روده و ملین‌های مصرف‌شده</span>
-          </h2>
+      {/* Bowel & Laxative Monitoring */}
+      <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
+        <h2 className="text-base font-black text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-4 pb-3 border-b border-slate-100 dark:border-slate-800">
+          <Activity className="w-5 h-5 text-orange-500" />
+          <span>پایش کارکرد روده و ملین‌های مصرف‌شده</span>
+        </h2>
 
-          <div className="space-y-2.5 overflow-y-auto max-h-80 pr-1">
-            {data?.bowelTimeline && data.bowelTimeline.length > 0 ? (
-              data.bowelTimeline.map((item) => (
-                <div
-                  key={item.id}
-                  className={`p-3 rounded-2xl border text-xs flex items-start justify-between gap-3 ${
+        <div className="space-y-2.5 overflow-y-auto max-h-80 pr-1">
+          {data?.bowelTimeline && data.bowelTimeline.length > 0 ? (
+            data.bowelTimeline.map((item) => (
+              <div
+                key={item.id}
+                className={`p-3 rounded-2xl border text-xs flex items-start justify-between gap-3 ${
+                  item.type === "laxative"
+                    ? "bg-amber-50/60 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/50"
+                    : "bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50"
+                }`}
+              >
+                <div>
+                  <div className="font-black text-slate-900 dark:text-slate-100">{item.text}</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    {item.jalaliDateTime}
+                  </div>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-xl text-[10px] font-black flex-shrink-0 ${
                     item.type === "laxative"
-                      ? "bg-amber-50/60 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/50"
-                      : "bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/50"
+                      ? "bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200"
+                      : "bg-emerald-200 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200"
                   }`}
                 >
-                  <div>
-                    <div className="font-black text-slate-900 dark:text-slate-100">{item.text}</div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                      {item.jalaliDateTime}
-                    </div>
-                  </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-xl text-[10px] font-black flex-shrink-0 ${
-                      item.type === "laxative"
-                        ? "bg-amber-200 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200"
-                        : "bg-emerald-200 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200"
-                    }`}
-                  >
-                    {item.type === "laxative" ? "ملین مصرفی" : "کارکرد شکم"}
-                  </span>
-                </div>
-              ))
-            ) : (
-              <p className="text-xs text-slate-400 text-center py-8">سابقه‌ای ثبت نشده است</p>
-            )}
-          </div>
-        </div>
-
-        {/* DVT Leg Elevation Minutes per Day */}
-        <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
-          <h2 className="text-base font-black text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-4 pb-3 border-b border-slate-100 dark:border-slate-800">
-            <Clock className="w-5 h-5 text-teal-600 dark:text-teal-400" />
-            <span>پایش دقایق بالا بردن پاها (DVT)</span>
-          </h2>
-
-          <div className="h-64 w-full" dir="ltr">
-            {isMounted && data?.dvtChart && data.dvtChart.length > 0 ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={data.dvtChart} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#334155" strokeOpacity={0.4} />
-                  <XAxis dataKey="jalaliDate" stroke="#94a3b8" fontSize={11} tickLine={false} minTickGap={16} interval="preserveStartEnd" />
-                  <YAxis stroke="#94a3b8" fontSize={11} tickLine={false} />
-                  <Tooltip
-                    formatter={(value: any) => [`${toPersianDigits(value)} دقیقه`, "مدت بالا بودن پا"]}
-                    contentStyle={{ backgroundColor: "#1e293b", borderRadius: "1rem", color: "#fff", border: "none" }}
-                  />
-                  <Bar dataKey="totalMinutes" fill="#0d9488" radius={[6, 6, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full flex items-center justify-center text-slate-400 text-sm">
-                {chartEmptyText}
+                  {item.type === "laxative" ? "ملین مصرفی" : "کارکرد شکم"}
+                </span>
               </div>
-            )}
-          </div>
+            ))
+          ) : (
+            <p className="text-xs text-slate-400 text-center py-8">سابقه‌ای ثبت نشده است</p>
+          )}
         </div>
       </div>
 

@@ -153,6 +153,24 @@ export async function POST(request: NextRequest) {
         } });
       }
 
+      if (taskLog.timerId || detectedVitalType === "dvt_timer") {
+        await tx.dvtSession.updateMany({
+          where: {
+            OR: [
+              ...(taskLog.timerId ? [{ timerId: taskLog.timerId }] : []),
+              { taskLogId: taskLog.id },
+            ],
+          },
+          data: {
+            status: "UNDONE",
+            taskLogId: null,
+            vitalLogId: null,
+            editedAt: new Date(),
+            editedById: user.id,
+          },
+        });
+      }
+
       // Only the clinical note created for this exact completion is removed
       // (same nurse, same 15-min window, exact generated title prefix).
       await tx.clinicalNote.deleteMany({

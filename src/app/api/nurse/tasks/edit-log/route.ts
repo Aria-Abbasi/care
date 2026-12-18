@@ -225,6 +225,59 @@ export async function PUT(request: NextRequest) {
         },
       });
 
+      // 2b. Sync canonical DvtSession if this taskLog is linked to a DVT session
+      if (taskLog.timerId || detectedVitalType === "dvt_timer") {
+        const linkedSession = await tx.dvtSession.findFirst({
+          where: {
+            OR: [
+              ...(taskLog.timerId ? [{ timerId: taskLog.timerId }] : []),
+              { taskLogId: taskLog.id },
+            ],
+          },
+        });
+        if (linkedSession) {
+          let existingHistory: Array<Record<string, unknown>> = [];
+          if (linkedSession.editHistoryJson) {
+            try {
+              const parsed = JSON.parse(linkedSession.editHistoryJson);
+              if (Array.isArray(parsed)) existingHistory = parsed;
+            } catch {
+              existingHistory = [];
+            }
+          }
+          const newDuration =
+            valueNum != null && !isNaN(Number(valueNum))
+              ? Number(valueNum)
+              : linkedSession.durationSeconds;
+          const newNotes = updatedSummary !== undefined ? updatedSummary : taskLog.notes;
+          const editedAt = new Date();
+          existingHistory.push({
+            editedAt: editedAt.toISOString(),
+            editedById: user.id,
+            editedByName: user.fullName,
+            previousDurationSeconds: linkedSession.durationSeconds,
+            newDurationSeconds: newDuration,
+            previousNotes: linkedSession.notes,
+            newNotes,
+          });
+          await tx.dvtSession.update({
+            where: { id: linkedSession.id },
+            data: {
+              durationSeconds: newDuration,
+              originalDurationSeconds:
+                linkedSession.originalDurationSeconds ??
+                linkedSession.durationSeconds ??
+                taskLog.durationSeconds ??
+                newDuration,
+              notes: newNotes,
+              editedAt,
+              editedById: user.id,
+              editHistoryJson: JSON.stringify(existingHistory),
+            },
+          });
+        }
+      }
+
       // 3. Update only the clinical note generated for this exact completion
       //    (exact generated prefix, same nurse, same 15-min window) so unrelated
       //    notes are never rewritten.

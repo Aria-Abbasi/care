@@ -9,3 +9,5 @@ public/uploads
 **/*.db*
 *.tsbuildinfo
 *.pem
+tests
+docs

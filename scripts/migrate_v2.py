@@ -66,9 +66,340 @@ def migrate(path, backup_dir=None):
         db.execute('CREATE INDEX IF NOT EXISTS "TimerEvent_legSide_createdAt_idx" ON "TimerEvent"("legSide","createdAt")')
         db.execute('CREATE INDEX IF NOT EXISTS "ClinicalNote_taskLogId_idx" ON "ClinicalNote"("taskLogId")')
         db.execute('CREATE INDEX IF NOT EXISTS "Schedule_groupId_idx" ON "Schedule"("groupId")')
+
+        # V2.1: Canonical DvtSession table + safe idempotent backfill
+        db.execute("""CREATE TABLE IF NOT EXISTS "DvtSession" (
+            "id" TEXT NOT NULL PRIMARY KEY,
+            "timerId" TEXT,
+            "status" TEXT NOT NULL DEFAULT 'RUNNING',
+            "legSide" TEXT NOT NULL DEFAULT 'unknown',
+            "taskTitle" TEXT NOT NULL DEFAULT 'مراقبت DVT',
+            "scheduleId" TEXT,
+            "templateId" TEXT,
+            "occurrenceTime" TEXT,
+            "starterId" TEXT,
+            "finisherId" TEXT,
+            "startedAt" DATETIME NOT NULL,
+            "endedAt" DATETIME,
+            "durationSeconds" INTEGER,
+            "originalDurationSeconds" INTEGER,
+            "photoNoteId" TEXT,
+            "taskLogId" TEXT,
+            "vitalLogId" TEXT,
+            "emergencyReason" TEXT,
+            "cancelReason" TEXT,
+            "recoveredAt" DATETIME,
+            "recoveredById" TEXT,
+            "recoveryReason" TEXT,
+            "isLegacy" BOOLEAN NOT NULL DEFAULT false,
+            "isManual" BOOLEAN NOT NULL DEFAULT false,
+            "manualReason" TEXT,
+            "needsReview" BOOLEAN NOT NULL DEFAULT false,
+            "notes" TEXT,
+            "editedAt" DATETIME,
+            "editedById" TEXT,
+            "editHistoryJson" TEXT,
+            "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT "DvtSession_scheduleId_fkey" FOREIGN KEY ("scheduleId") REFERENCES "Schedule" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+            CONSTRAINT "DvtSession_starterId_fkey" FOREIGN KEY ("starterId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE,
+            CONSTRAINT "DvtSession_finisherId_fkey" FOREIGN KEY ("finisherId") REFERENCES "User" ("id") ON DELETE SET NULL ON UPDATE CASCADE
+        )""")
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "DvtSession_timerId_key" ON "DvtSession"("timerId")')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "DvtSession_photoNoteId_key" ON "DvtSession"("photoNoteId")')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "DvtSession_taskLogId_key" ON "DvtSession"("taskLogId")')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "DvtSession_vitalLogId_key" ON "DvtSession"("vitalLogId")')
+        db.execute('CREATE INDEX IF NOT EXISTS "DvtSession_startedAt_idx" ON "DvtSession"("startedAt")')
+        db.execute('CREATE INDEX IF NOT EXISTS "DvtSession_endedAt_idx" ON "DvtSession"("endedAt")')
+        db.execute('CREATE INDEX IF NOT EXISTS "DvtSession_status_legSide_idx" ON "DvtSession"("status","legSide")')
+        db.execute('CREATE INDEX IF NOT EXISTS "DvtSession_scheduleId_occurrenceTime_idx" ON "DvtSession"("scheduleId","occurrenceTime")')
+        db.execute('CREATE INDEX IF NOT EXISTS "DvtSession_starterId_idx" ON "DvtSession"("starterId")')
+        db.execute('CREATE INDEX IF NOT EXISTS "DvtSession_finisherId_idx" ON "DvtSession"("finisherId")')
+
+        _backfill_dvt_sessions(db)
+
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("Foreign key check failed")
     db.close()
+
+
+def _backfill_dvt_sessions(db: sqlite3.Connection):
+    """Idempotently populate DvtSession from existing ActiveTimer, TimerEvent, TaskLog, VitalLog.
+    Never guesses unknown historical leg sides and never double-counts sessions."""
+    import json
+    import time
+    import uuid
+
+    db.row_factory = sqlite3.Row
+    cur = db.cursor()
+    now_ms = int(time.time() * 1000)
+
+    def valid_user(uid):
+        if not uid:
+            return None
+        return uid if cur.execute('SELECT 1 FROM "User" WHERE id = ?', (uid,)).fetchone() else None
+
+    def valid_schedule(sid):
+        if not sid:
+            return None
+        return sid if cur.execute('SELECT 1 FROM "Schedule" WHERE id = ?', (sid,)).fetchone() else None
+
+    def norm_leg(val):
+        return val if val in ("right", "left") else "unknown"
+
+    existing_timer_ids = {r[0] for r in cur.execute('SELECT timerId FROM "DvtSession" WHERE timerId IS NOT NULL').fetchall()}
+    existing_task_ids = {r[0] for r in cur.execute('SELECT taskLogId FROM "DvtSession" WHERE taskLogId IS NOT NULL').fetchall()}
+    existing_vital_ids = {r[0] for r in cur.execute('SELECT vitalLogId FROM "DvtSession" WHERE vitalLogId IS NOT NULL').fetchall()}
+    existing_photo_ids = {r[0] for r in cur.execute('SELECT photoNoteId FROM "DvtSession" WHERE photoNoteId IS NOT NULL').fetchall()}
+
+    # Index VitalLogs of type dvt_timer by timerId and taskLogId
+    vitals_by_tid = {}
+    vitals_by_tlid = {}
+    legacy_vitals = []
+    for v in cur.execute('SELECT * FROM "VitalLog" WHERE type = \'dvt_timer\' ORDER BY recordedAt ASC').fetchall():
+        vd = dict(v)
+        matched_key = False
+        if vd.get("extraData"):
+            try:
+                ed = json.loads(vd["extraData"])
+                if ed.get("timerId"):
+                    vitals_by_tid[ed["timerId"]] = vd
+                    matched_key = True
+                if ed.get("taskLogId"):
+                    vitals_by_tlid[ed["taskLogId"]] = vd
+                    matched_key = True
+            except Exception:
+                pass
+        if not matched_key:
+            legacy_vitals.append(vd)
+
+    # 1. Running ActiveTimers
+    for t in cur.execute('SELECT * FROM "ActiveTimer" WHERE timerType IN (\'dvt_care\', \'dvt_timer\')').fetchall():
+        td = dict(t)
+        if td["id"] in existing_timer_ids:
+            continue
+        pid = td.get("photoNoteId")
+        if pid in existing_photo_ids:
+            pid = None
+        cur.execute(
+            """INSERT OR IGNORE INTO "DvtSession" (
+                "id","timerId","status","legSide","taskTitle","scheduleId","templateId","occurrenceTime",
+                "starterId","startedAt","photoNoteId","emergencyReason","isLegacy","createdAt","updatedAt"
+            ) VALUES (?,?,'RUNNING',?,?,?,?,?,?,?,?,?,0,?,?)""",
+            (
+                f"dvts_{uuid.uuid4().hex[:20]}",
+                td["id"],
+                norm_leg(td.get("legSide")),
+                td.get("taskTitle") or "مراقبت DVT",
+                valid_schedule(td.get("scheduleId")),
+                td.get("templateId"),
+                td.get("occurrenceTime"),
+                valid_user(td.get("nurseId")),
+                td["startTime"],
+                pid,
+                td.get("emergencyReason"),
+                td.get("createdAt") or now_ms,
+                now_ms,
+            ),
+        )
+        existing_timer_ids.add(td["id"])
+        if pid:
+            existing_photo_ids.add(pid)
+
+    # 2. Group TimerEvents by timerId
+    events_by_tid: dict[str, dict[str, dict]] = {}
+    for ev in cur.execute('SELECT * FROM "TimerEvent" ORDER BY createdAt ASC').fetchall():
+        ed = dict(ev)
+        events_by_tid.setdefault(ed["timerId"], {})[ed["action"]] = ed
+
+    for tid, acts in events_by_tid.items():
+        if tid in existing_timer_ids:
+            continue
+        tl = cur.execute('SELECT * FROM "TaskLog" WHERE timerId = ?', (tid,)).fetchone()
+        tl_d = dict(tl) if tl else None
+        vl_d = vitals_by_tid.get(tid) or (vitals_by_tlid.get(tl_d["id"]) if tl_d else None)
+        base = acts.get("RECOVER") or acts.get("STOP") or acts.get("UNDO") or acts.get("CANCEL") or acts.get("START")
+        start_ev = acts.get("START") or base
+
+        if "UNDO" in acts and not tl_d:
+            status = "UNDONE"
+        elif "RECOVER" in acts and tl_d:
+            status = "RECOVERED"
+        elif "STOP" in acts and tl_d:
+            status = "COMPLETED"
+        elif "CANCEL" in acts:
+            status = "CANCELLED"
+        else:
+            status = "INCOMPLETE_REVIEW"
+
+        started_at = (tl_d and tl_d.get("startedAt")) or start_ev["startedAt"]
+        ended_at = (
+            (tl_d and tl_d.get("completedAt"))
+            or (acts.get("STOP") and acts["STOP"]["createdAt"])
+            or (acts.get("CANCEL") and acts["CANCEL"]["createdAt"])
+            or (acts.get("UNDO") and acts["UNDO"]["createdAt"])
+            or base["createdAt"]
+        )
+        dur = (
+            (tl_d and tl_d.get("durationSeconds"))
+            or (vl_d and vl_d.get("valueNum") is not None and int(round(vl_d["valueNum"])))
+            or base.get("durationSeconds")
+        )
+        orig_dur = (acts.get("STOP") or acts.get("RECOVER") or base).get("durationSeconds") or dur
+        photo_id = base.get("photoNoteId") or start_ev.get("photoNoteId")
+        if photo_id in existing_photo_ids:
+            photo_id = None
+        tl_id = tl_d["id"] if (tl_d and tl_d["id"] not in existing_task_ids) else None
+        vl_id = vl_d["id"] if (vl_d and vl_d["id"] not in existing_vital_ids) else None
+
+        leg = norm_leg((tl_d and tl_d.get("legSide")) or base.get("legSide") or start_ev.get("legSide"))
+        starter = valid_user((tl_d and tl_d.get("startedById")) or base.get("starterId") or start_ev.get("actorId"))
+        finisher = valid_user((tl_d and tl_d.get("nurseId")) or (acts.get("STOP") or acts.get("CANCEL") or base).get("actorId"))
+        cancel_reason = acts.get("CANCEL", {}).get("cancelReason") if "CANCEL" in acts else None
+        rec_ev = acts.get("RECOVER")
+
+        cur.execute(
+            """INSERT OR IGNORE INTO "DvtSession" (
+                "id","timerId","status","legSide","taskTitle","scheduleId","templateId","occurrenceTime",
+                "starterId","finisherId","startedAt","endedAt","durationSeconds","originalDurationSeconds",
+                "photoNoteId","taskLogId","vitalLogId","emergencyReason","cancelReason",
+                "recoveredAt","recoveredById","recoveryReason","isLegacy","needsReview","notes","createdAt","updatedAt"
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)""",
+            (
+                f"dvts_{uuid.uuid4().hex[:20]}",
+                tid,
+                status,
+                leg,
+                (tl_d and tl_d.get("taskTitle")) or base.get("taskTitle") or "مراقبت DVT",
+                valid_schedule((tl_d and tl_d.get("scheduleId")) or base.get("scheduleId")),
+                (tl_d and tl_d.get("templateId")) or base.get("templateId"),
+                (tl_d and tl_d.get("occurrenceTime")) or base.get("occurrenceTime"),
+                starter,
+                finisher,
+                started_at,
+                ended_at,
+                dur,
+                orig_dur,
+                photo_id,
+                tl_id,
+                vl_id,
+                (tl_d and tl_d.get("emergencyReason")) or base.get("emergencyReason"),
+                cancel_reason,
+                (tl_d and tl_d.get("recoveredAt")) or (rec_ev and rec_ev["createdAt"]),
+                (tl_d and tl_d.get("recoveredById")) or (rec_ev and rec_ev["actorId"]),
+                (tl_d and tl_d.get("recoveryReason")) or (rec_ev and rec_ev.get("notes")),
+                1 if status == "INCOMPLETE_REVIEW" else 0,
+                tl_d.get("notes") if tl_d else None,
+                start_ev["createdAt"],
+                now_ms,
+            ),
+        )
+        existing_timer_ids.add(tid)
+        if tl_id:
+            existing_task_ids.add(tl_id)
+        if vl_id:
+            existing_vital_ids.add(vl_id)
+        if photo_id:
+            existing_photo_ids.add(photo_id)
+
+    # 3. Legacy DVT TaskLogs (pre-V2 without TimerEvent) — match closest unmatched legacy VitalLog within 10s
+    used_legacy_vitals = set(existing_vital_ids)
+    for tl in cur.execute(
+        'SELECT * FROM "TaskLog" WHERE status = \'DONE\' AND (legSide IS NOT NULL OR notes LIKE \'%مراقبت DVT%\') ORDER BY completedAt ASC'
+    ).fetchall():
+        tld = dict(tl)
+        if tld["id"] in existing_task_ids:
+            continue
+        if tld.get("timerId") and tld["timerId"] in existing_timer_ids:
+            continue
+        # Match closest legacy VitalLog within 10 seconds
+        best_v = None
+        best_diff = 10_000
+        tl_ms = tld["completedAt"] if isinstance(tld["completedAt"], (int, float)) else None
+        if tl_ms is not None:
+            for lv in legacy_vitals:
+                if lv["id"] in used_legacy_vitals:
+                    continue
+                lv_ms = lv["recordedAt"] if isinstance(lv["recordedAt"], (int, float)) else None
+                if lv_ms is not None and abs(lv_ms - tl_ms) <= best_diff:
+                    best_diff = abs(lv_ms - tl_ms)
+                    best_v = lv
+
+        dur = tld.get("durationSeconds")
+        if dur is None and best_v and best_v.get("valueNum") is not None:
+            dur = int(round(best_v["valueNum"]))
+        started_at = tld.get("startedAt")
+        if started_at is None and tl_ms is not None and dur:
+            started_at = tl_ms - dur * 1000
+        if started_at is None:
+            started_at = tld["completedAt"]
+
+        leg = norm_leg(tld.get("legSide"))
+        vl_id = best_v["id"] if best_v else None
+        if vl_id:
+            used_legacy_vitals.add(vl_id)
+            existing_vital_ids.add(vl_id)
+
+        cur.execute(
+            """INSERT OR IGNORE INTO "DvtSession" (
+                "id","timerId","status","legSide","taskTitle","scheduleId","templateId","occurrenceTime",
+                "starterId","finisherId","startedAt","endedAt","durationSeconds","originalDurationSeconds",
+                "taskLogId","vitalLogId","isLegacy","needsReview","notes","createdAt","updatedAt"
+            ) VALUES (?,?,'COMPLETED',?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?)""",
+            (
+                f"dvts_{uuid.uuid4().hex[:20]}",
+                tld.get("timerId"),
+                leg,
+                tld.get("taskTitle") or "مراقبت DVT",
+                valid_schedule(tld.get("scheduleId")),
+                tld.get("templateId"),
+                tld.get("occurrenceTime"),
+                valid_user(tld.get("startedById") or tld.get("nurseId")),
+                valid_user(tld.get("nurseId")),
+                started_at,
+                tld["completedAt"],
+                dur,
+                dur,
+                tld["id"],
+                vl_id,
+                1 if dur is None else 0,
+                tld.get("notes"),
+                tld.get("createdAt") or tld["completedAt"],
+                now_ms,
+            ),
+        )
+        existing_task_ids.add(tld["id"])
+
+    # 4. Remaining unmatched legacy dvt_timer VitalLogs (preserve unknown legSide — NEVER guess!)
+    for lv in legacy_vitals:
+        if lv["id"] in used_legacy_vitals or lv["id"] in existing_vital_ids:
+            continue
+        dur = int(round(lv["valueNum"])) if lv.get("valueNum") is not None else None
+        rec_ms = lv["recordedAt"] if isinstance(lv["recordedAt"], (int, float)) else None
+        started_at = (rec_ms - dur * 1000) if (rec_ms is not None and dur) else lv["recordedAt"]
+        cur.execute(
+            """INSERT OR IGNORE INTO "DvtSession" (
+                "id","status","legSide","taskTitle","starterId","finisherId",
+                "startedAt","endedAt","durationSeconds","originalDurationSeconds",
+                "vitalLogId","isLegacy","needsReview","notes","createdAt","updatedAt"
+            ) VALUES (?,'COMPLETED','unknown','مراقبت DVT (سابقه)',?,?,?,?,?,?,?,1,?,?,?,?)""",
+            (
+                f"dvts_{uuid.uuid4().hex[:20]}",
+                valid_user(lv.get("nurseId")),
+                valid_user(lv.get("nurseId")),
+                started_at,
+                lv["recordedAt"],
+                dur,
+                dur,
+                lv["id"],
+                1 if dur is None else 0,
+                lv.get("valueText"),
+                lv.get("createdAt") or lv["recordedAt"],
+                now_ms,
+            ),
+        )
+        existing_vital_ids.add(lv["id"])
+    db.row_factory = None
 
 
 if __name__ == "__main__":

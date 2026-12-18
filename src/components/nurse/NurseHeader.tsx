@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Plus, LogOut, ShieldCheck } from "lucide-react";
+import { Plus, LogOut, ShieldCheck, Timer } from "lucide-react";
 import ThemeToggle from "@/components/ThemeToggle";
 import { formatJalaliTime, tehranMoment, toPersianDigits } from "@/lib/jalali";
 
@@ -74,22 +75,37 @@ export default function NurseHeader({ user }: NurseHeaderProps) {
 
         {/* Left side (Header Actions): Clean, compact and uncrowded */}
         <div className="flex items-center gap-1.5 flex-shrink-0">
+          <Link
+            href="/dvt"
+            className="inline-flex items-center gap-1.5 min-h-11 px-2.5 sm:px-3 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:hover:bg-teal-900/70 dark:text-teal-200 border border-teal-200 dark:border-teal-800/70 text-xs font-black transition whitespace-nowrap"
+            title="مراقبت DVT"
+            aria-label="مراقبت DVT"
+          >
+            <Timer className="w-4 h-4 shrink-0 text-teal-600 dark:text-teal-400" />
+            <span className="hidden sm:inline">مراقبت DVT</span>
+            <span className="sm:hidden">DVT</span>
+          </Link>
+
           <ThemeToggle />
 
           {(user?.role === "ADMIN" || user?.role === "VIEWER") && (
             <button
+              type="button"
               onClick={() => router.push("/dashboard")}
-              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 border border-transparent dark:border-slate-700 transition"
+              className="min-h-11 min-w-11 flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 border border-transparent dark:border-slate-700 transition"
               title="بازگشت به داشبورد"
+              aria-label="بازگشت به داشبورد"
             >
               <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             </button>
           )}
 
           <button
+            type="button"
             onClick={handleLogout}
-            className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 dark:text-rose-300 border border-transparent dark:border-rose-900/40 transition"
+            className="min-h-11 min-w-11 flex items-center justify-center rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 dark:text-rose-300 border border-transparent dark:border-rose-900/40 transition"
             title="خروج از حساب"
+            aria-label="خروج از حساب"
           >
             <LogOut className="w-4 h-4" />
           </button>

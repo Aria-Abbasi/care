@@ -16,6 +16,8 @@ RUN npm ci --include=dev
 FROM base AS builder
 WORKDIR /build
 COPY --from=deps /build/node_modules ./node_modules
+COPY prisma ./prisma
+RUN npx prisma generate
 COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1

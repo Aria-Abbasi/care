@@ -109,6 +109,21 @@ async function start(body: Record<string, unknown>, user: AuthUser) {
       photoUrl = (await tx.clinicalNote.findUniqueOrThrow({ where: { id: photoNoteId } })).photoUrl;
     }
     await tx.timerEvent.create({ data: event(row, user.id, "START") });
+    await tx.dvtSession.create({
+      data: {
+        timerId: row.id,
+        status: "RUNNING",
+        legSide,
+        taskTitle,
+        scheduleId,
+        templateId,
+        occurrenceTime,
+        starterId: user.id,
+        startedAt: row.startTime,
+        photoNoteId,
+        emergencyReason,
+      },
+    });
     return serializeTimer(row, user.fullName, photoUrl);
   });
   return NextResponse.json({ success: true, active: true, timer });
@@ -144,11 +159,40 @@ async function finish(body: Record<string, unknown>, user: AuthUser) {
     if (deleted.count !== 1) throw new TimerError("تایمر دیگر فعال نیست", 409);
     if (body.action === "CANCEL") {
       const elapsedSeconds = Math.max(1, secondsSince(timer.startTime));
+      const cancelNow = new Date();
       await tx.timerEvent.create({
         data: {
           ...event(timer, user.id, "CANCEL"),
           cancelReason,
           durationSeconds: elapsedSeconds,
+        },
+      });
+      await tx.dvtSession.upsert({
+        where: { timerId: id },
+        create: {
+          timerId: id,
+          status: "CANCELLED",
+          legSide: timer.legSide ?? "right",
+          taskTitle: timer.taskTitle || "مراقبت DVT",
+          scheduleId: timer.scheduleId,
+          templateId: timer.templateId,
+          occurrenceTime: timer.occurrenceTime,
+          starterId: timer.nurseId,
+          finisherId: user.id,
+          startedAt: timer.startTime,
+          endedAt: cancelNow,
+          durationSeconds: elapsedSeconds,
+          originalDurationSeconds: elapsedSeconds,
+          photoNoteId: timer.photoNoteId,
+          emergencyReason: timer.emergencyReason,
+          cancelReason,
+        },
+        update: {
+          status: "CANCELLED",
+          finisherId: user.id,
+          endedAt: cancelNow,
+          durationSeconds: elapsedSeconds,
+          cancelReason,
         },
       });
       return { cancelled: true, cancelReason, elapsedSeconds };
@@ -183,6 +227,40 @@ async function finish(body: Record<string, unknown>, user: AuthUser) {
     await tx.timerEvent.create({ data: {
       ...event(timer, user.id, "STOP"), taskLogId: taskLog.id, vitalLogId: vital.id, durationSeconds: elapsedSeconds,
     } });
+    await tx.dvtSession.upsert({
+      where: { timerId: id },
+      create: {
+        timerId: id,
+        status: "COMPLETED",
+        legSide,
+        taskTitle: timer.taskTitle || "مراقبت DVT",
+        scheduleId: schedule ? schedule.id : null,
+        templateId: timer.templateId,
+        occurrenceTime: timer.occurrenceTime,
+        starterId: timer.nurseId,
+        finisherId: user.id,
+        startedAt: timer.startTime,
+        endedAt: now,
+        durationSeconds: elapsedSeconds,
+        originalDurationSeconds: elapsedSeconds,
+        photoNoteId: timer.photoNoteId,
+        taskLogId: taskLog.id,
+        vitalLogId: vital.id,
+        emergencyReason: timer.emergencyReason,
+        notes: taskLog.notes,
+      },
+      update: {
+        status: "COMPLETED",
+        legSide,
+        finisherId: user.id,
+        endedAt: now,
+        durationSeconds: elapsedSeconds,
+        originalDurationSeconds: elapsedSeconds,
+        taskLogId: taskLog.id,
+        vitalLogId: vital.id,
+        notes: taskLog.notes,
+      },
+    });
     return { elapsedSeconds, durationStr, vital, taskLog };
   });
   return NextResponse.json({ success: true, timerId: id, ...result });

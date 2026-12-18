@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { timerHistory } from "@/lib/photoHistory";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
-import { getTehranTodayStart, formatJalaliDate, formatJalaliTime, toPersianDigits, TEHRAN_TZ, tehranMoment } from "@/lib/jalali";
+import { buildDvtSummary, resolveTehranDateRange } from "@/lib/dvt";
+import { formatJalaliDate, formatJalaliDateTime, toPersianDigits, tehranMoment } from "@/lib/jalali";
 
 export async function GET(request: NextRequest) {
   try {
@@ -15,21 +16,15 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const range = searchParams.get("range") || "7d"; // today, 7d, 30d, all
+    const rawRange = searchParams.get("range");
+    const fromParam = searchParams.get("from");
+    const toParam = searchParams.get("to");
 
+    const rangeSpec = resolveTehranDateRange(rawRange, fromParam, toParam, "7d");
+    const range = rangeSpec.range;
     const now = new Date();
-    let startDate: Date;
-
-    if (range === "today") {
-      startDate = getTehranTodayStart();
-    } else if (range === "7d") {
-      startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    } else if (range === "30d") {
-      startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    } else {
-      // all time
-      startDate = new Date("2020-01-01T00:00:00Z");
-    }
+    const startDate = rangeSpec.startDate;
+    const endDate = rangeSpec.endDate;
 
     // 1. KPI: Last Bowel Movement & Hours Elapsed
     const lastBowel = await prisma.vitalLog.findFirst({
@@ -49,22 +44,25 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    // 2. Vitals in selected timeframe
-    const vitals = await prisma.vitalLog.findMany({
-      where: {
-        recordedAt: {
-          gte: startDate,
-          lte: now,
+    // 2. Vitals in selected timeframe + canonical DVT summary
+    const [vitals, dvtSummary] = await Promise.all([
+      prisma.vitalLog.findMany({
+        where: {
+          recordedAt: {
+            gte: startDate,
+            lte: endDate,
+          },
         },
-      },
-      orderBy: { recordedAt: "asc" },
-    });
+        orderBy: { recordedAt: "asc" },
+      }),
+      buildDvtSummary({ range: rawRange || range, from: fromParam, to: toParam }),
+    ]);
 
     // 3. Fluid Balance Chart
     let fluidBalanceChart: Array<{ date: string; jalaliDate: string; intake: number; output: number }> = [];
 
-    if (range === "today") {
-      // Group by 2-hour intervals for today
+    if (range === "today" || range === "yesterday") {
+      // Group by 2-hour intervals for single-day presets
       const hourlyMap: { [slot: string]: { date: string; jalaliDate: string; intake: number; output: number } } = {};
       const slots = ["06:00", "08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00", "22:00"];
       slots.forEach((s) => {
@@ -72,7 +70,7 @@ export async function GET(request: NextRequest) {
       });
 
       vitals.forEach((v) => {
-        const timeStr = tehranMoment(v.recordedAt).format("HH:mm");
+        const timeStr = tehranMoment(v.recordedAt).locale("en").format("HH:mm");
         const hour = parseInt(timeStr.slice(0, 2), 10);
         let nearestSlot = "06:00";
         if (hour >= 21) nearestSlot = "22:00";
@@ -92,10 +90,10 @@ export async function GET(request: NextRequest) {
       });
       fluidBalanceChart = Object.values(hourlyMap);
     } else {
-      // Group by day for 7d, 30d, all
+      // Group by day for 7d, 30d, all, custom
       const dayMap: { [day: string]: { date: string; jalaliDate: string; intake: number; output: number } } = {};
       vitals.forEach((v) => {
-        const dayKey = tehranMoment(v.recordedAt).format("YYYY-MM-DD");
+        const dayKey = tehranMoment(v.recordedAt).locale("en").format("YYYY-MM-DD");
         if (!dayMap[dayKey]) {
           const jDate = tehranMoment(v.recordedAt).locale("fa").format("jMM/jDD");
           dayMap[dayKey] = { date: dayKey, jalaliDate: toPersianDigits(jDate), intake: 0, output: 0 };
@@ -118,7 +116,11 @@ export async function GET(request: NextRequest) {
     const glucoseChart = glucoseLogs.map((g) => ({
       id: g.id,
       date: g.recordedAt.toISOString(),
-      jalaliTime: toPersianDigits(tehranMoment(g.recordedAt).locale("fa").format(range === "today" ? "HH:mm" : "jMM/jDD HH:mm")),
+      jalaliTime: toPersianDigits(
+        tehranMoment(g.recordedAt)
+          .locale("fa")
+          .format(range === "today" || range === "yesterday" ? "HH:mm" : "jMM/jDD HH:mm")
+      ),
       value: g.valueNum,
       mealTag: g.mealTag || "random",
       isSpike: (g.valueNum || 0) > 180,
@@ -131,31 +133,50 @@ export async function GET(request: NextRequest) {
     const glucoseSpikesCount = glucoseLogs.filter((g) => (g.valueNum || 0) > 180).length;
     const glucoseHypoCount = glucoseLogs.filter((g) => (g.valueNum || 0) < 70).length;
 
-    // 5. DVT & Leg Elevation Stats in timeframe
-    const dvtLogs = vitals.filter((v) => v.type === "dvt_timer" && v.valueNum);
-    const dvtByDay: { [day: string]: { jalaliDate: string; totalMinutes: number } } = {};
-    dvtLogs.forEach((d) => {
-      const dayKey = tehranMoment(d.recordedAt).format("YYYY-MM-DD");
-      const mins = (d.valueNum || 0) / 60;
-      if (!dvtByDay[dayKey]) {
-        dvtByDay[dayKey] = {
-          jalaliDate: toPersianDigits(tehranMoment(d.recordedAt).locale("fa").format("jMM/jDD")),
-          totalMinutes: 0,
-        };
-      }
-      dvtByDay[dayKey].totalMinutes += mins;
-    });
-    const dvtChart = Object.values(dvtByDay).slice(-14).map(day => ({ ...day, totalMinutes: Math.round(day.totalMinutes) }));
+    // 5. DVT & Leg Elevation Stats in timeframe (canonical DvtSession-backed with per-leg fields)
+    const dvtChart = dvtSummary.dailyChart.map((day) => ({
+      dateIso: day.dateIso,
+      jalaliDate: day.jalaliDate,
+      totalMinutes: day.combinedMinutes,
+      rightMinutes: day.rightMinutes,
+      leftMinutes: day.leftMinutes,
+      unknownMinutes: day.unknownMinutes,
+      combinedMinutes: day.combinedMinutes,
+      uniqueMinutes: day.uniqueMinutes,
+      rightSeconds: day.rightSeconds,
+      leftSeconds: day.leftSeconds,
+      unknownSeconds: day.unknownSeconds,
+      rightCount: day.rightCount,
+      leftCount: day.leftCount,
+      unknownCount: day.unknownCount,
+      totalCount: day.totalCount,
+    }));
 
     // DVT Circumference measurements
     const dvtMeasurements = vitals
       .filter((v) => v.type === "dvt_measurement" && v.valueNum)
-      .map((m) => ({
-        date: m.recordedAt.toISOString(),
-        jalaliDate: formatJalaliDate(m.recordedAt),
-        value: m.valueNum,
-        desc: m.valueText,
-      }));
+      .map((m) => {
+        let extra: { legSide?: string; site?: string; notes?: string } = {};
+        if (m.extraData) {
+          try {
+            const parsed = JSON.parse(m.extraData);
+            if (parsed && typeof parsed === "object") extra = parsed;
+          } catch {
+            // ignore malformed extraData
+          }
+        }
+        return {
+          id: m.id,
+          date: m.recordedAt.toISOString(),
+          jalaliDate: formatJalaliDate(m.recordedAt),
+          jalaliDateTime: formatJalaliDateTime(m.recordedAt),
+          value: m.valueNum,
+          desc: m.valueText,
+          legSide: extra.legSide ?? null,
+          site: extra.site ?? "calf",
+          notes: extra.notes ?? null,
+        };
+      });
 
     // 6. Comparative Clinical Photos
     const report = searchParams.get("report") === "1";
@@ -163,7 +184,7 @@ export async function GET(request: NextRequest) {
       where: {
         photoUrl: { not: null },
         deletedAt: null,
-        createdAt: { gte: report ? startDate : undefined, lte: now },
+        createdAt: { gte: report ? startDate : undefined, lte: endDate },
       },
       orderBy: { createdAt: "desc" },
       take: 8,
@@ -179,7 +200,7 @@ export async function GET(request: NextRequest) {
     });
 
     const events = await timerHistory(report
-      ? { createdAt: { gte: startDate, lte: now } }
+      ? { createdAt: { gte: startDate, lte: endDate } }
       : { timerId: { in: clinicalPhotos.flatMap(n => n.timerId ? [n.timerId] : []) } });
     const byTimer = new Map(events.slice().reverse().map(e => [e.timerId, e]));
     const photos = report ? await prisma.clinicalNote.findMany({
@@ -200,7 +221,7 @@ export async function GET(request: NextRequest) {
         id: b.id,
         type: b.type,
         date: b.recordedAt.toISOString(),
-        jalaliDateTime: formatJalaliTime(b.recordedAt),
+        jalaliDateTime: formatJalaliDateTime(b.recordedAt),
         text: b.valueText,
         grade: b.bowelGrade,
         laxative: b.laxativeGiven,
@@ -221,7 +242,7 @@ export async function GET(request: NextRequest) {
     const purchases = await prisma.medicationHistory.findMany({
       where: {
         actionType: "RESTOCKED",
-        createdAt: { gte: startDate, lte: now },
+        createdAt: { gte: startDate, lte: endDate },
       },
       orderBy: { createdAt: "desc" },
       take: 20,
@@ -248,6 +269,8 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       range,
+      fromIso: rangeSpec.fromIso,
+      toIso: rangeSpec.toIso,
       kpi: {
         hoursSinceLastBowel,
         lastBowelDate: lastBowel?.recordedAt,
@@ -259,11 +282,13 @@ export async function GET(request: NextRequest) {
         glucoseAvg,
         glucoseSpikesCount,
         glucoseHypoCount,
-        totalDvtMinutes: Math.round(dvtLogs.reduce((s, d) => s + (d.valueNum || 0), 0) / 60),
+        totalDvtMinutes: dvtSummary.combined.minutes,
+        uniqueDvtMinutes: dvtSummary.uniquePatientMinutes,
       },
       fluidBalanceChart,
       glucoseChart,
       dvtChart,
+      dvtSummary,
       dvtMeasurements,
       bowelTimeline,
       timerEvents,
