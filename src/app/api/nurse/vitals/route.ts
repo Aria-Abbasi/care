@@ -1,3 +1,4 @@
+import { digestiveText, isDigestive } from "@/lib/digestiveNotes";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
@@ -164,6 +165,10 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await prisma.$transaction(async tx => {
+      let metadata = extraData;
+      if (typeof metadata === "string") {
+        try { metadata = JSON.parse(metadata); } catch { metadata = { text: metadata }; }
+      }
       const vital = await tx.vitalLog.create({
         data: {
           nurseId: user.id,
@@ -176,7 +181,7 @@ export async function POST(request: NextRequest) {
           mealTag: mealTag || null,
           bowelGrade: finalBowelGrade,
           laxativeGiven: typeof laxativeGiven === "string" && laxativeGiven.trim() ? laxativeGiven.trim() : null,
-          extraData: extraData ? JSON.stringify(extraData) : null,
+          extraData: metadata ? JSON.stringify(metadata) : null,
         },
       });
 
@@ -189,10 +194,12 @@ export async function POST(request: NextRequest) {
       else if (type === "blood_pressure") valueSummary = `فشار خون: ${sys}/${dia} mmHg`;
       else if (type === "water_intake") valueSummary = `مصرف مایعات: ${num} cc`;
       else if (type === "dvt_timer") valueSummary = `مراقبت DVT: ${formatDuration(num as number)} بالا بردن پا`;
-      else if (type === "urine_output") valueSummary = `تخلیه ادرار: ${num} cc${valueText ? ` (${valueText})` : ""}`;
-      else if (type === "bowel_movement")
-        valueSummary = `کارکرد روده: ${finalBowelGrade || "طبیعی"}${laxativeGiven ? ` (ملین: ${laxativeGiven})` : ""}`;
-      else if (type === "laxative") valueSummary = `مصرف ملین: ${laxativeGiven || "داروی ملین"}`;
+      else if (type === "urine_output") {
+        const color = typeof metadata?.color === "string" ? metadata.color.trim() : "";
+        const detail = color && vital.valueText?.startsWith("تخلیه ادرار ") ? color : vital.valueText || color;
+        valueSummary = `تخلیه ادرار: ${num} cc${detail ? ` (${detail})` : ""}`;
+      }
+      else if (isDigestive(type)) valueSummary = digestiveText(vital, undefined).summary;
       else if (type === "weight") valueSummary = `وزن: ${num} kg`;
 
       const defaultTitles: Record<string, string> = {
@@ -228,13 +235,9 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      let metadata = extraData;
-      if (typeof metadata === "string") {
-        try { metadata = JSON.parse(metadata); } catch { metadata = { text: metadata }; }
-      }
       const linked = await tx.vitalLog.update({
         where: { id: vital.id },
-        data: { extraData: JSON.stringify({
+        data: { valueText: isDigestive(type) ? valueSummary : undefined, extraData: JSON.stringify({
           ...(metadata && typeof metadata === "object" ? metadata : {}),
           taskLogId: taskLog.id, scheduleId: cleanScheduleId || undefined,
           adhocTemplateId: templateId || undefined, adhocCategory: category || undefined,

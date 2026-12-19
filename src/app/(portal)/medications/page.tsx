@@ -104,7 +104,7 @@ interface MedicationHistoryItem {
   id: string;
   medicationId?: string | null;
   medicationName: string;
-  actionType: "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED";
+  actionType: "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED";
   description: string;
   reason?: string | null;
   doctorName?: string | null;
@@ -121,13 +121,13 @@ export default function AdminMedicationsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"active" | "low_stock" | "discontinued" | "history" | "all">("active");
   const [historyActionFilter, setHistoryActionFilter] = useState<
-    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED"
+    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED"
   >("ALL");
   const [historyMedFilter, setHistoryMedFilter] = useState<string>("ALL");
   const [historySortOrder, setHistorySortOrder] = useState<"desc" | "asc">("desc");
   const [detailsSortOrder, setDetailsSortOrder] = useState<"desc" | "asc">("desc");
   const [detailsHistoryFilter, setDetailsHistoryFilter] = useState<
-    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED"
+    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED"
   >("ALL");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingMed, setEditingMed] = useState<Medication | null>(null);
@@ -772,6 +772,7 @@ export default function AdminMedicationsPage() {
                   { id: "STOPPED", label: "توقف مصرف" },
                   { id: "REACTIVATED", label: "فعال‌سازی مجدد" },
                   { id: "RESTOCKED", label: "خرید و شارژ" },
+                  { id: "RESTOCK_CANCELLED", label: "خرید لغوشده" },
                   { id: "CREATED", label: "افزودن دارو" },
                 ] as const).map((f) => (
                   <button
@@ -845,6 +846,9 @@ export default function AdminMedicationsPage() {
                 } else if (item.actionType === "REACTIVATED") {
                   badgeColor = "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800";
                   badgeLabel = "فعال‌سازی مجدد";
+                  IconComponent = RotateCcw;
+                } else if (item.actionType === "RESTOCK_CANCELLED") {
+                  badgeLabel = "خرید لغوشده";
                   IconComponent = RotateCcw;
                 } else if (item.actionType === "RESTOCKED") {
                   badgeColor = "bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800";
@@ -2006,6 +2010,7 @@ export default function AdminMedicationsPage() {
                         { id: "STOPPED", label: "توقف" },
                         { id: "REACTIVATED", label: "فعال‌سازی" },
                         { id: "RESTOCKED", label: "شارژ" },
+                        { id: "RESTOCK_CANCELLED", label: "خرید لغوشده" },
                       ] as const).map((f) => (
                         <button
                           key={f.id}
@@ -2050,6 +2055,8 @@ export default function AdminMedicationsPage() {
                                 ? "توقف مصرف"
                                 : item.actionType === "RESTOCKED"
                                 ? "خرید و شارژ"
+                                : item.actionType === "RESTOCK_CANCELLED"
+                                ? "خرید لغوشده"
                                 : item.actionType === "REACTIVATED"
                                 ? "فعال‌سازی مجدد"
                                 : item.actionType === "CREATED"

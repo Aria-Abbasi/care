@@ -101,6 +101,7 @@ async function main() {
   eq((await undo(correction("POST"))).status, 200, "undo timer completion");
   eq(await prisma.vitalLog.count({ where: { id: done.vital.id } }), 0, "undo removes linked vital");
   eq(await prisma.clinicalNote.count({ where: { id: photo.id, deletedAt: null } }), 1, "undo preserves photo");
+  eq((await prisma.clinicalNote.findUniqueOrThrow({ where: { id: photo.id } })).taskLogId, null, "undo detaches deleted task from photo");
   eq(await prisma.timerEvent.count({ where: { timerId: right.id, action: "UNDO" } }), 1, "undo audited");
   const legacy = await prisma.activeTimer.create({ data: {
     nurseId: a.id, timerType: "dvt_timer", taskTitle: suffix, startTime: new Date(Date.now() - 15000000),

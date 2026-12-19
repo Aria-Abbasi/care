@@ -65,6 +65,10 @@ interface ScheduleItem {
   timerId?: string | null;
   recoveredAt?: string | null;
   recoveryReason?: string | null;
+  emergencyReason?: string | null;
+  startPhotoNote?: string | null;
+  digestiveNote?: string;
+  isRestock?: boolean;
   isOffSchedule?: boolean;
   offScheduleMinutes?: number | null;
 }
@@ -526,11 +530,15 @@ export default function NurseTimelinePage() {
     await executeCompleteTask(noteModalItem, noteText);
   }
 
+  const undoPending = useRef(false);
   // Undo a completed task
   async function handleUndoTask(item: ScheduleItem) {
-    if (!confirm(`آیا از لغو انجام و بازگردانی تسک «${item.title}» به لیست کارهای امروز اطمینان دارید؟`)) {
-      return;
-    }
+    if (undoPending.current || !item.taskLogId) return;
+    const prompt = item.isRestock
+      ? `ثبت «${item.title}» لغو و تعداد خریداری‌شده از موجودی کم شود؟`
+      : `ثبت «${item.title}» لغو شود؟${item.photoUrl ? " عکس حذف نمی‌شود." : ""}`;
+    if (!confirm(prompt)) return;
+    undoPending.current = true;
 
     try {
       const res = await fetch("/api/nurse/tasks/undo", {
@@ -542,12 +550,17 @@ export default function NurseTimelinePage() {
         }),
       });
 
+      if (res.status === 404) {
+        await fetchTimeline();
+        showNotice({ kind: "warning", message: "این ثبت دیگر موجود نیست. فهرست به‌روز شد." });
+        return;
+      }
       if (res.ok) {
         setSchedules((prev) =>
           item.id.startsWith("adhoc_")
             ? prev.filter((s) => s.id !== item.id)
             : prev.map((s) =>
-                s.id === item.id
+                s.taskLogId === item.taskLogId
                   ? {
                       ...s,
                       isCompleted: false,
@@ -559,7 +572,7 @@ export default function NurseTimelinePage() {
                   : s
               )
         );
-        showNotice({ kind: "warning", message: `ثبت «${item.title}» بازگردانی شد.` });
+        showNotice({ kind: "warning", message: `ثبت «${item.title}» لغو شد.` });
         fetchTimeline();
       } else {
         const err = await res.json().catch(() => ({} as { error?: string }));
@@ -568,6 +581,8 @@ export default function NurseTimelinePage() {
     } catch (err) {
       console.error("Undo task error:", err);
       alert("خطا در ارتباط با سرور");
+    } finally {
+      undoPending.current = false;
     }
   }
 
@@ -575,6 +590,7 @@ export default function NurseTimelinePage() {
   function getVitalKind(item: ScheduleItem | null): "blood_pressure" | "numeric_vital" | "none" {
     if (!item) return "none";
     const vt = item.vitalType;
+    if (item.digestiveNote !== undefined) return "none";
     if (item.durationSeconds != null) return "numeric_vital";
     if (vt === "blood_pressure") return "blood_pressure";
     if (vt === "water_intake" || vt === "urine_output" || vt === "blood_sugar" || vt === "weight" || vt === "dvt_timer") {
@@ -591,8 +607,8 @@ export default function NurseTimelinePage() {
   // Helper to strip automated prefixes from user notes
   function cleanUserNote(rawNote: string | null | undefined): string {
     if (!rawNote) return "";
-    let cleaned = rawNote.trim();
-    const prefixRegex = /^(?:مصرف مایعات|تخلیه ادرار|قند خون|فشار خون|مراقبت DVT|کارکرد روده|مصرف ملین)[^:]*:\s*[^-]+(?:-\s*)?/i;
+    let cleaned = rawNote.trim().replace(/^(تخلیه ادرار: [\d.]+ cc) \(تخلیه ادرار [^)]*\)/, "$1");
+    const prefixRegex = /^(?:مصرف مایعات|تخلیه ادرار|قند خون|فشار خون|مراقبت DVT|وزن|کارکرد روده|مصرف ملین)[^:]*:\s*[^-]+(?:-\s*)?/i;
     while (prefixRegex.test(cleaned)) {
       cleaned = cleaned.replace(prefixRegex, "").trim();
     }
@@ -602,7 +618,7 @@ export default function NurseTimelinePage() {
   // Open edit modal for completed task
   function handleOpenEditModal(item: ScheduleItem) {
     setEditModalItem(item);
-    const cleanedNote = cleanUserNote(item.notes);
+    const cleanedNote = item.digestiveNote ?? cleanUserNote(item.notes);
     setEditNoteText(cleanedNote);
 
     const kind = getVitalKind(item);
@@ -1060,7 +1076,7 @@ export default function NurseTimelinePage() {
                           type="button"
                           onClick={() => handleUndoTask(item)}
                           className="min-h-11 px-2.5 py-1 rounded-xl bg-white hover:bg-rose-50 dark:bg-slate-900 dark:hover:bg-rose-950/50 text-slate-600 hover:text-rose-600 dark:text-slate-300 dark:hover:text-rose-300 border border-slate-300 dark:border-slate-700 transition active:scale-95 flex items-center justify-center gap-1 text-[11px] font-bold"
-                          title="لغو انجام و بازگردانی به لیست کارهای امروز"
+                          title="لغو ثبت فعالیت"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>لغو</span>
@@ -1107,9 +1123,19 @@ export default function NurseTimelinePage() {
                     {item.notes && (
                       <div className="text-xs text-slate-700 dark:text-slate-300 bg-white/70 dark:bg-slate-900/60 p-2 rounded-xl border border-slate-200 dark:border-slate-700">
                         <span className="font-bold text-slate-900 dark:text-slate-100">ثبت: </span>
-                        <span>{item.notes}</span>
+                        <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.notes}</span>
                       </div>
                     )}
+
+                    {[
+                      ["توضیح عکس شروع", item.startPhotoNote],
+                      ["دلیل شروع اضطراری", item.emergencyReason],
+                      ["دلیل بازیابی", item.recoveryReason],
+                    ].map(([label, text]) => text && (
+                      <p key={label} className="text-xs leading-6 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                        <strong>{label}: </strong>{text}
+                      </p>
+                    ))}
 
                     {/* Conditional: دستور فعالیت */}
                     {item.medication?.instructions && (

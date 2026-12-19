@@ -1,3 +1,4 @@
+import { digestiveText, type DigestiveRecord } from "@/lib/digestiveNotes";
 import { occurrencesForDay } from "@/lib/occurrences";
 import { displayMeal } from "@/lib/mealEngine";
 import { listTimers } from "@/lib/timers";
@@ -63,20 +64,43 @@ export async function GET(request: NextRequest) {
       orderBy: { completedAt: "asc" },
     });
 
-    const [photos, starters] = await Promise.all([
+    const [digestiveLogs, photos, starters] = await Promise.all([
+      // Match historical notes only by the explicit task link and actor, never by time or title.
+      prisma.$queryRaw<(DigestiveRecord & {taskId: string})[]>`
+        SELECT t.id AS taskId, v.type, v.bowelGrade, v.laxativeGiven, v.extraData, v.valueText
+        FROM VitalLog v JOIN TaskLog t ON t.nurseId = v.nurseId AND t.id =
+          CASE WHEN json_valid(v.extraData) THEN json_extract(v.extraData, '$.taskLogId') END
+        WHERE v.type IN ('bowel_movement', 'laxative')
+          AND t.completedAt BETWEEN ${startOfDay} AND ${endOfDay}
+        GROUP BY t.id HAVING count(*) = 1`,
       prisma.clinicalNote.findMany({
         where: { taskLogId: { in: taskLogs.map(log => log.id) }, deletedAt: null, photoUrl: { not: null } },
-        select: { taskLogId: true, photoUrl: true },
+        select: { taskLogId: true, photoUrl: true, noteText: true, timerId: true },
       }),
       prisma.user.findMany({
         where: { id: { in: taskLogs.flatMap(log => log.startedById ? [log.startedById] : []) } },
         select: { id: true, fullName: true },
       }),
     ]);
-    const urls = new Map(photos.map(p => [p.taskLogId, p.photoUrl]));
+    const digestiveById = new Map(digestiveLogs.map(v => [v.taskId, v]));
+    const photosById = new Map(photos.map(p => [p.taskLogId, p]));
+    const cardNotes = (log: typeof taskLogs[number] | null) => {
+      const vital = log && digestiveById.get(log.id);
+      const text = vital && digestiveText(vital, undefined, log?.notes);
+      const photo = log && photosById.get(log.id);
+      return {
+        notes: text?.summary ?? log?.notes ?? null,
+        digestiveNote: text?.note,
+        startPhotoNote: log?.timerId && photo?.timerId === log.timerId
+          ? photo.noteText.replace(/^تصویر پای (?:چپ|راست) پیش از شروع مراقبت DVT(?:\r?\n|$)/, "").trim() : null,
+        emergencyReason: log?.emergencyReason ?? null,
+        isRestock: Boolean(log?.restockHistoryId),
+      };
+    };
     const names = new Map(starters.map(user => [user.id, user.fullName]));
     const details = (log: typeof taskLogs[number] | null) => ({
-      photoUrl: urls.get(log?.id ?? "") ?? null,
+      ...cardNotes(log),
+      photoUrl: photosById.get(log?.id ?? "")?.photoUrl ?? null,
       starterName: names.get(log?.startedById ?? "") ?? null,
       legSide: log?.legSide ?? null,
       durationSeconds: log?.durationSeconds ?? null,
@@ -221,7 +245,6 @@ export async function GET(request: NextRequest) {
           mealRelativeLabel: mealRelativeLabel || null,
           completedAt: matchedLog?.completedAt || null,
           completedBy: matchedLog?.nurse?.fullName || null,
-          notes: matchedLog?.notes || null,
           taskLogId: matchedLog?.id || null,
           isOffSchedule: Boolean(matchedLog?.isOffSchedule),
           offScheduleMinutes: matchedLog?.offScheduleMinutes ?? null,
@@ -287,7 +310,6 @@ export async function GET(request: NextRequest) {
         completedAt: tl.completedAt.toISOString(),
         completedBy: tl.nurse?.fullName || "پرستار",
         status: tl.status || "DONE",
-        notes: tl.notes || null,
         taskLogId: tl.id,
       };
 
@@ -315,7 +337,7 @@ export async function GET(request: NextRequest) {
         completedAt: tl.completedAt,
         completedBy: tl.nurse?.fullName || "پرستار",
         status: tl.status,
-        notes: tl.notes,
+        notes: cardNotes(tl).notes,
       }));
 
     // Today's summary vitals metrics

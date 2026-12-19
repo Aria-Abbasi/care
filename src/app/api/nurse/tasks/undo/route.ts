@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { resolveTaskLinks, TaskLinkError } from "@/lib/taskLinks";
+
+function isLegacyPurchaseTask(taskTitle: string, notes: string | null) {
+  return (
+    /^(?:\[موردی\]\s*)?خرید داروی(?:\s|$)/.test(taskTitle.trim()) ||
+    Boolean(notes?.trim().startsWith("خرید و شارژ موجودی دارو"))
+  );
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -27,9 +35,41 @@ export async function POST(request: NextRequest) {
         return { alreadyUndone: true, removedVital: false };
       }
 
-      // A null deduction marker belongs to legacy rows. Require the medication
-      // recorded on that completion, never a mutable schedule assignment.
-      if (taskLog.status === "DONE" && taskLog.medicationId && taskLog.stockDeducted !== false) {
+      if (taskLog.restockHistoryId) {
+        const history = await tx.medicationHistory.findUnique({ where: { id: taskLog.restockHistoryId } });
+        let details;
+        try { details = JSON.parse(history?.detailsJson ?? "null"); } catch { /* Refuse ambiguous changes. */ }
+        const amount = details?.amount;
+        if (!taskLog.medicationId || taskLog.stockDeducted !== false || taskLog.status !== "DONE" ||
+            history?.medicationId !== taskLog.medicationId || history.actionType !== "RESTOCKED" ||
+            details?.source !== "NURSE_PURCHASE_TASK" || !Number.isSafeInteger(amount) || amount < 1 || amount > 10000) {
+          throw new TaskLinkError("ارتباط خرید و موجودی قابل تأیید نیست. خرید لغو نشد.");
+        }
+        const changed = await tx.medication.updateMany({
+          where: { id: taskLog.medicationId, stockCount: { gte: amount } },
+          data: { stockCount: { decrement: amount } },
+        });
+        if (!changed.count) throw new TaskLinkError("موجودی فعلی کمتر از مقدار خرید است. برای بررسی با مدیر هماهنگ کنید.");
+        await tx.medicationHistory.update({
+          where: { id: history.id },
+          data: {
+            actionType: "RESTOCK_CANCELLED",
+            description: history.description + " — لغو خرید توسط " + user.fullName,
+            detailsJson: JSON.stringify({
+              ...details,
+              originalActionType: "RESTOCKED",
+              originalDescription: history.description,
+              cancelledById: user.id,
+              cancelledByName: user.fullName,
+              cancelledAt: new Date(),
+              taskLogId: taskLog.id,
+            }),
+          },
+        });
+      } else if (taskLog.stockDeducted == null && isLegacyPurchaseTask(taskLog.taskTitle, taskLog.notes)) {
+        // Never guess purchase quantities or treat unlinked legacy purchases as consumption.
+        throw new TaskLinkError("این خرید قدیمی به سند خرید متصل نیست. مدیر باید موجودی را بررسی کند.");
+      } else if (taskLog.status === "DONE" && taskLog.medicationId && taskLog.stockDeducted !== false) {
         // updateMany is a no-op when the medication was deleted, so undo never 500s.
         await tx.medication.updateMany({
           where: { id: taskLog.medicationId },
@@ -61,6 +101,11 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      // Keep photos and their timer links, but don't leave references to deleted tasks.
+      await tx.clinicalNote.updateMany({
+        where: { taskLogId: taskLog.id, photoUrl: { not: null } },
+        data: { taskLogId: null },
+      });
       await tx.clinicalNote.deleteMany({
         where: { taskLogId: taskLog.id, nurseId: taskLog.nurseId, photoUrl: null, deletedAt: null, timerId: null },
       });
@@ -79,10 +124,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       removedVital: result.removedVital,
-      message: "تسک با موفقیت لغو شد و به وضعیت در انتظار بازگشت",
+      message: "ثبت فعالیت لغو شد",
     });
   } catch (error) {
     if (error instanceof TaskLinkError) return NextResponse.json({ error: error.message }, { status: error.status });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) {
+      return NextResponse.json({ error: "این ثبت هم‌زمان تغییر کرده است. فهرست را به‌روز کنید." }, { status: 409 });
+    }
     console.error("Task undo error:", error);
     return NextResponse.json({ error: "Failed to undo task" }, { status: 500 });
   }

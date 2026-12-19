@@ -19,7 +19,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "عدم دسترسی" }, { status: 403 });
     }
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "بدنه درخواست نامعتبر است" }, { status: 400 });
+    }
     const medicationId = typeof body?.medicationId === "string" ? body.medicationId.trim() : "";
     const amount = Number(body?.amount);
     const pharmacy = typeof body?.pharmacy === "string" ? body.pharmacy.trim() : "";
@@ -54,7 +57,7 @@ export async function POST(request: NextRequest) {
       if (pharmacy) descParts.push(`داروخانه: ${pharmacy}`);
       if (notes) descParts.push(`یادداشت: ${notes}`);
 
-      await tx.medicationHistory.create({
+      const history = await tx.medicationHistory.create({
         data: {
           medicationId: updated.id,
           medicationName: medLabel,
@@ -73,6 +76,8 @@ export async function POST(request: NextRequest) {
 
       const taskLog = await tx.taskLog.create({
         data: {
+          restockHistoryId: history.id,
+          stockDeducted: false,
           taskTitle: `خرید داروی ${medLabel}`,
           nurseId: user.id,
           status: "DONE",

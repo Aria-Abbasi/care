@@ -1,4 +1,6 @@
+import { digestiveText, isDigestive } from "@/lib/digestiveNotes";
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { resolveTaskLinks, TaskLinkError } from "@/lib/taskLinks";
@@ -23,8 +25,8 @@ export async function PUT(request: NextRequest) {
     // Helper: clean out any automated system prefixes from user's manual note
     function cleanUserNote(rawNote: string | null | undefined): string {
       if (!rawNote) return "";
-      let cleaned = rawNote.trim();
-      const prefixRegex = /^(?:مصرف مایعات|تخلیه ادرار|قند خون|فشار خون|مراقبت DVT|کارکرد روده|مصرف ملین)[^:]*:\s*[^-]+(?:-\s*)?/i;
+      let cleaned = rawNote.trim().replace(/^(تخلیه ادرار: [\d.]+ cc) \(تخلیه ادرار [^)]*\)/, "$1");
+      const prefixRegex = /^(?:مصرف مایعات|تخلیه ادرار|قند خون|فشار خون|مراقبت DVT|وزن|کارکرد روده|مصرف ملین)[^:]*:\s*[^-]+(?:-\s*)?/i;
       while (prefixRegex.test(cleaned)) {
         cleaned = cleaned.replace(prefixRegex, "").trim();
       }
@@ -58,24 +60,49 @@ export async function PUT(request: NextRequest) {
         const finalNum = duration ?? valueNum ?? vital.valueNum;
         const finalSys = systolic ?? vital.systolic;
         const finalDia = diastolic ?? vital.diastolic;
+        if (vital.type === "blood_pressure" && (systolic != null || diastolic != null)) {
+          if (finalSys == null || finalDia == null || finalSys < 50 || finalSys > 300 ||
+              finalDia < 20 || finalDia > 200 || finalSys <= finalDia) {
+            throw new TaskLinkError("مقدار فشار خون نامعتبر است (سیستول باید بزرگ‌تر از دیاستول باشد).", 400);
+          }
+        }
+        if (valueNum != null && !isDvt) {
+          if ((vital.type === "water_intake" || vital.type === "urine_output") && (valueNum < 0 || valueNum > 10000)) {
+            throw new TaskLinkError("مقدار مایعات باید بین ۰ تا ۱۰۰۰۰ سی‌سی باشد.", 400);
+          }
+          if (vital.type === "blood_sugar" && (valueNum < 20 || valueNum > 800)) {
+            throw new TaskLinkError("مقدار قند خون باید بین ۲۰ تا ۸۰۰ باشد.", 400);
+          }
+          if (vital.type === "weight" && (valueNum < 0.5 || valueNum > 400)) {
+            throw new TaskLinkError("وزن باید بین ۰.۵ تا ۴۰۰ کیلوگرم باشد.", 400);
+          }
+        }
+        const digestive = isDigestive(vital.type) ? digestiveText(vital, notes, taskLog.notes) : null;
         await tx.vitalLog.update({
           where: { id: vital.id },
           data: {
             valueNum: finalNum, systolic: finalSys, diastolic: finalDia,
-            valueText: isDvt ? formatDurationFa(duration) : valueText,
+            valueText: isDvt ? formatDurationFa(duration) : digestive?.summary ?? valueText,
+            extraData: digestive ? JSON.stringify(digestive.metadata) : undefined,
             recordedAt: end,
           },
         });
 
         const noteSuffix = userCleanNote ? ` - ${userCleanNote}` : "";
-        if (vital.type === "blood_sugar") {
-          updatedSummary = `قند خون: ${finalNum} mg/dL${noteSuffix}`;
+        if (digestive) {
+          updatedSummary = digestive.summary;
+        } else if (vital.type === "blood_sugar") {
+          updatedSummary = `قند خون: ${finalNum} mg/dL${vital.mealTag ? " (" + vital.mealTag + ")" : ""}${noteSuffix}`;
         } else if (vital.type === "blood_pressure") {
           updatedSummary = `فشار خون: ${finalSys}/${finalDia} mmHg${noteSuffix}`;
         } else if (vital.type === "water_intake") {
           updatedSummary = `مصرف مایعات: ${finalNum} cc${noteSuffix}`;
         } else if (vital.type === "urine_output") {
-          updatedSummary = `تخلیه ادرار: ${finalNum} cc${noteSuffix}`;
+          let color: unknown;
+          try { color = JSON.parse(vital.extraData ?? "null")?.color; } catch { /* Legacy text. */ }
+          updatedSummary = `تخلیه ادرار: ${finalNum} cc${typeof color === "string" && color ? " (" + color + ")" : ""}${noteSuffix}`;
+        } else if (vital.type === "weight") {
+          updatedSummary = `وزن: ${finalNum} kg${noteSuffix}`;
         } else if (vital.type === "dvt_timer") {
           const totalSec = Math.max(0, Math.min(Math.round(Number(finalNum) || 0), 4 * 60 * 60));
           const durStr = formatDurationFa(totalSec);
@@ -135,6 +162,9 @@ export async function PUT(request: NextRequest) {
     });
   } catch (error) {
     if (error instanceof TaskLinkError) return NextResponse.json({ error: error.message }, { status: error.status });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) {
+      return NextResponse.json({ error: "این ثبت هم‌زمان تغییر کرده است. فهرست را به‌روز کنید." }, { status: 409 });
+    }
     console.error("Task edit error:", error);
     return NextResponse.json({ error: "Failed to edit task log" }, { status: 500 });
   }

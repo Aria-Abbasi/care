@@ -416,6 +416,8 @@ export default function DoctorReportPage() {
                         ? "فعال‌سازی مجدد"
                         : h.actionType === "RESTOCKED"
                         ? "خرید دارو"
+                        : h.actionType === "RESTOCK_CANCELLED"
+                        ? "خرید لغوشده"
                         : "تغییر زمان‌بندی"}
                     </span>
                     <span className="font-bold text-slate-900 dark:text-slate-100 leading-relaxed">

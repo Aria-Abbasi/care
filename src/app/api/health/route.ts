@@ -45,7 +45,7 @@ export async function GET() {
     await prisma.$queryRaw`SELECT registrationNumber FROM MedicalDocument LIMIT 1`;
     const jwtOk = checkJwtConfigured();
     const uploadsOk = checkUploadsWritable();
-    await prisma.$queryRaw`SELECT occurrenceKey, stockDeducted FROM TaskLog LIMIT 1`;
+    await prisma.$queryRaw`SELECT occurrenceKey, stockDeducted, restockHistoryId FROM TaskLog LIMIT 1`;
     await prisma.$queryRaw`SELECT status FROM BackupJob LIMIT 1`;
     await prisma.$queryRaw`SELECT jobId FROM BackupDownload LIMIT 1`;
     await prisma.$queryRaw`SELECT reminderDays FROM BackupPreference LIMIT 1`;

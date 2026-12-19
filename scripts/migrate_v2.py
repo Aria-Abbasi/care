@@ -13,7 +13,7 @@ COLUMNS = {
                      "deletedAt": "DATETIME", "deletedById": "TEXT", "deleteReason": "TEXT"},
     "ActiveTimer": {"occurrenceTime": "TEXT", "legSide": "TEXT", "occurrenceKey": "TEXT", "photoNoteId": "TEXT",
                     "templateId": "TEXT", "emergencyReason": "TEXT"},
-    "TaskLog": {"stockDeducted": "BOOLEAN", "occurrenceKey": "TEXT", "medicationId": "TEXT", "templateId": "TEXT", "occurrenceTime": "TEXT",
+    "TaskLog": {"restockHistoryId": "TEXT", "stockDeducted": "BOOLEAN", "occurrenceKey": "TEXT", "medicationId": "TEXT", "templateId": "TEXT", "occurrenceTime": "TEXT",
                 "isOffSchedule": "BOOLEAN NOT NULL DEFAULT false", "offScheduleMinutes": "INTEGER",
                 "legSide": "TEXT", "timerId": "TEXT", "startedById": "TEXT",
                 "startedAt": "DATETIME", "durationSeconds": "INTEGER", "emergencyReason": "TEXT",
@@ -59,7 +59,7 @@ def migrate(path, backup_dir=None):
         for name, sql_type in TIMER_EVENT_COLUMNS.items():
             if name not in existing_te:
                 db.execute(f'ALTER TABLE "TimerEvent" ADD COLUMN "{name}" {sql_type}')
-        for table, column in (("ClinicalNote","timerId"), ("ActiveTimer","occurrenceKey"), ("TaskLog","timerId"), ("TaskLog","occurrenceKey")):
+        for table, column in (("ClinicalNote","timerId"), ("ActiveTimer","occurrenceKey"), ("TaskLog","timerId"), ("TaskLog","occurrenceKey"), ("TaskLog","restockHistoryId")):
             db.execute(f'CREATE UNIQUE INDEX IF NOT EXISTS "{table}_{column}_key" ON "{table}"("{column}")')
         db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "TimerEvent_timerId_action_key" ON "TimerEvent"("timerId","action")')
         db.execute('CREATE INDEX IF NOT EXISTS "TimerEvent_createdAt_idx" ON "TimerEvent"("createdAt")')
