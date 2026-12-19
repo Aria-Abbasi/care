@@ -490,7 +490,13 @@ export default function QuickActionFAB({
       if (activeAction?.occurrenceTime) {
         fd.append("occurrenceTime", activeAction.occurrenceTime);
       }
-      if (activeAction?.scheduleId || adhocTemplateId) {
+      const normalizedCategory = normalizeAdhocCategory(adhocCategory);
+      const isCanonicalWorkflow =
+        normalizedCategory === "medication" ||
+        adhocCategory === "dvt_care" ||
+        Boolean(selectedAdhocSuggestion?.medicationId) ||
+        selectedAdhocSuggestion?.vitalType === "dvt_care";
+      if ((activeAction?.scheduleId || adhocTemplateId) && !isCanonicalWorkflow) {
         fd.append("markDone", "1");
       }
 

@@ -39,15 +39,24 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      const existing = await tx.medication.findUnique({ where: { id: medicationId } });
-      if (!existing) {
-        return { kind: "not_found" as const };
-      }
-
-      const updated = await tx.medication.update({
-        where: { id: medicationId },
+      // Nurse timeline purchase tasks strictly expose active low-stock medications.
+      // Use an atomic active guard so a concurrent stop cannot race with restock.
+      const changed = await tx.medication.updateMany({
+        where: { id: medicationId, isActive: true },
         data: { stockCount: { increment: amount } },
       });
+      if (changed.count === 0) {
+        const existing = await tx.medication.findUnique({
+          where: { id: medicationId },
+          select: { id: true, nameFa: true, isActive: true },
+        });
+        if (!existing) {
+          return { kind: "not_found" as const };
+        }
+        return { kind: "inactive" as const, nameFa: existing.nameFa };
+      }
+
+      const updated = await tx.medication.findUniqueOrThrow({ where: { id: medicationId } });
 
       const medLabel = formatMedName(updated);
       const unitLabel = updated.unit || "عدد";
@@ -91,6 +100,12 @@ export async function POST(request: NextRequest) {
 
     if (result.kind === "not_found") {
       return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
+    }
+    if (result.kind === "inactive") {
+      return NextResponse.json(
+        { error: `امکان ثبت خرید برای داروی متوقف‌شده «${result.nameFa}» از مسیر پرستار وجود ندارد.` },
+        { status: 409 }
+      );
     }
 
     return NextResponse.json({

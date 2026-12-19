@@ -405,6 +405,8 @@ export default function DoctorReportPage() {
                           ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                           : h.actionType === "RESTOCKED"
                           ? "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300"
+                          : h.actionType === "STOCK_ADJUSTED"
+                          ? "bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300"
                           : "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
                       }`}
                     >
@@ -416,6 +418,8 @@ export default function DoctorReportPage() {
                         ? "فعال‌سازی مجدد"
                         : h.actionType === "RESTOCKED"
                         ? "خرید دارو"
+                        : h.actionType === "STOCK_ADJUSTED"
+                        ? "اصلاح موجودی"
                         : h.actionType === "RESTOCK_CANCELLED"
                         ? "خرید لغوشده"
                         : "تغییر زمان‌بندی"}

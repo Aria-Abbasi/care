@@ -111,20 +111,35 @@ export async function POST(request: NextRequest) {
     const reasonText = (reason && String(reason).trim()) || "به دستور پزشک معالج";
     const notesText = notes && String(notes).trim() ? String(notes).trim() : null;
     const requestedDoctor = doctorName && String(doctorName).trim();
+    const hasExplicitScheduleSelection = Array.isArray(scheduleIds);
     const requestedScheduleIds = normalizeRequestedScheduleIds(scheduleIds);
 
     // Reactivation is one atomic unit: medication state, schedules and the
     // REACTIVATED history entry must change together.
     const result = await prisma.$transaction(async (tx) => {
-      // Re-check inside the transaction so two concurrent requests cannot both
-      // succeed and create duplicate REACTIVATED events.
-      const current = await tx.medication.findUnique({ where: { id } });
-      if (!current) {
-        return { kind: "not_found" as const };
-      }
-      if (current.isActive) {
+      // Atomic inactive -> active transition so two concurrent requests cannot
+      // both succeed and create duplicate REACTIVATED events.
+      const activated = await tx.medication.updateMany({
+        where: { id, isActive: false },
+        data: {
+          isActive: true,
+          discontinuedAt: null,
+          discontinuedReason: null,
+          discontinuedBy: null,
+        },
+      });
+      if (activated.count === 0) {
+        const current = await tx.medication.findUnique({
+          where: { id },
+          select: { id: true, nameFa: true, isActive: true },
+        });
+        if (!current) {
+          return { kind: "not_found" as const };
+        }
         return { kind: "already_active" as const, nameFa: current.nameFa };
       }
+
+      const current = await tx.medication.findUniqueOrThrow({ where: { id } });
 
       const latestPrescription = await tx.prescription.findFirst({
         where: { medicationId: id },
@@ -165,9 +180,11 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      // Explicit scheduleIds win. Otherwise the exact IDs captured by the last
-      // STOPPED event are used, and legacy stops without them fall back to the
-      // whole latest-prescription scope.
+      // Explicit scheduleIds are authoritative (including an empty array `[]`,
+      // which means reactivate the medication with NO schedules selected).
+      // When omitted, only the exact IDs captured by the last STOPPED event
+      // within the latest-prescription scope are restored; unrelated schedules
+      // are never reactivated automatically.
       const latestStop = await tx.medicationHistory.findFirst({
         where: { medicationId: id, actionType: "STOPPED" },
         orderBy: { createdAt: "desc" },
@@ -176,19 +193,16 @@ export async function POST(request: NextRequest) {
       const stoppedScheduleIds = readScheduleIdsFromDetails(latestStop?.detailsJson);
       const scopeIds = new Set(scopeSchedules.map((s) => s.id));
 
-      let selectedIds: Set<string> | null = null;
-      if (requestedScheduleIds.length > 0) {
+      let selectedIds: Set<string>;
+      let skippedOutOfScopeScheduleIds: string[] = [];
+      if (hasExplicitScheduleSelection) {
         selectedIds = new Set(requestedScheduleIds.filter((scheduleId) => scopeIds.has(scheduleId)));
-      } else if (stoppedScheduleIds.length > 0) {
-        const historicalIds = stoppedScheduleIds.filter((scheduleId) => scopeIds.has(scheduleId));
-        if (historicalIds.length > 0) {
-          selectedIds = new Set(historicalIds);
-        }
+        skippedOutOfScopeScheduleIds = requestedScheduleIds.filter((scheduleId) => !scopeIds.has(scheduleId));
+      } else {
+        selectedIds = new Set(stoppedScheduleIds.filter((scheduleId) => scopeIds.has(scheduleId)));
       }
 
-      const chosenSchedules = selectedIds
-        ? scopeSchedules.filter((s) => selectedIds!.has(s.id))
-        : scopeSchedules;
+      const chosenSchedules = scopeSchedules.filter((s) => selectedIds.has(s.id));
 
       // Expired schedules are never reactivated, even if explicitly requested.
       const now = new Date();
@@ -224,28 +238,23 @@ export async function POST(request: NextRequest) {
         clampedScheduleIds.push(schedule.id);
       }
 
-      // A replacement medication that is still active is a clinical conflict
-      // worth surfacing, but it does not block the requested reactivation.
-      let warning: string | null = null;
+      // Collect clinically relevant warnings without blocking reactivation.
+      const warnings: string[] = [];
       if (current.replacedById) {
         const replacement = await tx.medication.findUnique({
           where: { id: current.replacedById },
           select: { id: true, nameFa: true, isActive: true },
         });
         if (replacement && replacement.isActive && replacement.id !== current.id) {
-          warning = `هشدار: داروی جایگزین «${replacement.nameFa}» همچنان فعال است؛ مصرف همزمان این دو دارو باید توسط پزشک بازبینی شود.`;
+          warnings.push(`هشدار: داروی جایگزین «${replacement.nameFa}» همچنان فعال است؛ مصرف همزمان این دو دارو باید توسط پزشک بازبینی شود.`);
         }
       }
+      if (skippedOutOfScopeScheduleIds.length > 0) {
+        warnings.push("برخی از زمان‌بندی‌های انتخاب‌شده متعلق به آخرین نسخه این دارو نبودند و فعال نشدند.");
+      }
+      const warning = warnings.length > 0 ? warnings.join(" ") : null;
 
-      const updated = await tx.medication.update({
-        where: { id },
-        data: {
-          isActive: true,
-          discontinuedAt: null,
-          discontinuedReason: null,
-          discontinuedBy: null,
-        },
-      });
+      const updated = current;
 
       const displayName = formatMedName(current);
       const doctorText =
@@ -259,6 +268,7 @@ export async function POST(request: NextRequest) {
         prescriptionId: latestPrescription?.id ?? null,
         scheduleIds: reactivatedScheduleIds,
         skippedExpiredScheduleIds: expiredSchedules.map((s) => s.id),
+        skippedOutOfScopeScheduleIds,
         clampedScheduleIds,
         warning,
       });
@@ -291,6 +301,7 @@ export async function POST(request: NextRequest) {
         historyEntry,
         scheduleIds: reactivatedScheduleIds,
         skippedExpired: expiredSchedules.map((s) => s.id),
+        skippedOutOfScope: skippedOutOfScopeScheduleIds,
         clampedScheduleIds,
         warning,
       };
@@ -308,10 +319,12 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      status: "REACTIVATED",
       medication: result.medication,
       history: result.historyEntry,
       scheduleIds: result.scheduleIds,
       skippedExpired: result.skippedExpired,
+      skippedOutOfScope: result.skippedOutOfScope,
       clampedScheduleIds: result.clampedScheduleIds,
       warning: result.warning,
     });

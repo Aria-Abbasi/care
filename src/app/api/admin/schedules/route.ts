@@ -485,6 +485,18 @@ export async function POST(request: NextRequest) {
 
     // Schedule creation + medication discontinuation are one atomic unit.
     const schedules = await prisma.$transaction(async (tx) => {
+      if (selfMedicationId) {
+        const currentMed = await tx.medication.findUnique({ where: { id: selfMedicationId } });
+        if (!currentMed) {
+          throw new MealTimingError("داروی انتخابی یافت نشد.", 400);
+        }
+        if (!currentMed.isActive) {
+          throw new MealTimingError(
+            "امکان ثبت یا فعال‌سازی فعالیت برای داروی غیرفعال وجود ندارد. ابتدا وضعیت دارو را به فعال تغییر دهید.",
+            400
+          );
+        }
+      }
       await resolveScheduleTimings(tx, scheduleBlocks, true);
       if (findDuplicateTimingSignature(scheduleBlocks.map(row => ({ ...row, targetTime: String(row.targetTime) }))) !== null)
         throw new MealTimingError("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد.");
@@ -940,6 +952,15 @@ export async function PATCH(request: NextRequest) {
       }
 
       const groupSchedules = await prisma.$transaction(async (tx) => {
+        if (targetMedId && targetIsActive) {
+          const currentMed = await tx.medication.findUnique({ where: { id: targetMedId } });
+          if (currentMed && !currentMed.isActive) {
+            throw new MealTimingError(
+              "فعالیت مربوط به این دارو نمی‌تواند فعال باشد زیرا خود دارو متوقف یا غیرفعال است.",
+              400
+            );
+          }
+        }
         const effective = parsedBlocks.map(block => ({
           ...(block.id ? groupRowsById.get(block.id)! : createBase),
           ...data, ...block.data, targetTime: String(block.data.targetTime),
@@ -995,6 +1016,15 @@ export async function PATCH(request: NextRequest) {
     }
 
     const updated = await prisma.$transaction(async (tx) => {
+      if (targetMedId && targetIsActive) {
+        const currentMed = await tx.medication.findUnique({ where: { id: targetMedId } });
+        if (currentMed && !currentMed.isActive) {
+          throw new MealTimingError(
+            "فعالیت مربوط به این دارو نمی‌تواند فعال باشد زیرا خود دارو متوقف یا غیرفعال است.",
+            400
+          );
+        }
+      }
       if ("rulesJson" in data || "targetTime" in data || data.isActive) {
         const current = await tx.schedule.findUniqueOrThrow({ where: { id } });
         const effective = { ...current, ...data };

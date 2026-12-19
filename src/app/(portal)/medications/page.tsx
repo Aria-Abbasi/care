@@ -104,7 +104,7 @@ interface MedicationHistoryItem {
   id: string;
   medicationId?: string | null;
   medicationName: string;
-  actionType: "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED";
+  actionType: "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED" | "STOCK_ADJUSTED";
   description: string;
   reason?: string | null;
   doctorName?: string | null;
@@ -121,13 +121,13 @@ export default function AdminMedicationsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"active" | "low_stock" | "discontinued" | "history" | "all">("active");
   const [historyActionFilter, setHistoryActionFilter] = useState<
-    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED"
+    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED" | "STOCK_ADJUSTED"
   >("ALL");
   const [historyMedFilter, setHistoryMedFilter] = useState<string>("ALL");
   const [historySortOrder, setHistorySortOrder] = useState<"desc" | "asc">("desc");
   const [detailsSortOrder, setDetailsSortOrder] = useState<"desc" | "asc">("desc");
   const [detailsHistoryFilter, setDetailsHistoryFilter] = useState<
-    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED"
+    "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED" | "STOCK_ADJUSTED"
   >("ALL");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingMed, setEditingMed] = useState<Medication | null>(null);
@@ -151,9 +151,10 @@ export default function AdminMedicationsPage() {
   const [reactivateDate, setReactivateDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [reactivateSubmitting, setReactivateSubmitting] = useState(false);
 
-  // Restock / Purchase Modal State
+  // Restock / Purchase & Inventory Adjustment Modal State
   const [isRestockModalOpen, setIsRestockModalOpen] = useState(false);
   const [restockMed, setRestockMed] = useState<Medication | null>(null);
+  const [restockMode, setRestockMode] = useState<"RESTOCKED" | "STOCK_ADJUSTED">("RESTOCKED");
   const [restockAmount, setRestockAmount] = useState<string>("");
   const [restockDate, setRestockDate] = useState<string>("");
   const [restockDoctor, setRestockDoctor] = useState<string>("");
@@ -163,6 +164,7 @@ export default function AdminMedicationsPage() {
 
   function openRestockModal(med: Medication) {
     setRestockMed(med);
+    setRestockMode(med.isActive ? "RESTOCKED" : "STOCK_ADJUSTED");
     setRestockAmount("");
     setRestockDate(getJalaliToday());
     setRestockDoctor("");
@@ -175,8 +177,12 @@ export default function AdminMedicationsPage() {
     e.preventDefault();
     if (!restockMed) return;
     const amount = parseInt(restockAmount, 10);
-    if (isNaN(amount) || amount <= 0) {
-      alert("لطفاً تعداد معتبر وارد کنید");
+    if (isNaN(amount) || amount === 0) {
+      alert("لطفاً تعداد صحیح و غیرصفر وارد کنید");
+      return;
+    }
+    if (restockMode === "RESTOCKED" && amount <= 0) {
+      alert("برای ثبت خرید، تعداد باید عدد صحیح مثبت باشد");
       return;
     }
 
@@ -188,6 +194,7 @@ export default function AdminMedicationsPage() {
         body: JSON.stringify({
           id: restockMed.id,
           stockDelta: amount,
+          actionType: restockMode,
           restockDetails: {
             date: restockDate || getJalaliToday(),
             doctorName: restockDoctor.trim(),
@@ -199,18 +206,29 @@ export default function AdminMedicationsPage() {
       });
 
       if (res.ok) {
+        const result = await res.json().catch(() => ({}));
+        const nextStock =
+          typeof result?.medication?.stockCount === "number"
+            ? result.medication.stockCount
+            : restockMed.stockCount + amount;
         setMedications((prev) =>
           prev.map((m) =>
-            m.id === restockMed.id ? { ...m, stockCount: m.stockCount + amount } : m
+            m.id === restockMed.id ? { ...m, stockCount: nextStock } : m
           )
         );
-        showToast(`موجودی «${restockMed.nameFa}» با موفقیت ${toPersianDigits(amount)} عدد افزایش یافت`);
+        if (restockMode === "STOCK_ADJUSTED") {
+          showToast(
+            `اصلاح موجودی «${restockMed.nameFa}» ثبت شد (${amount > 0 ? "+" : ""}${toPersianDigits(amount)} عدد)`
+          );
+        } else {
+          showToast(`موجودی «${restockMed.nameFa}» با موفقیت ${toPersianDigits(amount)} عدد افزایش یافت`);
+        }
         setIsRestockModalOpen(false);
         setRestockMed(null);
         fetchMeds();
       } else {
         const data = await res.json();
-        alert(data.error || "خطا در ثبت افزایش موجودی");
+        alert(data.error || "خطا در ثبت تغییر موجودی");
       }
     } catch (err) {
       console.error("Restock error:", err);
@@ -772,6 +790,7 @@ export default function AdminMedicationsPage() {
                   { id: "STOPPED", label: "توقف مصرف" },
                   { id: "REACTIVATED", label: "فعال‌سازی مجدد" },
                   { id: "RESTOCKED", label: "خرید و شارژ" },
+                  { id: "STOCK_ADJUSTED", label: "اصلاح موجودی" },
                   { id: "RESTOCK_CANCELLED", label: "خرید لغوشده" },
                   { id: "CREATED", label: "افزودن دارو" },
                 ] as const).map((f) => (
@@ -847,6 +866,10 @@ export default function AdminMedicationsPage() {
                   badgeColor = "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800";
                   badgeLabel = "فعال‌سازی مجدد";
                   IconComponent = RotateCcw;
+                } else if (item.actionType === "STOCK_ADJUSTED") {
+                  badgeColor = "bg-orange-50 text-orange-800 border-orange-200 dark:bg-orange-950/50 dark:text-orange-300 dark:border-orange-800";
+                  badgeLabel = "اصلاح موجودی";
+                  IconComponent = Package;
                 } else if (item.actionType === "RESTOCK_CANCELLED") {
                   badgeLabel = "خرید لغوشده";
                   IconComponent = RotateCcw;
@@ -1177,7 +1200,7 @@ export default function AdminMedicationsPage() {
                 </div>
                 <div>
                   <h3 id="restock-modal-title" className="font-black text-sm sm:text-base text-slate-900 dark:text-slate-100">
-                    افزودن موجودی (فرم خرید دارو)
+                    {restockMode === "STOCK_ADJUSTED" ? "اصلاح موجودی دارو" : "افزودن موجودی (فرم خرید دارو)"}
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {formatMedName(restockMed)}
@@ -1190,7 +1213,7 @@ export default function AdminMedicationsPage() {
                   setIsRestockModalOpen(false);
                   setRestockMed(null);
                 }}
-                aria-label="بستن پنجره افزودن موجودی"
+                aria-label="بستن پنجره مدیریت موجودی"
                 className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl p-2 text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               >
                 <X className="w-5 h-5" />
@@ -1199,6 +1222,38 @@ export default function AdminMedicationsPage() {
 
             {/* Modal Body */}
             <form onSubmit={handleRestockSubmit} className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
+              {/* Action Mode Switch: RESTOCKED vs STOCK_ADJUSTED */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={!restockMed.isActive}
+                  onClick={() => setRestockMode("RESTOCKED")}
+                  className={`px-3 py-2 rounded-xl text-xs font-black border transition ${
+                    restockMode === "RESTOCKED"
+                      ? "bg-emerald-600 text-white border-emerald-600"
+                      : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                  } disabled:opacity-40 disabled:cursor-not-allowed`}
+                >
+                  خرید و شارژ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRestockMode("STOCK_ADJUSTED")}
+                  className={`px-3 py-2 rounded-xl text-xs font-black border transition ${
+                    restockMode === "STOCK_ADJUSTED"
+                      ? "bg-orange-600 text-white border-orange-600"
+                      : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                  }`}
+                >
+                  اصلاح موجودی
+                </button>
+              </div>
+              {!restockMed.isActive && (
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                  این دارو متوقف است؛ ثبت خرید جدید تا زمان فعال‌سازی مجدد مجاز نیست و فقط اصلاح موجودی توسط مدیر مجاز است.
+                </div>
+              )}
+
               {/* Current Stock Banner */}
               <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs font-bold">
                 <span className="text-slate-600 dark:text-slate-400">موجودی فعلی در منزل:</span>
@@ -1209,16 +1264,20 @@ export default function AdminMedicationsPage() {
 
               <div>
                 <label className="block text-xs font-black text-slate-700 dark:text-slate-300 mb-1">
-                  تعداد خریداری‌شده (افزایش به موجودی): <span className="text-rose-500">*</span>
+                  {restockMode === "STOCK_ADJUSTED"
+                    ? "مقدار تغییر موجودی (مثبت یا منفی):"
+                    : "تعداد خریداری‌شده (افزایش به موجودی):"}{" "}
+                  <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
                   <input
                     type="number"
-                    min="1"
+                    min={restockMode === "RESTOCKED" ? "1" : undefined}
+                    step="1"
                     required
                     value={restockAmount}
                     onChange={(e) => setRestockAmount(e.target.value)}
-                    placeholder="تعداد به عدد..."
+                    placeholder={restockMode === "STOCK_ADJUSTED" ? "مثلاً -5 یا +3..." : "تعداد به عدد..."}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                     autoFocus
                   />
@@ -1226,20 +1285,21 @@ export default function AdminMedicationsPage() {
                     عدد
                   </span>
                 </div>
-                {/* Quick Add Presets */}
-                <div className="flex items-center gap-1.5 mt-2">
-                  <span className="text-[11px] text-slate-400">انتخاب سریع:</span>
-                  {[10, 20, 30, 60, 100].map((num) => (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => setRestockAmount(String(num))}
-                      className="min-h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-slate-700 dark:text-slate-300 text-xs font-mono font-bold transition active:scale-95"
-                    >
-                      +{toPersianDigits(num)}
-                    </button>
-                  ))}
-                </div>
+                {restockMode === "RESTOCKED" && (
+                  <div className="flex items-center gap-1.5 mt-2">
+                    <span className="text-[11px] text-slate-400">انتخاب سریع:</span>
+                    {[10, 20, 30, 60, 100].map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => setRestockAmount(String(num))}
+                        className="min-h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950 text-slate-700 dark:text-slate-300 text-xs font-mono font-bold transition active:scale-95"
+                      >
+                        +{toPersianDigits(num)}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div>
@@ -1310,10 +1370,20 @@ export default function AdminMedicationsPage() {
                 <button
                   type="submit"
                   disabled={restockSubmitting}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md shadow-emerald-600/30 transition active:scale-95 disabled:opacity-50 flex items-center gap-1.5"
+                  className={`px-5 py-2.5 rounded-xl text-white font-bold text-xs shadow-md transition active:scale-95 disabled:opacity-50 flex items-center gap-1.5 ${
+                    restockMode === "STOCK_ADJUSTED"
+                      ? "bg-orange-600 hover:bg-orange-700 shadow-orange-600/30"
+                      : "bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/30"
+                  }`}
                 >
                   <Package className="w-4 h-4" />
-                  <span>{restockSubmitting ? "در حال ثبت..." : "ثبت خرید و افزایش موجودی"}</span>
+                  <span>
+                    {restockSubmitting
+                      ? "در حال ثبت..."
+                      : restockMode === "STOCK_ADJUSTED"
+                      ? "ثبت اصلاح موجودی"
+                      : "ثبت خرید و افزایش موجودی"}
+                  </span>
                 </button>
               </div>
             </form>
@@ -2010,6 +2080,7 @@ export default function AdminMedicationsPage() {
                         { id: "STOPPED", label: "توقف" },
                         { id: "REACTIVATED", label: "فعال‌سازی" },
                         { id: "RESTOCKED", label: "شارژ" },
+                        { id: "STOCK_ADJUSTED", label: "اصلاح موجودی" },
                         { id: "RESTOCK_CANCELLED", label: "خرید لغوشده" },
                       ] as const).map((f) => (
                         <button
@@ -2046,6 +2117,8 @@ export default function AdminMedicationsPage() {
                                   ? "bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"
                                   : item.actionType === "RESTOCKED"
                                   ? "bg-teal-100 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300"
+                                  : item.actionType === "STOCK_ADJUSTED"
+                                  ? "bg-orange-100 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300"
                                   : item.actionType === "REACTIVATED"
                                   ? "bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300"
                                   : "bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300"
@@ -2055,6 +2128,8 @@ export default function AdminMedicationsPage() {
                                 ? "توقف مصرف"
                                 : item.actionType === "RESTOCKED"
                                 ? "خرید و شارژ"
+                                : item.actionType === "STOCK_ADJUSTED"
+                                ? "اصلاح موجودی"
                                 : item.actionType === "RESTOCK_CANCELLED"
                                 ? "خرید لغوشده"
                                 : item.actionType === "REACTIVATED"

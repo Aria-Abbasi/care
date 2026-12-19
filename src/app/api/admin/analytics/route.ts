@@ -239,33 +239,46 @@ export async function GET(request: NextRequest) {
     const retentionRisk = totalIntake > 1000 && totalOutput < totalIntake * 0.45;
 
     // 9. Medication Purchases / Restock Logs for Reports
+    // Exclude negative stock adjustments (both new STOCK_ADJUSTED entries and
+    // any legacy RESTOCKED entries whose detailsJson.amount is negative).
     const purchases = await prisma.medicationHistory.findMany({
       where: {
         actionType: "RESTOCKED",
         createdAt: { gte: startDate, lte: endDate },
       },
       orderBy: { createdAt: "desc" },
-      take: 20,
+      take: 100,
     });
 
-    const medicationPurchases = purchases.map((p) => {
-      let details: any = null;
-      try {
-        if (p.detailsJson) details = JSON.parse(p.detailsJson);
-      } catch {}
-      return {
-        id: p.id,
-        medicationName: p.medicationName,
-        description: p.description,
-        doctorName: p.doctorName || details?.doctorName || null,
-        pharmacy: details?.pharmacy || null,
-        purchaseDate: details?.date || null,
-        amount: details?.amount || null,
-        notes: details?.notes || null,
-        performedBy: p.performedBy,
-        createdAt: p.createdAt.toISOString(),
-      };
-    });
+    const medicationPurchases = purchases
+      .map((p) => {
+        let details: any = null;
+        try {
+          if (p.detailsJson) details = JSON.parse(p.detailsJson);
+        } catch {}
+        const rawAmount = details?.amount;
+        const parsedAmount =
+          rawAmount !== undefined && rawAmount !== null && rawAmount !== ""
+            ? Number(rawAmount)
+            : null;
+        if (parsedAmount !== null && Number.isFinite(parsedAmount) && parsedAmount < 0) {
+          return null;
+        }
+        return {
+          id: p.id,
+          medicationName: p.medicationName,
+          description: p.description,
+          doctorName: p.doctorName || details?.doctorName || null,
+          pharmacy: details?.pharmacy || null,
+          purchaseDate: details?.date || null,
+          amount: parsedAmount ?? null,
+          notes: details?.notes || null,
+          performedBy: p.performedBy,
+          createdAt: p.createdAt.toISOString(),
+        };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      .slice(0, 20);
 
     return NextResponse.json({
       range,

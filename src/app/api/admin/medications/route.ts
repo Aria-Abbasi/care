@@ -168,31 +168,115 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "شناسه دارو الزامی است" }, { status: 400 });
     }
 
-    // Purchase / restock (فرم خرید دارو)
+    // Purchase / restock or explicit inventory adjustment (فرم خرید یا اصلاح موجودی دارو)
     if (stockDelta !== undefined) {
+      if (
+        stockDelta === null ||
+        stockDelta === "" ||
+        typeof stockDelta === "boolean"
+      ) {
+        return NextResponse.json(
+          { error: "مقدار تغییر موجودی باید عدد صحیح و غیر صفر باشد" },
+          { status: 400 }
+        );
+      }
       const deltaNum = Number(stockDelta);
-      if (!Number.isInteger(deltaNum) || deltaNum === 0) {
+      if (!Number.isSafeInteger(deltaNum) || deltaNum === 0) {
         return NextResponse.json(
           { error: "مقدار تغییر موجودی باید عدد صحیح و غیر صفر باشد" },
           { status: 400 }
         );
       }
 
-      const details = body.restockDetails;
-      const descParts = [`خرید و شارژ موجودی دارو به میزان ${deltaNum} عدد`];
-      if (details?.doctorName) descParts.push(`پزشک: ${details.doctorName}`);
-      if (details?.pharmacy) descParts.push(`داروخانه: ${details.pharmacy}`);
-      if (details?.date) descParts.push(`تاریخ: ${details.date}`);
-      if (details?.notes) descParts.push(`یادداشت: ${details.notes}`);
+      const rawDetails = body.restockDetails;
+      if (
+        rawDetails !== undefined &&
+        rawDetails !== null &&
+        (typeof rawDetails !== "object" || Array.isArray(rawDetails))
+      ) {
+        return NextResponse.json(
+          { error: "جزئیات تغییر موجودی نامعتبر است" },
+          { status: 400 }
+        );
+      }
+      const details = (rawDetails && typeof rawDetails === "object" ? rawDetails : {}) as Record<string, unknown>;
+
+      if (details.amount !== undefined && details.amount !== null && details.amount !== "") {
+        if (typeof details.amount === "boolean") {
+          return NextResponse.json(
+            { error: "مقدار details.amount باید عدد صحیح و مطابق با stockDelta باشد" },
+            { status: 400 }
+          );
+        }
+        const detailsAmount = Number(details.amount);
+        if (!Number.isSafeInteger(detailsAmount) || detailsAmount !== deltaNum) {
+          return NextResponse.json(
+            {
+              error: `تناقض در مقدار تغییر موجودی: stockDelta (${deltaNum}) با details.amount (${String(
+                details.amount
+              )}) مطابقت ندارد`,
+            },
+            { status: 400 }
+          );
+        }
+      }
+
+      const rawActionType = body.actionType ?? body.inventoryAction;
+      if (
+        rawActionType !== undefined &&
+        rawActionType !== null &&
+        rawActionType !== "RESTOCKED" &&
+        rawActionType !== "STOCK_ADJUSTED"
+      ) {
+        return NextResponse.json(
+          { error: "نوع عملیات موجودی نامعتبر است" },
+          { status: 400 }
+        );
+      }
+
+      const actionType: "RESTOCKED" | "STOCK_ADJUSTED" =
+        rawActionType === "RESTOCKED" || rawActionType === "STOCK_ADJUSTED"
+          ? rawActionType
+          : deltaNum < 0
+          ? "STOCK_ADJUSTED"
+          : "RESTOCKED";
+
+      if (actionType === "RESTOCKED" && deltaNum < 0) {
+        return NextResponse.json(
+          { error: "ثبت خرید دارو فقط برای مقدار مثبت مجاز است. برای کاهش موجودی از اصلاح موجودی استفاده کنید." },
+          { status: 400 }
+        );
+      }
+
+      const isAdjustment = actionType === "STOCK_ADJUSTED";
+      const descParts = [
+        isAdjustment
+          ? deltaNum < 0
+            ? `کاهش/اصلاح موجودی دارو به میزان ${Math.abs(deltaNum)} عدد`
+            : `افزایش/اصلاح موجودی دارو به میزان ${deltaNum} عدد`
+          : `خرید و شارژ موجودی دارو به میزان ${deltaNum} عدد`,
+      ];
+      if (details.doctorName) descParts.push(`پزشک: ${details.doctorName}`);
+      if (details.pharmacy) descParts.push(`داروخانه: ${details.pharmacy}`);
+      if (details.date) descParts.push(`تاریخ: ${details.date}`);
+      if (details.notes) descParts.push(`یادداشت: ${details.notes}`);
 
       // Any stock change must be auditable, and stock may never go negative.
-      // The stock write and its RESTOCKED history entry commit together.
+      // Purchases (RESTOCKED) require an active medication; inventory corrections
+      // (STOCK_ADJUSTED) are allowed for admins on both active and inactive medications.
       const result = await prisma.$transaction(async (tx) => {
         const current = await tx.medication.findUnique({ where: { id } });
         if (!current) {
           return { kind: "not_found" as const };
         }
-        if (current.stockCount + deltaNum < 0) {
+        if (actionType === "RESTOCKED" && !current.isActive) {
+          return { kind: "inactive_purchase" as const, nameFa: current.nameFa };
+        }
+        const expectedNext = current.stockCount + deltaNum;
+        if (!Number.isSafeInteger(expectedNext)) {
+          return { kind: "invalid_range" as const };
+        }
+        if (expectedNext < 0) {
           return { kind: "insufficient" as const, stockCount: current.stockCount };
         }
 
@@ -205,11 +289,23 @@ export async function PUT(request: NextRequest) {
           if (guarded.count === 0) {
             return { kind: "insufficient" as const, stockCount: current.stockCount };
           }
+        } else if (actionType === "RESTOCKED") {
+          // Guarded write: a concurrent stop cannot race with an admin purchase.
+          const changed = await tx.medication.updateMany({
+            where: { id, isActive: true },
+            data: { stockCount: { increment: deltaNum } },
+          });
+          if (changed.count === 0) {
+            return { kind: "inactive_purchase" as const, nameFa: current.nameFa };
+          }
         } else {
-          await tx.medication.update({
+          const changed = await tx.medication.updateMany({
             where: { id },
             data: { stockCount: { increment: deltaNum } },
           });
+          if (changed.count === 0) {
+            return { kind: "not_found" as const };
+          }
         }
 
         const updated = await tx.medication.findUniqueOrThrow({ where: { id } });
@@ -218,20 +314,37 @@ export async function PUT(request: NextRequest) {
           data: {
             medicationId: updated.id,
             medicationName: formatMedName(updated),
-            actionType: "RESTOCKED",
+            actionType,
             description: descParts.join(" - "),
-            doctorName: details?.doctorName ? String(details.doctorName).trim() : null,
+            doctorName: details.doctorName ? String(details.doctorName).trim() : null,
             performedBy: user.fullName || "سرپرست پرونده",
-            detailsJson: JSON.stringify(details ?? { amount: deltaNum }),
+            detailsJson: JSON.stringify({
+              ...details,
+              amount: deltaNum,
+              previousStock: current.stockCount,
+              newStock: updated.stockCount,
+              ...(isAdjustment ? { source: "ADMIN_ADJUSTMENT" } : {}),
+            }),
             createdAt: new Date(),
           },
         });
 
-        return { kind: "ok" as const, medication: updated };
+        return { kind: "ok" as const, medication: updated, actionType };
       });
 
       if (result.kind === "not_found") {
         return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
+      }
+      if (result.kind === "inactive_purchase") {
+        return NextResponse.json(
+          {
+            error: `امکان ثبت خرید برای داروی متوقف‌شده «${result.nameFa}» وجود ندارد. ابتدا دارو را مجدداً فعال کنید یا از اصلاح موجودی استفاده کنید.`,
+          },
+          { status: 409 }
+        );
+      }
+      if (result.kind === "invalid_range") {
+        return NextResponse.json({ error: "مقدار موجودی نهایی خارج از محدوده مجاز است" }, { status: 400 });
       }
       if (result.kind === "insufficient") {
         return NextResponse.json(
@@ -244,68 +357,84 @@ export async function PUT(request: NextRequest) {
         );
       }
 
-      return NextResponse.json({ success: true, medication: result.medication });
+      return NextResponse.json({
+        success: true,
+        medication: result.medication,
+        actionType: result.actionType,
+      });
     }
-
-    const existing = await prisma.medication.findUnique({ where: { id } });
-    if (!existing) {
-      return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
-    }
-
-    // Legacy rows without a code get one the first time they are edited
-    const code = existing.boxNumber?.trim() ? undefined : await nextMedicationCode(prisma);
 
     // Master data update and (when deactivating) the cascade stop of schedules and
     // prescriptions commit atomically, so a medication is never left half-stopped.
-    const updated = await prisma.$transaction(async (tx) => {
-      const med = await tx.medication.update({
-        where: { id },
-        data: {
-          nameFa: data.nameFa !== undefined ? String(data.nameFa).trim() : undefined,
-          nameEn: data.nameEn,
-          dosage: data.dosage,
-          unit: data.unit,
-          boxNumber: code,
-          lowStockThreshold: data.lowStockThreshold !== undefined ? Number(data.lowStockThreshold) : undefined,
-          timeConstraints: data.timeConstraints !== undefined ? data.timeConstraints || null : undefined,
-          doctorOrderNotes: data.doctorOrderNotes !== undefined ? data.doctorOrderNotes || null : undefined,
-          isActive: data.isActive !== undefined ? Boolean(data.isActive) : undefined,
-          discontinuedReason: data.discontinuedReason,
-          discontinuedBy: data.discontinuedBy,
-          discontinuedAt: data.discontinuedAt ? new Date(data.discontinuedAt) : undefined,
-        },
-      });
+    const txResult = await prisma.$transaction(async (tx) => {
+      const existing = await tx.medication.findUnique({ where: { id } });
+      if (!existing) {
+        return { kind: "not_found" as const };
+      }
 
+      // Direct isActive=true update must not bypass the canonical reactivation workflow.
+      if (data.isActive === true && !existing.isActive) {
+        return { kind: "use_reactivate" as const };
+      }
+
+      // Legacy rows without a code get one the first time they are edited
+      const code = existing.boxNumber?.trim() ? undefined : await nextMedicationCode(tx);
+
+      const commonData = {
+        nameFa: data.nameFa !== undefined ? String(data.nameFa).trim() : undefined,
+        nameEn: data.nameEn,
+        dosage: data.dosage,
+        unit: data.unit,
+        boxNumber: code,
+        lowStockThreshold: data.lowStockThreshold !== undefined ? Number(data.lowStockThreshold) : undefined,
+        timeConstraints: data.timeConstraints !== undefined ? data.timeConstraints || null : undefined,
+        doctorOrderNotes: data.doctorOrderNotes !== undefined ? data.doctorOrderNotes || null : undefined,
+        discontinuedReason: data.discontinuedReason,
+        discontinuedBy: data.discontinuedBy,
+        discontinuedAt: data.discontinuedAt ? new Date(data.discontinuedAt) : undefined,
+      };
+
+      let med;
       if (data.isActive === false) {
-        // Snapshot the active schedules before the cascade so the stop event
-        // carries the exact rows a later reactivation may re-enable.
-        const activeSchedules = await tx.schedule.findMany({
-          where: { medicationId: id, isActive: true },
-          select: { id: true },
-          orderBy: { targetTime: "asc" },
-        });
-        const stoppedScheduleIds = activeSchedules.map((s) => s.id);
         const stopReason =
           data.discontinuedReason || existing.discontinuedReason || "توقف دارو";
         const stopActor =
           data.discontinuedBy || existing.discontinuedBy || user.fullName || "سرپرست پرونده";
 
-        await tx.schedule.updateMany({
-          where: { medicationId: id, isActive: true },
-          data: { isActive: false },
-        });
-        await tx.prescription.updateMany({
-          where: { medicationId: id, isActive: true },
+        // Atomic active -> stopped guard so concurrent requests cannot emit duplicate STOPPED history.
+        const stopped = await tx.medication.updateMany({
+          where: { id, isActive: true },
           data: {
+            ...commonData,
             isActive: false,
-            endedAt: new Date(),
-            endedReason: stopReason,
+            discontinuedReason: stopReason,
+            discontinuedBy: stopActor,
+            discontinuedAt: data.discontinuedAt ? new Date(data.discontinuedAt) : new Date(),
           },
         });
 
-        // Only an active -> stopped transition writes a STOPPED event; a
-        // repeated PUT on an already stopped medication must not duplicate it.
-        if (existing.isActive) {
+        if (stopped.count === 1) {
+          med = await tx.medication.findUniqueOrThrow({ where: { id } });
+          const activeSchedules = await tx.schedule.findMany({
+            where: { medicationId: id, isActive: true },
+            select: { id: true },
+            orderBy: { targetTime: "asc" },
+          });
+          const stoppedScheduleIds = activeSchedules.map((s) => s.id);
+
+          await tx.schedule.updateMany({
+            where: { medicationId: id, isActive: true },
+            data: { isActive: false },
+          });
+          await tx.prescription.updateMany({
+            where: { medicationId: id, isActive: true },
+            data: {
+              isActive: false,
+              endedAt: new Date(),
+              endedReason: stopReason,
+            },
+          });
+
           await tx.medicationHistory.create({
             data: {
               medicationId: id,
@@ -326,23 +455,47 @@ export async function PUT(request: NextRequest) {
               createdAt: new Date(),
             },
           });
+        } else {
+          // Already stopped: update master metadata without writing a duplicate STOPPED event.
+          med = await tx.medication.update({
+            where: { id },
+            data: commonData,
+          });
         }
+      } else {
+        med = await tx.medication.update({
+          where: { id },
+          data: commonData,
+        });
       }
 
-      return med;
+      // Keep the code-first title of auto-titled schedules in sync when the name changes
+      if (med.nameFa !== existing.nameFa || code) {
+        const oldTitle = formatMedName(existing);
+        const newTitle = formatMedName(med);
+        await tx.schedule.updateMany({
+          where: { medicationId: id, title: { in: [oldTitle, existing.nameFa] } },
+          data: { title: newTitle },
+        });
+      }
+
+      return { kind: "ok" as const, medication: med };
     });
 
-    // Keep the code-first title of auto-titled schedules in sync when the name changes
-    if (updated.nameFa !== existing.nameFa || code) {
-      const oldTitle = formatMedName(existing);
-      const newTitle = formatMedName(updated);
-      await prisma.schedule.updateMany({
-        where: { medicationId: id, title: { in: [oldTitle, existing.nameFa] } },
-        data: { title: newTitle },
-      });
+    if (txResult.kind === "not_found") {
+      return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
+    }
+    if (txResult.kind === "use_reactivate") {
+      return NextResponse.json(
+        {
+          error:
+            "برای فعال‌سازی مجدد دارو باید از مسیر رسمی فعال‌سازی مجدد (/api/admin/medications/reactivate) استفاده کنید.",
+        },
+        { status: 409 }
+      );
     }
 
-    return NextResponse.json({ success: true, medication: updated });
+    return NextResponse.json({ success: true, medication: txResult.medication });
   } catch (error) {
     console.error("Update medication error:", error);
     return NextResponse.json({ error: "Failed to update medication" }, { status: 500 });
@@ -364,60 +517,81 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "شناسه دارو الزامی است" }, { status: 400 });
     }
 
-    const med = await prisma.medication.findUnique({ where: { id } });
-    if (!med) {
+    const result = await prisma.$transaction(async (tx) => {
+      const stopDate = new Date();
+      const stopped = await tx.medication.updateMany({
+        where: { id, isActive: true },
+        data: {
+          isActive: false,
+          discontinuedAt: stopDate,
+          discontinuedReason: reason,
+          discontinuedBy: user.fullName,
+        },
+      });
+
+      if (stopped.count === 0) {
+        const current = await tx.medication.findUnique({
+          where: { id },
+          select: { id: true, nameFa: true, isActive: true },
+        });
+        if (!current) return { kind: "not_found" as const };
+        return { kind: "already_stopped" as const, nameFa: current.nameFa };
+      }
+
+      const med = await tx.medication.findUniqueOrThrow({ where: { id } });
+
+      // Deactivate its schedules and prescriptions. Capture the active schedule
+      // IDs first so the STOPPED event can carry them for a precise reactivation.
+      const activeSchedules = await tx.schedule.findMany({
+        where: { medicationId: id, isActive: true },
+        select: { id: true },
+        orderBy: { targetTime: "asc" },
+      });
+      const stoppedScheduleIds = activeSchedules.map((s) => s.id);
+
+      await tx.schedule.updateMany({
+        where: { medicationId: id, isActive: true },
+        data: { isActive: false },
+      });
+      await tx.prescription.updateMany({
+        where: { medicationId: id, isActive: true },
+        data: { isActive: false, endedAt: stopDate, endedReason: reason },
+      });
+
+      const displayName = formatMedName(med);
+      await tx.medicationHistory.create({
+        data: {
+          medicationId: id,
+          medicationName: displayName,
+          actionType: "STOPPED",
+          description: buildMedicationStoppedNarrative({
+            nameFa: displayName,
+            reason,
+          }),
+          reason,
+          doctorName: med.doctorName,
+          performedBy: user.fullName || "سرپرست پرونده",
+          detailsJson: JSON.stringify({
+            reason,
+            scheduleIds: stoppedScheduleIds,
+            source: "DELETE",
+          }),
+          createdAt: stopDate,
+        },
+      });
+
+      return { kind: "ok" as const };
+    });
+
+    if (result.kind === "not_found") {
       return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
     }
-
-    await prisma.medication.update({
-      where: { id },
-      data: {
-        isActive: false,
-        discontinuedAt: new Date(),
-        discontinuedReason: reason,
-        discontinuedBy: user.fullName,
-      },
-    });
-
-    // Deactivate its schedules and prescriptions. Capture the active schedule
-    // IDs first so the STOPPED event can carry them for a precise reactivation.
-    const activeSchedules = await prisma.schedule.findMany({
-      where: { medicationId: id, isActive: true },
-      select: { id: true },
-      orderBy: { targetTime: "asc" },
-    });
-    const stoppedScheduleIds = activeSchedules.map((s) => s.id);
-
-    await prisma.schedule.updateMany({
-      where: { medicationId: id, isActive: true },
-      data: { isActive: false },
-    });
-    await prisma.prescription.updateMany({
-      where: { medicationId: id, isActive: true },
-      data: { isActive: false, endedAt: new Date(), endedReason: reason },
-    });
-
-    const displayName = formatMedName(med);
-    await prisma.medicationHistory.create({
-      data: {
-        medicationId: id,
-        medicationName: displayName,
-        actionType: "STOPPED",
-        description: buildMedicationStoppedNarrative({
-          nameFa: displayName,
-          reason,
-        }),
-        reason,
-        doctorName: med.doctorName,
-        performedBy: user.fullName || "سرپرست پرونده",
-        detailsJson: JSON.stringify({
-          reason,
-          scheduleIds: stoppedScheduleIds,
-          source: "DELETE",
-        }),
-        createdAt: new Date(),
-      },
-    });
+    if (result.kind === "already_stopped") {
+      return NextResponse.json(
+        { error: `داروی ${result.nameFa} قبلاً متوقف شده است` },
+        { status: 409 }
+      );
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {

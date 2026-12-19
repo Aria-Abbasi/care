@@ -18,6 +18,12 @@ function badRequest(error: string) {
   return NextResponse.json({ error }, { status: 400 });
 }
 
+class NoteGuardError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const user = await getUserFromRequest(request);
@@ -79,6 +85,16 @@ export async function POST(request: NextRequest) {
       templateId && String(templateId).trim() ? String(templateId).trim() : null;
     const cleanTaskTitle =
       taskTitle && String(taskTitle).trim() ? String(taskTitle).trim() : null;
+    const rawMedicationId = formData.get("medicationId");
+    const hasExplicitMedicationId =
+      typeof rawMedicationId === "string" && rawMedicationId.trim().length > 0;
+
+    if (markDone && hasExplicitMedicationId) {
+      return NextResponse.json(
+        { error: "تکمیل فعالیت دارویی فقط از مسیر ثبت دارو انجام می‌شود." },
+        { status: 409 }
+      );
+    }
 
     const saved = photo?.size ? await saveImage(photo) : null;
     if (photo?.size && !saved) return badRequest("تصویر معتبر JPG، PNG یا WEBP تا سقف ۵ مگابایت ارسال کنید");
@@ -87,6 +103,72 @@ export async function POST(request: NextRequest) {
     const result = await prisma.$transaction(async (tx) => {
       let taskLog = null;
       if (markDone && (cleanScheduleId || cleanTemplateId || cleanTaskTitle)) {
+        if (cleanScheduleId) {
+          const schedule = await tx.schedule.findUnique({
+            where: { id: cleanScheduleId },
+            select: {
+              id: true,
+              category: true,
+              itemType: true,
+              vitalType: true,
+              medicationId: true,
+            },
+          });
+          if (!schedule) {
+            throw new NoteGuardError("برنامه مورد نظر یافت نشد", 404);
+          }
+          if (
+            schedule.category === "medication" ||
+            schedule.itemType === "medication" ||
+            Boolean(schedule.medicationId)
+          ) {
+            throw new NoteGuardError(
+              "تکمیل فعالیت دارویی فقط از مسیر ثبت دارو انجام می‌شود و از طریق یادداشت بالینی مجاز نیست.",
+              409
+            );
+          }
+          if (
+            schedule.category === "dvt_care" ||
+            schedule.itemType === "dvt_care" ||
+            schedule.vitalType === "dvt_care"
+          ) {
+            throw new NoteGuardError(
+              "تکمیل فعالیت مراقبت DVT فقط از مسیر تایمر و جلسه DVT انجام می‌شود.",
+              409
+            );
+          }
+        }
+
+        if (cleanTemplateId) {
+          const template = await tx.adhocSuggestion.findUnique({
+            where: { id: cleanTemplateId },
+            select: {
+              id: true,
+              category: true,
+              vitalType: true,
+              medicationId: true,
+            },
+          });
+          if (
+            template &&
+            (Boolean(template.medicationId) || template.category === "medication")
+          ) {
+            throw new NoteGuardError(
+              "تکمیل فعالیت دارویی فقط از مسیر ثبت دارو انجام می‌شود و از طریق یادداشت بالینی مجاز نیست.",
+              409
+            );
+          }
+          if (
+            template &&
+            (template.category === "dvt_care" || template.vitalType === "dvt_care")
+          ) {
+            throw new NoteGuardError(
+              "تکمیل فعالیت مراقبت DVT فقط از مسیر تایمر و جلسه DVT انجام می‌شود.",
+              409
+            );
+          }
+        }
+
         taskLog = await tx.taskLog.create({
           data: {
             scheduleId: cleanScheduleId,
@@ -125,6 +207,9 @@ export async function POST(request: NextRequest) {
       taskLog: result.taskLog,
     });
   } catch (error) {
+    if (error instanceof NoteGuardError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     console.error("Clinical note error:", error);
     return NextResponse.json({ error: "Failed to save note" }, { status: 500 });
   }

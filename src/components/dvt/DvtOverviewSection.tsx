@@ -72,7 +72,7 @@ export default function DvtOverviewSection({
   refreshTick,
   onGoToTab,
 }: DvtOverviewSectionProps) {
-  const [range, setRange] = useState<DvtRange>("7d");
+  const [range, setRange] = useState<DvtRange>("today");
   const [customFrom, setCustomFrom] = useState<string>(() => defaultCustomRange().from);
   const [customTo, setCustomTo] = useState<string>(() => defaultCustomRange().to);
   const [summary, setSummary] = useState<DvtSummaryResponse | null>(null);
