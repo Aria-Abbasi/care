@@ -139,130 +139,130 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const [candidates, allActiveForStats, trashCount] = await Promise.all([
-    prisma.medicalDocument.findMany({
-      where,
-      include: MEDICAL_DOC_INCLUDE,
-    }),
-    prisma.medicalDocument.findMany({
-      where: { deletedAt: null },
-      select: {
-        status: true,
-        isPinned: true,
-        extractedText: true,
-        _count: { select: { attachments: { where: { deletedAt: null } } } },
-      },
-    }),
-    user.role === "ADMIN"
-      ? prisma.medicalDocument.count({ where: { deletedAt: { not: null } } })
-      : Promise.resolve(0),
-  ]);
+  if (hasAttachments !== null) {
+    where.attachments = hasAttachments ? { some: { deletedAt: null } } : { none: { deletedAt: null } };
+  }
 
   const normRegNo = normalizeMedicalSearch(regNo);
   const canSearchInternal = user.role === "ADMIN" && !presentation;
-
-  let filtered = candidates.filter((doc) => {
-    if (hasAttachments !== null) {
-      const has = doc.attachments.length > 0;
-      if (has !== hasAttachments) return false;
-    }
-    if (hasExternalUrl !== null) {
-      const has = Boolean(doc.externalUrl && doc.externalUrl.trim());
-      if (has !== hasExternalUrl) return false;
-    }
-    if (hasTranslation !== null) {
-      const has = Boolean(doc.extractedText && doc.extractedText.trim());
-      if (has !== hasTranslation) return false;
-    }
-    if (normRegNo) {
-      const docRegNorm = normalizeMedicalSearch(doc.registrationNumber);
-      if (!docRegNorm.includes(normRegNo)) return false;
-    }
-    if (q) {
-      const haystack: Array<string | null | undefined> = [
-        doc.registrationNumber,
-        doc.description,
-        doc.extractedText,
-        doc.physicalLocation,
-        doc.physicalMaterialsNote,
-        doc.documentType?.name,
-        doc.doctor?.name,
-        doc.doctor?.specialty,
-        doc.medicalCenter?.name,
-        doc.medicalCenter?.city,
-        ...doc.bodyParts.map((bp) => bp.bodyPart.name),
-        ...doc.attachments.flatMap((a) => [a.originalName, a.caption]),
-        ...(canSearchInternal ? [doc.internalNotes] : []),
-      ];
-      if (!matchesNormalizedSearch(haystack, q)) return false;
-    }
-    return true;
-  });
-
-  const faCompare = (a: string | null | undefined, b: string | null | undefined) =>
-    (a || "\uffff").localeCompare(b || "\uffff", "fa");
-
-  filtered = filtered.sort((a, b) => {
-    if (showDeleted) {
-      return (
-        new Date(b.deletedAt || 0).getTime() - new Date(a.deletedAt || 0).getTime()
-      );
-    }
-    if (pinnedFirst && a.isPinned !== b.isPinned) {
-      return a.isPinned ? -1 : 1;
-    }
-    switch (sort) {
-      case "oldest":
-        return (
-          new Date(a.documentDate).getTime() - new Date(b.documentDate).getTime() ||
-          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-        );
-      case "regNumber":
-        return b.registrationNumber.localeCompare(a.registrationNumber, "en");
-      case "regNumberAsc":
-        return a.registrationNumber.localeCompare(b.registrationNumber, "en");
-      case "updated":
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-      case "type":
-        return (
-          faCompare(a.documentType?.name, b.documentType?.name) ||
-          new Date(b.documentDate).getTime() - new Date(a.documentDate).getTime()
-        );
-      case "doctor":
-        return (
-          faCompare(a.doctor?.name, b.doctor?.name) ||
-          new Date(b.documentDate).getTime() - new Date(a.documentDate).getTime()
-        );
-      case "center":
-        return (
-          faCompare(a.medicalCenter?.name, b.medicalCenter?.name) ||
-          new Date(b.documentDate).getTime() - new Date(a.documentDate).getTime()
-        );
-      case "newest":
-      default:
-        return (
-          new Date(b.documentDate).getTime() - new Date(a.documentDate).getTime() ||
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        );
-    }
-  });
-
-  const total = filtered.length;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const localizedSort = !showDeleted && ["type", "doctor", "center", "regNumber", "regNumberAsc"].includes(sort);
+  const orderBy: Prisma.MedicalDocumentOrderByWithRelationInput[] = [];
+  if (showDeleted) orderBy.push({ deletedAt: "desc" });
+  else {
+    if (pinnedFirst) orderBy.push({ isPinned: "desc" });
+    if (sort === "updated") orderBy.push({ updatedAt: "desc" });
+    else if (sort === "oldest") orderBy.push({ documentDate: "asc" }, { createdAt: "asc" });
+    else orderBy.push({ documentDate: "desc" }, { createdAt: "desc" });
+  }
+  orderBy.push({ id: "asc" });
   const start = (page - 1) * pageSize;
-  const pageItems = filtered
-    .slice(start, start + pageSize)
-    .map((doc) => serializeDocument(doc, user.role, presentation));
+  const pageIds: string[] = [];
+  let total = 0;
 
+  // Normal browsing uses SQL pagination. Persian normalization, locale-aware
+  // ordering and legacy whitespace-only values require application logic.
+  if (!q && !normRegNo && !localizedSort && hasExternalUrl === null && hasTranslation === null) {
+    total = await prisma.medicalDocument.count({ where });
+    if (start < total) {
+      const rows = await prisma.medicalDocument.findMany({
+        where, orderBy, skip: start, take: pageSize, select: { id: true },
+      });
+      pageIds.push(...rows.map(row => row.id));
+    }
+  } else {
+    const keys: { id: string; pinned: boolean; name: string }[] = [];
+    const batchSize = 100;
+    let cursor: string | undefined;
+    const searching = Boolean(q);
+    const partNames = new Map(searching
+      ? (await prisma.bodyPart.findMany({ select: { id: true, name: true } })).map(part => [part.id, part.name])
+      : []);
+    while (true) {
+      const rows = await prisma.medicalDocument.findMany({
+        where, orderBy, take: batchSize,
+        ...(cursor ? { cursor: { id: cursor as string }, skip: 1 } : {}),
+        select: {
+          id: true, isPinned: true, registrationNumber: true,
+          externalUrl: hasExternalUrl !== null,
+          extractedText: searching || hasTranslation !== null,
+          description: searching, physicalLocation: searching, physicalMaterialsNote: searching,
+          internalNotes: searching && canSearchInternal,
+          documentType: (searching || sort === "type") && { select: { name: true } },
+          doctor: (searching || sort === "doctor") && { select: { name: true, specialty: true } },
+          medicalCenter: (searching || sort === "center") && { select: { name: true, city: true } },
+          bodyParts: searching && { select: { bodyPartId: true } },
+          attachments: searching && {
+            where: { deletedAt: null },
+            orderBy: MEDICAL_DOC_INCLUDE.attachments.orderBy,
+            select: { originalName: true, caption: true },
+          },
+        },
+      });
+      for (const doc of rows) {
+        if (hasExternalUrl !== null && Boolean(doc.externalUrl?.trim()) !== hasExternalUrl) continue;
+        if (hasTranslation !== null && Boolean(doc.extractedText?.trim()) !== hasTranslation) continue;
+        if (normRegNo && !normalizeMedicalSearch(doc.registrationNumber).includes(normRegNo)) continue;
+        if (q && !matchesNormalizedSearch([
+          doc.registrationNumber, doc.description, doc.extractedText, doc.physicalLocation,
+          doc.physicalMaterialsNote, doc.documentType?.name, doc.doctor?.name, doc.doctor?.specialty,
+          doc.medicalCenter?.name, doc.medicalCenter?.city,
+          ...doc.bodyParts.map(bp => partNames.get(bp.bodyPartId)),
+          ...doc.attachments.flatMap(a => [a.originalName, a.caption]),
+          ...(canSearchInternal ? [doc.internalNotes] : []),
+        ], q)) continue;
+        if (localizedSort) {
+          const name = sort === "type" ? doc.documentType?.name : sort === "doctor" ? doc.doctor?.name
+            : sort === "center" ? doc.medicalCenter?.name : doc.registrationNumber;
+          keys.push({ id: doc.id, pinned: doc.isPinned, name: name || "\uffff" });
+        } else if (total >= start && pageIds.length < pageSize) pageIds.push(doc.id);
+        total++;
+      }
+      if (rows.length < batchSize) break;
+      cursor = rows[rows.length - 1].id;
+    }
+    if (localizedSort) {
+      // Stable sort preserves the database date/id order for tied names.
+      const collator = new Intl.Collator(sort.startsWith("regNumber") ? "en" : "fa");
+      keys.sort((a, b) => {
+        if (pinnedFirst && a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return collator.compare(a.name, b.name) * (sort === "regNumber" ? -1 : 1);
+      });
+      pageIds.push(...keys.slice(start, start + pageSize).map(k => k.id));
+    }
+  }
+
+  // Recheck visibility when hydrating a page, including concurrent soft deletes.
+  // Match JS String.trim for legacy text containing only whitespace.
+  const whitespace = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+  const [docs, [counts]] = await Promise.all([
+    prisma.medicalDocument.findMany({
+      where: { ...where, id: { in: pageIds } }, include: MEDICAL_DOC_INCLUDE,
+    }),
+    prisma.$queryRaw<Array<Record<string, bigint>>>`
+      SELECT COUNT(*) FILTER (WHERE deletedAt IS NULL) AS total,
+        COUNT(*) FILTER (WHERE deletedAt IS NULL AND status='CURRENT') AS current,
+        COUNT(*) FILTER (WHERE deletedAt IS NULL AND status='DOCTOR') AS doctor,
+        COUNT(*) FILTER (WHERE deletedAt IS NULL AND status='ARCHIVED') AS archived,
+        COUNT(*) FILTER (WHERE deletedAt IS NULL AND isPinned=1) AS pinned,
+        COUNT(*) FILTER (WHERE deletedAt IS NULL AND EXISTS (
+          SELECT 1 FROM MedicalDocumentAttachment a WHERE a.documentId=d.id AND a.deletedAt IS NULL
+        )) AS withAttachments,
+        COUNT(*) FILTER (WHERE deletedAt IS NULL AND trim(extractedText, ${whitespace}) <> '') AS withTranslation,
+        COUNT(deletedAt) AS trashCount
+      FROM MedicalDocument d
+    `,
+  ]);
+  const byId = new Map(docs.map(doc => [doc.id, doc]));
+  const pageItems = pageIds.flatMap(id => {
+    const doc = byId.get(id);
+    return doc ? [serializeDocument(doc, user.role, presentation)] : [];
+  });
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const stats = {
-    total: allActiveForStats.length,
-    current: allActiveForStats.filter((d) => d.status === "CURRENT").length,
-    doctor: allActiveForStats.filter((d) => d.status === "DOCTOR").length,
-    archived: allActiveForStats.filter((d) => d.status === "ARCHIVED").length,
-    pinned: allActiveForStats.filter((d) => d.isPinned).length,
-    withAttachments: allActiveForStats.filter((d) => d._count.attachments > 0).length,
-    withTranslation: allActiveForStats.filter((d) => Boolean(d.extractedText?.trim())).length,
-    ...(user.role === "ADMIN" ? { trashCount } : {}),
+    total: Number(counts.total), current: Number(counts.current), doctor: Number(counts.doctor),
+    archived: Number(counts.archived), pinned: Number(counts.pinned),
+    withAttachments: Number(counts.withAttachments), withTranslation: Number(counts.withTranslation),
+    ...(user.role === "ADMIN" ? { trashCount: Number(counts.trashCount) } : {}),
   };
 
   return NextResponse.json({

@@ -1,5 +1,6 @@
 "use client";
 
+import { ReportPdfButton } from "@/components/ReportPdfButton";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -30,6 +31,20 @@ import {
   type DvtSummaryResponse,
 } from "./types";
 
+function sessionRemarks(item: DvtHistoryItem) {
+  return [
+    item.photoDeleted
+      ? "تصویر حذف‌شده"
+      : item.photoUrl
+        ? "دارای تصویر"
+        : "بدون تصویر",
+    item.emergencyReason ? `اضطراری: ${item.emergencyReason}` : null,
+    item.cancelReason ? `علت لغو: ${item.cancelReason}` : null,
+    item.recoveryReason ? `بازیابی: ${item.recoveryReason}` : null,
+    item.manualReason ? `دستی: ${item.manualReason}` : null,
+  ].filter(Boolean);
+}
+
 interface DvtReportsSectionProps {
   refreshTick: number;
 }
@@ -53,12 +68,21 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
   const reqIdRef = useRef(0);
 
   const fetchReport = useCallback(async () => {
-    if (range === "custom" && (!customFrom || !customTo)) return;
+
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const reqId = ++reqIdRef.current;
 
+    setSummary(null);
+    setItems([]);
+    setMeasurements([]);
+    setTotalItems(0);
+    if (range === "custom" && (!customFrom || !customTo || customFrom > customTo)) {
+      setLoading(false);
+      setError("بازهٔ زمانی معتبر انتخاب کنید.");
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -76,7 +100,7 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
       }
 
       const [sumRes, sessRes, measRes] = await Promise.all([
-        fetch(`/api/dvt/summary?${rangeParams.toString()}`, {
+        fetch(`/api/dvt/summary?${sessionParams.toString()}`, {
           cache: "no-store",
           signal: controller.signal,
         }),
@@ -90,32 +114,27 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
         }),
       ]);
 
-      if (!sumRes.ok || !sessRes.ok) {
+      if (!sumRes.ok || !sessRes.ok || !measRes.ok) {
         throw new Error("دریافت داده‌های گزارش DVT با خطا مواجه شد.");
       }
 
       const sumJson: DvtSummaryResponse = await sumRes.json();
       const firstPage: DvtSessionsResponse = await sessRes.json();
-      const measJson = measRes.ok ? await measRes.json() : { measurements: [] };
+      const measJson = await measRes.json();
 
-      let allItems = [...(firstPage.items || [])];
-      const maxPages = Math.min(firstPage.totalPages || 1, 4);
-      if (maxPages > 1) {
-        const extraPromises: Promise<DvtSessionsResponse | null>[] = [];
-        for (let p = 2; p <= maxPages; p++) {
-          const pParams = new URLSearchParams(sessionParams);
-          pParams.set("page", String(p));
-          extraPromises.push(
-            fetch(`/api/dvt/sessions?${pParams.toString()}`, {
-              cache: "no-store",
-              signal: controller.signal,
-            }).then((r) => (r.ok ? r.json() : null))
-          );
-        }
-        const extraPages = await Promise.all(extraPromises);
-        for (const ep of extraPages) {
-          if (ep?.items) allItems = allItems.concat(ep.items);
-        }
+      const allItems = [...firstPage.items];
+      for (let p = 2; p <= firstPage.totalPages; p++) {
+        sessionParams.set("page", String(p));
+        const response = await fetch(`/api/dvt/sessions?${sessionParams.toString()}`, {
+          cache: "no-store", signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("بارگیری تمام صفحات گزارش امکان‌پذیر نبود.");
+        const page: DvtSessionsResponse = await response.json();
+        if (page.total !== firstPage.total) throw new Error("داده‌ها تغییر کردند. گزارش را دوباره بگیرید.");
+        allItems.push(...page.items);
+      }
+      if (allItems.length !== firstPage.total || new Set(allItems.map(i => i.id)).size !== allItems.length) {
+        throw new Error("گزارش ناقص است. دوباره تلاش کنید.");
       }
 
       if (reqId !== reqIdRef.current) return;
@@ -150,8 +169,42 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
   const rightAvgSec = getLegAvgSeconds(summary?.right);
   const leftAvgSec = getLegAvgSeconds(summary?.left);
 
+  const sideLabel = legFilter === "all" ? "همهٔ پاها" : dvtLegLabel(legFilter);
+  const statusLabel = statusFilter === "all" ? "همهٔ وضعیت‌ها" : dvtStatusMeta(statusFilter.toUpperCase()).label;
+  function pdfBlocks() {
+    if (!summary) throw new Error("Missing data");
+    const blocks = [
+      { text: [rangeText, sideLabel, statusLabel, "تاریخ تهیه " + generatedAt].join("  •  ") },
+      { heading: true, text: "خلاصهٔ آماری جلسات" },
+    ];
+    for (const [label, seconds, count, avg] of [
+      ["پای راست", rightSec, rightCount, rightAvgSec],
+      ["پای چپ", leftSec, leftCount, leftAvgSec],
+      ["سمت نامشخص", unknownSec, unknownCount, getLegAvgSeconds(summary.unknown)],
+    ] as const) {
+      if (count) blocks.push({ text: [label, formatDurationFa(seconds), toPersianDigits(count) + " جلسه", "میانگین " + formatDurationFa(avg)].join("  •  ") });
+    }
+    blocks.push(
+      { text: "مجموع " + toPersianDigits(combinedCount) + " جلسهٔ تکمیل یا بازیابی‌شده  •  " + formatDurationFa(combinedSec) },
+      { text: "زمان بدون هم‌پوشانی " + formatDurationFa(summary.uniquePatientSeconds) + "  •  میانگین روزانه " + toPersianDigits(Number(summary.frequencyPerDay || 0).toFixed(1)) + " جلسه" },
+      { text: "لغو " + toPersianDigits(summary.cancelledCount) + "  •  بازیابی " + toPersianDigits(summary.recoveredCount) + "  •  بازگردانی " + toPersianDigits(summary.undoneCount) },
+      { heading: true, text: "فهرست زمانی جلسات و تصاویر  •  " + toPersianDigits(items.length) + " مورد" },
+    );
+    items.forEach((item, i) => {
+      blocks.push({ heading: true, text: [toPersianDigits(i+1) + " ـ " + item.taskTitle, dvtLegLabel(item.legSide), dvtStatusMeta(item.status).label].join("  •  ") });
+      blocks.push({ text: [formatJalaliDateTime(item.startedAt), item.durationSeconds != null && formatDurationFa(item.durationSeconds), item.starterName, item.finisherName && "پایان توسط " + item.finisherName, ...sessionRemarks(item)].filter(Boolean).join("  •  ") });
+    });
+    if (measurements.length) blocks.push({ heading: true, text: "اندازه‌گیری دور پا  •  " + toPersianDigits(measurements.length) + " مورد" });
+    for (const m of measurements) blocks.push({ text: [
+      m.jalaliDateTime || formatJalaliDateTime(m.recordedAt), m.legSideLabelFa || dvtLegLabel(m.legSide),
+      m.siteLabelFa || dvtSiteLabel(m.site), toPersianDigits(getMeasurementCm(m)) + " سانتی‌متر", m.nurseName, m.notes,
+    ].filter(Boolean).join("  •  ") });
+    blocks.push({ text: "امضا و بررسی پزشک معالج   ...................................." });
+    return blocks;
+  }
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0">
       {/* Filter & Print Controls (hidden when printing) */}
       <div className="no-print bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -203,8 +256,10 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
               className="min-h-11 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-teal-600 dark:hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition"
             >
               <Printer className="w-4 h-4" />
-              <span>چاپ / خروجی PDF فارسی</span>
+              <span>چاپ</span>
             </button>
+            <ReportPdfButton roles={["ADMIN", "VIEWER", "NURSE"]} title="گزارش مراقبت و پایش DVT" file="care-dvt.pdf"
+              disabled={loading || !summary || !!error} blocks={pdfBlocks} />
           </div>
         </div>
 
@@ -258,7 +313,7 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
           <Loader2 className="w-7 h-7 animate-spin text-teal-600" />
           <span className="text-xs font-bold">در حال آماده‌سازی گزارش تخصصی DVT...</span>
         </div>
-      ) : (
+      ) : error ? null : (
         <article className="bg-white dark:bg-slate-900 p-5 sm:p-8 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-6 print:border-0 print:shadow-none print:p-0 print:rounded-none">
           {/* Print Header */}
           <header className="pb-4 border-b-2 border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -279,7 +334,7 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
                 بازه گزارش: <strong className="text-slate-900 dark:text-slate-100">{rangeText}</strong>
               </div>
               <div>
-                فیلتر پا: <strong className="text-slate-900 dark:text-slate-100">{legFilter === "all" ? "هر دو پا" : dvtLegLabel(legFilter)}</strong>
+                فیلتر پا: <strong className="text-slate-900 dark:text-slate-100">{sideLabel} · {statusLabel}</strong>
               </div>
               {generatedAt && (
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -365,8 +420,8 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
                 در این بازه و فیلتر انتخابی، جلسه‌ای ثبت نشده است.
               </p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-[11px] text-right border-collapse border border-slate-200 dark:border-slate-700">
+              <div className="overflow-x-auto max-w-full">
+                <table className="w-full min-w-[680px] print:min-w-0 [overflow-wrap:anywhere] text-[11px] text-right border-collapse border border-slate-200 dark:border-slate-700">
                   <thead>
                     <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
                       <th className="p-2 border border-slate-200 dark:border-slate-700 font-black">#</th>
@@ -382,17 +437,7 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
                   <tbody>
                     {items.map((item, idx) => {
                       const st = dvtStatusMeta(item.status);
-                      const remarkParts = [
-                        item.photoDeleted
-                          ? "تصویر حذف‌شده"
-                          : item.photoUrl
-                            ? "دارای تصویر"
-                            : "بدون تصویر",
-                        item.emergencyReason ? `اضطراری: ${item.emergencyReason}` : null,
-                        item.cancelReason ? `علت لغو: ${item.cancelReason}` : null,
-                        item.recoveryReason ? `بازیابی: ${item.recoveryReason}` : null,
-                        item.manualReason ? `دستی: ${item.manualReason}` : null,
-                      ].filter(Boolean);
+                      const remarkParts = sessionRemarks(item);
 
                       return (
                         <tr key={item.id} className="even:bg-slate-50/60 dark:even:bg-slate-800/30">
@@ -438,8 +483,8 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
               <h3 className="text-sm font-black text-slate-900 dark:text-slate-100">
                 ۳. سوابق اندازه‌گیری دور پا در این بازه ({toPersianDigits(measurements.length)} مورد)
               </h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-[11px] text-right border-collapse border border-slate-200 dark:border-slate-700">
+              <div className="overflow-x-auto max-w-full">
+                <table className="w-full min-w-[680px] print:min-w-0 [overflow-wrap:anywhere] text-[11px] text-right border-collapse border border-slate-200 dark:border-slate-700">
                   <thead>
                     <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
                       <th className="p-2 border border-slate-200 dark:border-slate-700 font-black">تاریخ و ساعت</th>

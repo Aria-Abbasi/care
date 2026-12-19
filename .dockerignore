@@ -11,3 +11,6 @@ public/uploads
 *.pem
 tests
 docs
+
+**/.care-backups
+**/__pycache__

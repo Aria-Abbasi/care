@@ -45,9 +45,13 @@ export async function GET() {
     await prisma.$queryRaw`SELECT registrationNumber FROM MedicalDocument LIMIT 1`;
     const jwtOk = checkJwtConfigured();
     const uploadsOk = checkUploadsWritable();
-    if (!jwtOk) {
+    await prisma.$queryRaw`SELECT occurrenceKey, stockDeducted FROM TaskLog LIMIT 1`;
+    await prisma.$queryRaw`SELECT status FROM BackupJob LIMIT 1`;
+    await prisma.$queryRaw`SELECT jobId FROM BackupDownload LIMIT 1`;
+    await prisma.$queryRaw`SELECT reminderDays FROM BackupPreference LIMIT 1`;
+    if (!jwtOk || !uploadsOk) {
       return NextResponse.json(
-        { ...base, status: "error", auth: { configured: false } },
+        { ...base, status: "error", auth: { configured: jwtOk }, storage: { uploadsWritable: uploadsOk } },
         { status: 503, headers: NO_STORE_HEADERS }
       );
     }

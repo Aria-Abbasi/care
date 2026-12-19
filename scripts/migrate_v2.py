@@ -13,7 +13,7 @@ COLUMNS = {
                      "deletedAt": "DATETIME", "deletedById": "TEXT", "deleteReason": "TEXT"},
     "ActiveTimer": {"occurrenceTime": "TEXT", "legSide": "TEXT", "occurrenceKey": "TEXT", "photoNoteId": "TEXT",
                     "templateId": "TEXT", "emergencyReason": "TEXT"},
-    "TaskLog": {"medicationId": "TEXT", "templateId": "TEXT", "occurrenceTime": "TEXT",
+    "TaskLog": {"stockDeducted": "BOOLEAN", "occurrenceKey": "TEXT", "medicationId": "TEXT", "templateId": "TEXT", "occurrenceTime": "TEXT",
                 "isOffSchedule": "BOOLEAN NOT NULL DEFAULT false", "offScheduleMinutes": "INTEGER",
                 "legSide": "TEXT", "timerId": "TEXT", "startedById": "TEXT",
                 "startedAt": "DATETIME", "durationSeconds": "INTEGER", "emergencyReason": "TEXT",
@@ -59,13 +59,28 @@ def migrate(path, backup_dir=None):
         for name, sql_type in TIMER_EVENT_COLUMNS.items():
             if name not in existing_te:
                 db.execute(f'ALTER TABLE "TimerEvent" ADD COLUMN "{name}" {sql_type}')
-        for table, column in (("ClinicalNote","timerId"), ("ActiveTimer","occurrenceKey"), ("TaskLog","timerId")):
+        for table, column in (("ClinicalNote","timerId"), ("ActiveTimer","occurrenceKey"), ("TaskLog","timerId"), ("TaskLog","occurrenceKey")):
             db.execute(f'CREATE UNIQUE INDEX IF NOT EXISTS "{table}_{column}_key" ON "{table}"("{column}")')
         db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "TimerEvent_timerId_action_key" ON "TimerEvent"("timerId","action")')
         db.execute('CREATE INDEX IF NOT EXISTS "TimerEvent_createdAt_idx" ON "TimerEvent"("createdAt")')
         db.execute('CREATE INDEX IF NOT EXISTS "TimerEvent_legSide_createdAt_idx" ON "TimerEvent"("legSide","createdAt")')
         db.execute('CREATE INDEX IF NOT EXISTS "ClinicalNote_taskLogId_idx" ON "ClinicalNote"("taskLogId")')
         db.execute('CREATE INDEX IF NOT EXISTS "Schedule_groupId_idx" ON "Schedule"("groupId")')
+
+        db.execute("""CREATE TABLE IF NOT EXISTS BackupJob (
+            id TEXT PRIMARY KEY NOT NULL, ownerId TEXT NOT NULL, actor TEXT NOT NULL,
+            kind TEXT NOT NULL, status TEXT NOT NULL, "lock" TEXT,
+            progress INTEGER NOT NULL DEFAULT 0, bytes REAL NOT NULL DEFAULT 0,
+            createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, expiresAt DATETIME NOT NULL,
+            downloadedAt DATETIME, error TEXT)""")
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS BackupJob_lock_key ON BackupJob("lock")')
+        db.execute("""CREATE TABLE IF NOT EXISTS BackupPreference (
+            ownerId TEXT PRIMARY KEY NOT NULL, reminderDays INTEGER NOT NULL DEFAULT 7)""")
+
+        db.execute("""CREATE TABLE IF NOT EXISTS BackupDownload (
+            id TEXT PRIMARY KEY NOT NULL, jobId TEXT NOT NULL, ownerId TEXT NOT NULL,
+            actor TEXT NOT NULL, downloadedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        db.execute('CREATE INDEX IF NOT EXISTS BackupDownload_jobId_idx ON BackupDownload(jobId)')
 
         # V2.1: Canonical DvtSession table + safe idempotent backfill
         db.execute("""CREATE TABLE IF NOT EXISTS "DvtSession" (

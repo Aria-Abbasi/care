@@ -514,21 +514,48 @@ function extractValidInterval(session: {
 }): { startMs: number; endMs: number } | null {
   if (!session.startedAt || !session.endedAt) return null;
   const startMs = session.startedAt.getTime();
-  let endMs = session.endedAt.getTime();
+  const endMs = session.endedAt.getTime();
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
     return null;
   }
-  const durSec = session.durationSeconds;
-  if (durSec != null && durSec <= 0) return null;
-  if (durSec != null && durSec > 0) {
-    const rawSpanMs = endMs - startMs;
-    // Align interval end when duration was explicitly edited, confirmed after stale review,
-    // or clamped to 1s for sub-second executions.
-    if (Math.abs(rawSpanMs - durSec * 1000) > 2000 || (rawSpanMs < 1000 && durSec === 1)) {
-      endMs = startMs + durSec * 1000;
+  // Use the recorded duration (including edits / stale confirmation) at the
+  // same whole-second precision as the timer. Keep the real start instant as
+  // the anchor, never the later time at which a recovery was entered.
+  const seconds = session.durationSeconds ?? Math.floor((endMs - startMs) / 1000);
+  if (seconds <= 0) return null;
+  const start = Math.floor(startMs / 1000) * 1000;
+  return { startMs: start, endMs: start + seconds * 1000 };
+}
+
+function intervalInRange(s: SessionLike, startDate: Date, endDate: Date) {
+  const interval = extractValidInterval(s);
+  if (!interval) return null;
+  const startMs = Math.max(interval.startMs, startDate.getTime());
+  const endMs = Math.min(interval.endMs, endDate.getTime() + 1);
+  return endMs > startMs ? { startMs, endMs } : null;
+}
+
+// Half-open intervals ensure a session ending at 00:00 never leaks into tomorrow.
+function* splitByDay(s: SessionLike, startDate: Date, endDate: Date) {
+  const interval = intervalInRange(s, startDate, endDate);
+  if (!interval) {
+    // Duration-only legacy rows contribute once and never invent patient intervals.
+    if (s.startedAt >= startDate && s.startedAt <= endDate) {
+      yield { day: formatTehranIsoDay(s.startedAt), seconds: Math.max(0, s.durationSeconds ?? 0), interval: null };
     }
+    return;
   }
-  return { startMs, endMs };
+  let startMs = interval.startMs;
+  while (startMs < interval.endMs) {
+    const day = tehranMoment(new Date(startMs));
+    const endMs = Math.min(interval.endMs, day.clone().endOf("day").valueOf() + 1);
+    yield {
+      day: day.locale("en").format("YYYY-MM-DD"),
+      seconds: (endMs - startMs) / 1000,
+      interval: { startMs, endMs },
+    };
+    startMs = endMs;
+  }
 }
 
 function parseEditHistory(raw: string | null | undefined): DvtEditHistoryEntry[] {
@@ -571,10 +598,21 @@ function buildLegStats(
  * VitalLog(type="dvt_timer") rows not yet represented in DvtSession.
  */
 async function loadCanonicalSessions(startDate: Date, endDate: Date): Promise<SessionLike[]> {
-  const [sessions, vitals] = await Promise.all([
+  const [candidates, vitals] = await Promise.all([
     prisma.dvtSession.findMany({
       where: {
-        startedAt: { gte: startDate, lte: endDate },
+        startedAt: { lte: endDate },
+        OR: [
+          { startedAt: { gte: startDate } },
+          {
+            status: { in: [...COMPLETED_DVT_STATUSES] },
+            // Include edits whose updated duration extends beyond the old end.
+            OR: [
+              { endedAt: { gt: startDate } },
+              { startedAt: { gte: new Date(startDate.getTime() - REVIEW_SECONDS * 1000) } },
+            ],
+          },
+        ],
       },
       orderBy: [{ startedAt: "desc" }, { id: "desc" }],
     }),
@@ -587,6 +625,7 @@ async function loadCanonicalSessions(startDate: Date, endDate: Date): Promise<Se
     }),
   ]);
 
+  const sessions = candidates.filter(s => s.startedAt >= startDate || intervalInRange(s, startDate, endDate));
   if (vitals.length === 0) return sessions;
 
   const knownVitalIds = new Set<string>();
@@ -603,30 +642,33 @@ async function loadCanonicalSessions(startDate: Date, endDate: Date): Promise<Se
   const candidateOrphans = vitals.filter((v) => !knownVitalIds.has(v.id));
   if (candidateOrphans.length === 0) return sessions;
 
-  const orphanVitalIds = candidateOrphans.map((v) => v.id);
-  const existingByVital = await prisma.dvtSession.findMany({
-    where: { vitalLogId: { in: orphanVitalIds } },
-    select: { vitalLogId: true },
-  });
-  for (const row of existingByVital) {
-    if (row.vitalLogId) knownVitalIds.add(row.vitalLogId);
-  }
-
-  const combined: SessionLike[] = [...sessions];
-
-  for (const v of candidateOrphans) {
-    if (knownVitalIds.has(v.id)) continue;
+  const orphans = candidateOrphans.map(v => {
     let extra: Record<string, unknown> = {};
-    if (v.extraData) {
-      try {
-        const parsed = JSON.parse(v.extraData);
-        if (parsed && typeof parsed === "object") extra = parsed;
-      } catch {
-        // ignore malformed legacy extraData
-      }
-    }
+    try {
+      const parsed = JSON.parse(v.extraData ?? "null");
+      if (parsed && typeof parsed === "object") extra = parsed;
+    } catch { /* legacy free text */ }
     const timerId = typeof extra.timerId === "string" ? extra.timerId : null;
     const taskLogId = typeof extra.taskLogId === "string" ? extra.taskLogId : null;
+    return { v, extra, timerId, taskLogId };
+  });
+  // Even an out-of-range or undone session owns its linked vital.
+  const links = await prisma.dvtSession.findMany({
+    where: { OR: [
+      { vitalLogId: { in: orphans.map(o => o.v.id) } },
+      { timerId: { in: orphans.flatMap(o => o.timerId ? [o.timerId] : []) } },
+      { taskLogId: { in: orphans.flatMap(o => o.taskLogId ? [o.taskLogId] : []) } },
+    ] },
+    select: { vitalLogId: true, timerId: true, taskLogId: true },
+  });
+  for (const link of links) {
+    if (link.vitalLogId) knownVitalIds.add(link.vitalLogId);
+    if (link.timerId) knownTimerIds.add(link.timerId);
+    if (link.taskLogId) knownTaskLogIds.add(link.taskLogId);
+  }
+  const combined: SessionLike[] = [...sessions];
+  for (const { v, extra, timerId, taskLogId } of orphans) {
+    if (knownVitalIds.has(v.id)) continue;
     if ((timerId && knownTimerIds.has(timerId)) || (taskLogId && knownTaskLogIds.has(taskLogId))) {
       continue;
     }
@@ -638,6 +680,8 @@ async function loadCanonicalSessions(startDate: Date, endDate: Date): Promise<Se
       extra.legSide === "right" || extra.legSide === "left" ? extra.legSide : "unknown";
     const starterId = typeof extra.startedById === "string" ? extra.startedById : v.nurseId;
 
+    if (timerId) knownTimerIds.add(timerId);
+    if (taskLogId) knownTaskLogIds.add(taskLogId);
     combined.push({
       id: `legacy_vital_${v.id}`,
       timerId,
@@ -921,17 +965,40 @@ export async function buildDvtSummary(params: {
   range?: string | null;
   from?: string | null;
   to?: string | null;
+  legSide?: string | null;
+  status?: string | null;
 } = {}): Promise<DvtSummaryResponse> {
   const spec = resolveTehranDateRange(params.range, params.from, params.to, "7d");
 
   const todaySpec = resolveTehranDateRange("today");
   const yesterdaySpec = resolveTehranDateRange("yesterday");
 
-  const [{ items, sessions, photoOnlyCount }, activeTimers, prevCompSessions] = await Promise.all([
+  const [unified, allTimers, comparisons] = await Promise.all([
     buildUnifiedItems(spec.startDate, spec.endDate),
     listTimers(),
     loadCanonicalSessions(yesterdaySpec.startDate, todaySpec.endDate),
   ]);
+
+  const side = params.legSide?.trim().toLowerCase();
+  const status = params.status?.trim().toUpperCase();
+  const matchesSide = (value: string) => !side || side === "all" ||
+    (side === "both" ? normalizeLegSide(value) !== "unknown" : side === normalizeLegSide(value));
+  const matches = (row: SessionLike | DvtHistoryItem) => {
+    if (!matchesSide(row.legSide)) return false;
+    if (!status || status === "ALL") return true;
+    if (status === "LEGACY") return row.isLegacy;
+    const stale = row.status === "STALE" ||
+      (row.status === "RUNNING" && secondsSince(new Date(row.startedAt)) > REVIEW_SECONDS);
+    if (status === "STALE") return stale;
+    if (status === "REVIEW") return stale || row.needsReview || row.status === "INCOMPLETE_REVIEW";
+    return row.status === status;
+  };
+  const sessions = unified.sessions.filter(matches);
+  const items = unified.items.filter(matches);
+  const photoOnlyCount = items.filter(item => item.kind === "PHOTO_ONLY").length;
+  const prevCompSessions = comparisons.filter(matches);
+  const activeTimers = allTimers.filter(t => matchesSide(t.legSide) &&
+    (!status || status === "ALL" || status === "RUNNING" || (t.stale && ["STALE", "REVIEW"].includes(status))));
 
   let rightSeconds = 0;
   let rightCount = 0;
@@ -985,49 +1052,39 @@ export async function buildDvtSummary(params: {
 
     if (!COMPLETED_DVT_STATUSES.has(s.status)) continue;
 
-    const sec = Math.max(0, Math.floor(s.durationSeconds ?? 0));
     const leg = normalizeLegSide(s.legSide);
     completedSessions.push(s);
-
-    const dayKey = formatTehranIsoDay(s.startedAt);
-    let bucket = dayBuckets.get(dayKey);
-    if (!bucket) {
-      bucket = {
-        rightSeconds: 0,
-        leftSeconds: 0,
-        unknownSeconds: 0,
-        rightCount: 0,
-        leftCount: 0,
-        unknownCount: 0,
-        intervals: [],
-      };
-      dayBuckets.set(dayKey, bucket);
+    const iv = intervalInRange(s, spec.startDate, spec.endDate);
+    if (iv) {
+      validIntervals.push(iv);
+      validIntervalDurationSum += (iv.endMs - iv.startMs) / 1000;
+    } else {
+      uniqueInsufficientCount++;
     }
 
+    // A session can contribute time to multiple days but is one range-level execution.
+    let sec = 0;
+    for (const part of splitByDay(s, spec.startDate, spec.endDate)) {
+      const bucket = dayBuckets.get(part.day) ?? {
+        rightSeconds: 0, leftSeconds: 0, unknownSeconds: 0,
+        rightCount: 0, leftCount: 0, unknownCount: 0,
+        intervals: [],
+      };
+      bucket[`${leg}Seconds`] += part.seconds;
+      bucket[`${leg}Count`]++;
+      if (part.interval) bucket.intervals.push(part.interval);
+      dayBuckets.set(part.day, bucket);
+      sec += part.seconds;
+    }
     if (leg === "right") {
       rightSeconds += sec;
       rightCount++;
-      bucket.rightSeconds += sec;
-      bucket.rightCount++;
     } else if (leg === "left") {
       leftSeconds += sec;
       leftCount++;
-      bucket.leftSeconds += sec;
-      bucket.leftCount++;
     } else {
       unknownSeconds += sec;
       unknownCount++;
-      bucket.unknownSeconds += sec;
-      bucket.unknownCount++;
-    }
-
-    const iv = extractValidInterval(s);
-    if (iv) {
-      validIntervals.push(iv);
-      validIntervalDurationSum += Math.floor((iv.endMs - iv.startMs) / 1000);
-      bucket.intervals.push(iv);
-    } else {
-      uniqueInsufficientCount++;
     }
   }
 
@@ -1152,17 +1209,16 @@ export async function buildDvtSummary(params: {
 
   for (const s of prevCompSessions) {
     if (!COMPLETED_DVT_STATUSES.has(s.status)) continue;
-    const dayKey = formatTehranIsoDay(s.startedAt);
-    const sec = Math.max(0, Math.floor(s.durationSeconds ?? 0));
-    const iv = extractValidInterval(s);
-    if (dayKey === todayIsoKey) {
-      todaySeconds += sec;
-      todayCount++;
-      if (iv) todayIntervals.push(iv);
-    } else if (dayKey === yesterdayIsoKey) {
-      yesterdaySeconds += sec;
-      yesterdayCount++;
-      if (iv) yesterdayIntervals.push(iv);
+    for (const part of splitByDay(s, yesterdaySpec.startDate, todaySpec.endDate)) {
+      if (part.day === todayIsoKey) {
+        todaySeconds += part.seconds;
+        todayCount++;
+        if (part.interval) todayIntervals.push(part.interval);
+      } else if (part.day === yesterdayIsoKey) {
+        yesterdaySeconds += part.seconds;
+        yesterdayCount++;
+        if (part.interval) yesterdayIntervals.push(part.interval);
+      }
     }
   }
 

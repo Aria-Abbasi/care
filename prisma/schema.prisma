@@ -128,6 +128,8 @@ model Schedule {
 }
 
 model TaskLog {
+  occurrenceKey String? @unique
+  stockDeducted Boolean?
   legSide String?
   timerId         String? @unique
   startedById     String?
@@ -498,4 +500,33 @@ model MedicalDocumentHistory {
   createdAt  DateTime        @default(now())
 
   @@index([documentId, createdAt])
+}
+
+model BackupJob {
+  id           String   @id @default(cuid())
+  ownerId      String
+  actor        String
+  kind         String
+  status       String
+  lock         String?  @unique
+  progress     Int      @default(0)
+  bytes        Float    @default(0)
+  createdAt    DateTime @default(now())
+  expiresAt    DateTime
+  downloadedAt DateTime?
+  error        String?
+}
+
+model BackupPreference {
+  ownerId      String @id
+  reminderDays Int    @default(7)
+}
+
+model BackupDownload {
+  id           String @id @default(cuid())
+  jobId        String
+  ownerId      String
+  actor        String
+  downloadedAt DateTime @default(now())
+  @@index([jobId])
 }

@@ -10,14 +10,13 @@ RUN apk add --no-cache libc6-compat
 WORKDIR /build
 
 COPY package.json package-lock.json ./
-RUN npm ci --include=dev
+RUN npm ci --include=dev --no-audit --no-fund --fetch-retries=2
 
 # Rebuild the source code only when needed
 FROM base AS builder
 WORKDIR /build
 COPY --from=deps /build/node_modules ./node_modules
 COPY prisma ./prisma
-RUN npx prisma generate
 COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -28,6 +27,7 @@ RUN npm run build
 
 # Production image, copy all the files and run next
 FROM base AS runner
+RUN apk add --no-cache python3 py3-cryptography
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -45,6 +45,7 @@ COPY --from=builder /build/public ./public
 COPY --from=builder --chown=nextjs:nodejs /build/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /build/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /build/prisma ./prisma
+COPY --from=builder /build/scripts/portable_backup.py ./scripts/portable_backup.py
 
 USER nextjs:nodejs
 

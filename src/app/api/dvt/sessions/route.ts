@@ -99,7 +99,7 @@ export async function POST(request: NextRequest) {
     if (Number.isNaN(startDate.getTime())) {
       return NextResponse.json({ error: "زمان شروع نامعتبر است" }, { status: 400 });
     }
-    if (startDate.getTime() > Date.now() + 5 * 60 * 1000) {
+    if (startDate.getTime() > Date.now()) {
       return NextResponse.json({ error: "زمان شروع نمی‌تواند در آینده باشد" }, { status: 400 });
     }
 
@@ -116,6 +116,9 @@ export async function POST(request: NextRequest) {
     }
 
     const endDate = new Date(startDate.getTime() + rawDuration * 1000);
+    if (endDate.getTime() > Date.now()) {
+      return NextResponse.json({ error: "زمان پایان جلسه نمی‌تواند در آینده باشد" }, { status: 400 });
+    }
     const durationStr = formatDurationFa(rawDuration);
     const legLabel = legSide === "left" ? "بالا بردن پای چپ" : "بالا بردن پای راست";
     const formattedNotes = rawNotes

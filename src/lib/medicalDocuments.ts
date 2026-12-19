@@ -606,7 +606,7 @@ export async function requireMedicalDocUser(
       error: NextResponse.json({ error: "لطفاً ابتدا وارد حساب کاربری شوید." }, { status: 401 }),
     };
   }
-  if (user.role === "NURSE") {
+  if (user.role !== "ADMIN" && user.role !== "VIEWER") {
     return {
       user: null,
       error: NextResponse.json(
@@ -666,15 +666,12 @@ function sanitizeHistoryDiff(diffJson: string | null, stripInternal: boolean): s
   if (!diffJson) return null;
   if (!stripInternal) return diffJson;
   try {
-    const parsed = JSON.parse(diffJson) as Record<string, unknown>;
-    if (parsed && typeof parsed === "object" && "internalNotes" in parsed) {
-      const rest = { ...parsed };
-      delete rest.internalNotes;
-      return Object.keys(rest).length > 0 ? JSON.stringify(rest) : null;
-    }
-    return diffJson;
+    const sanitized = JSON.parse(diffJson, (key, value) => key === "internalNotes" ? undefined : value);
+    if (!sanitized || typeof sanitized !== "object" || Object.keys(sanitized).length === 0) return null;
+    return JSON.stringify(sanitized);
   } catch {
-    return diffJson;
+    // Unparseable historical diffs cannot safely be displayed in read-only views.
+    return null;
   }
 }
 

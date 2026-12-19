@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
+  DatabaseBackup,
   Pill,
   Users,
   UtensilsCrossed,
@@ -68,7 +69,10 @@ export default function AdminNav({ user, initialUser }: AdminNavProps) {
             { href: "/report", label: "پرونده پزشکی", icon: FileText },
             { href: "/medical-documents", label: "اسناد پزشکی", icon: FolderHeart },
             ...(userRole === "ADMIN"
-              ? [{ href: "/users", label: "کاربران", icon: Users }]
+              ? [
+                  { href: "/users", label: "کاربران", icon: Users },
+                  { href: "/backups", label: "پشتیبان‌گیری", icon: DatabaseBackup },
+                ]
               : []),
           ]
         : [];

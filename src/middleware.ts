@@ -69,6 +69,8 @@ export async function middleware(request: NextRequest) {
     return redirect(pathname.replace(/^\/admin\/*/, "/") || "/dashboard");
   }
   if (/^\/users(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect("/dashboard");
+  if (/^\/backups(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect(home);
+  if (/^\/api\/admin\/backups(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return NextResponse.json({error:"Forbidden"},{status:403});
   // NURSE has zero access to Medical Documents (UI and API)
   if (/^\/medical-documents(?:\/|$)/.test(pathname) && user.role === "NURSE") {
     return redirect("/nurse/timeline");

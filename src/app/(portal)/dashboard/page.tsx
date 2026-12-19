@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import BackupReminder from "@/components/admin/BackupReminder";
 import { TimerDetails, legLabel, type TimerRecord } from "@/components/admin/TimerRecord";
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
@@ -423,6 +424,7 @@ export default function AdminDashboardPage() {
 
   return (
     <div className="space-y-6">
+      {userRole === "ADMIN" && <BackupReminder />}
       {/* Top Header & Range Filters */}
       <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         {/* Top row: Title on right, Refresh button on top-left (like /nurse/timeline) */}

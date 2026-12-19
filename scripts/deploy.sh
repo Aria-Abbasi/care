@@ -12,7 +12,7 @@ fi
 stage=$(ssh "$server" 'umask 077; mktemp -d /tmp/care-release.XXXXXXXX')
 [[ "$stage" =~ ^/tmp/care-release\.[[:alnum:]]+$ ]]
 git archive "$sha" | ssh "$server" "tar xf - -C '$stage'"
-ssh "$server" bash -s -- "$stage" "$sha" "$expected_version" <<'REMOTE'
+ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "$server" bash -s -- "$stage" "$sha" "$expected_version" <<'REMOTE'
 set -euo pipefail
 umask 077
 stage=$1
@@ -67,21 +67,32 @@ docker tag "$previous" "care-rollback:$sha"
 printf '%s\n' "$previous" > "$backup/image"
 
 log_stage "Building Docker image care-web:$sha"
+build_net=()
+if [[ "${CARE_DOCKER_BUILD_HOST_NET:-1}" == "1" ]]; then
+  build_net=(--network=host)
+fi
+if [[ -n "${CARE_ALPINE_MIRROR:-nl.alpinelinux.org}" ]]; then
+  # Only the temporary release copy uses the faster Alpine mirror.
+  sed -i "s|^USER root$|USER root\nRUN sed -i 's/dl-cdn.alpinelinux.org/${CARE_ALPINE_MIRROR:-nl.alpinelinux.org}/g' /etc/apk/repositories|" "$stage/Dockerfile"
+fi
 if docker buildx version >/dev/null 2>&1; then
   export DOCKER_BUILDKIT=1
+  # Only the temporary release copy uses BuildKit-specific syntax.
+  sed -i 's|^RUN npm ci |RUN --mount=type=cache,target=/root/.npm npm ci |' "$stage/Dockerfile"
 fi
 if docker image inspect node:22-alpine >/dev/null 2>&1; then
   # Maintain a clean reusable local base tag so future offline deploys never chain rollback images.
   docker tag node:22-alpine care-base:node22 >/dev/null 2>&1 || true
-  docker build -t "care-web:$sha" "$stage"
+  docker build "${build_net[@]}" -t "care-web:$sha" "$stage"
 elif docker image inspect care-base:node22 >/dev/null 2>&1; then
-  docker build --build-arg BASE_IMAGE="care-base:node22" -t "care-web:$sha" "$stage"
+  docker build "${build_net[@]}" --build-arg BASE_IMAGE="care-base:node22" -t "care-web:$sha" "$stage"
 elif docker image inspect care-app-care-app:latest >/dev/null 2>&1; then
-  docker build --build-arg BASE_IMAGE="care-app-care-app:latest" -t "care-web:$sha" "$stage"
+  docker build "${build_net[@]}" --build-arg BASE_IMAGE="care-app-care-app:latest" -t "care-web:$sha" "$stage"
 else
-  docker build --build-arg BASE_IMAGE="care-rollback:$sha" -t "care-web:$sha" "$stage"
+  docker build "${build_net[@]}" --build-arg BASE_IMAGE="care-rollback:$sha" -t "care-web:$sha" "$stage"
 fi
 
+docker run --rm --network none --entrypoint python3 "care-web:$sha" -B scripts/portable_backup.py --help >/dev/null
 log_stage "Pre-flight migration rehearsal and uploads snapshot"
 python3 -B "$stage/scripts/verify_migration.py" data/care.db
 # Pre-copy immutable uploads and release archive BEFORE stopping container to minimize downtime.

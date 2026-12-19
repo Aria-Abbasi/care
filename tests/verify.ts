@@ -1250,10 +1250,10 @@ async function runTests() {
       body: JSON.stringify({ taskLogId: legacyFixLog.id }),
     })
   );
-  assert(legacyFixRes.status === 200, "Undo falls back to schedule.medicationId for legacy logs");
+  assert(legacyFixRes.status === 200, "Legacy completion can be undone without inventing a deduction");
   assert(
-    (await prisma.medication.findUnique({ where: { id: legacyFixMed.id } }))?.stockCount === 10,
-    "Legacy undo restored one unit (9 -> 10)"
+    (await prisma.medication.findUnique({ where: { id: legacyFixMed.id } }))?.stockCount === 9,
+    "No deduction evidence: legacy undo leaves stock unchanged"
   );
   assert((await prisma.taskLog.findUnique({ where: { id: legacyFixLog.id } })) === null, "Legacy undo deleted the task log");
 

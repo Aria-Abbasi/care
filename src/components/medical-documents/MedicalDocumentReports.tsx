@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { ReportPdfButton } from "@/components/ReportPdfButton";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Building2,
@@ -89,7 +90,11 @@ export default function MedicalDocumentReports({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const request = useRef<AbortController | null>(null);
   const fetchReport = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     if (groupBy === "selected" && selectedIds.length === 0) {
       setGroups([]);
       setTotal(0);
@@ -119,9 +124,11 @@ export default function MedicalDocumentReports({
       }
 
       const res = await fetch(
-        `/api/medical-documents/reports?${params.toString()}`
+        `/api/medical-documents/reports?${params.toString()}`,
+        { cache: "no-store", signal: controller.signal }
       );
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted) return;
       if (!res.ok) {
         throw new Error(data.error || "تهیه گزارش اسناد با خطا مواجه شد.");
       }
@@ -140,9 +147,10 @@ export default function MedicalDocumentReports({
       setTotal(nextTotal);
       setGeneratedAt(data.generatedAt || new Date().toISOString());
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : "خطا در بارگذاری گزارش");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [
     groupBy,
@@ -157,6 +165,7 @@ export default function MedicalDocumentReports({
 
   useEffect(() => {
     fetchReport();
+    return () => request.current?.abort();
   }, [fetchReport]);
 
   const allReportDocIds = Array.from(
@@ -166,13 +175,46 @@ export default function MedicalDocumentReports({
   const activeGroupLabel =
     GROUP_OPTIONS.find((g) => g.value === groupBy)?.label || "";
 
+  function pdfBlocks() {
+    const filters = groupBy === "selected" ? [] : [
+      docDateFrom && "از " + formatJalaliDate(docDateFrom),
+      docDateTo && "تا " + formatJalaliDate(docDateTo),
+      status && STATUS_META[status]?.label,
+      references.types.find(t => t.id === typeId)?.name,
+      references.doctors.find(d => d.id === doctorId)?.name,
+      references.centers.find(c => c.id === centerId)?.name,
+    ];
+    const blocks = [{
+      text: [activeGroupLabel, toPersianDigits(total) + " سند", formatJalaliDateTime(generatedAt), ...filters].filter(Boolean).join("  •  "),
+      heading: false,
+    }];
+    for (const group of groups) {
+      blocks.push({ heading: true, text: group.label + "  •  " + toPersianDigits(group.count) + " سند" });
+      for (const doc of group.documents) {
+        const parts = extractBodyParts(doc).map(p => p.name).join("، ");
+        const attachments = doc.attachmentCount ?? doc._count?.attachments ?? doc.attachments?.length ?? 0;
+        blocks.push({ heading: true, text: [
+          "ثبت " + toPersianDigits(doc.registrationNumber), doc.documentType?.name || "سند پزشکی",
+          parts, formatJalaliDate(doc.documentDate), STATUS_META[doc.status]?.label,
+        ].filter(Boolean).join("  •  ") });
+        blocks.push({ heading: false, text: [
+          doc.doctor?.name, doc.medicalCenter?.name, toPersianDigits(attachments) + " پیوست",
+          doc.hasCd && "CD", doc.hasFilm && "کلیشه", doc.hasPrintedReport && "گزارش چاپی",
+        ].filter(Boolean).join("  •  ") });
+        if (doc.description) blocks.push({ heading: false, text: doc.description });
+        if (includeTextInPrint && doc.extractedText) blocks.push({ heading: false, text: doc.extractedText });
+      }
+    }
+    return blocks;
+  }
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0 [overflow-wrap:anywhere]">
       {/* Interactive Report Controls (hidden in print) */}
       <div className="no-print rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-4">
         {/* Grouping Pills */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          <div className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-1">
             {GROUP_OPTIONS.map((opt) => {
               const active = groupBy === opt.value;
               return (
@@ -197,7 +239,7 @@ export default function MedicalDocumentReports({
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() =>
@@ -219,12 +261,14 @@ export default function MedicalDocumentReports({
             <button
               type="button"
               onClick={() => window.print()}
-              disabled={total === 0}
+              disabled={total === 0 || loading || !!error}
               className="min-h-11 inline-flex items-center gap-1.5 px-4 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-40 text-white text-xs font-bold transition"
             >
               <Printer className="w-4 h-4" />
-              چاپ / ذخیره PDF فارسی
+              چاپ
             </button>
+            <ReportPdfButton roles={["ADMIN", "VIEWER"]} title="گزارش خلاصه اسناد پزشکی" file="care-medical-documents.pdf"
+              disabled={loading || !!error || total === 0} blocks={pdfBlocks} />
           </div>
         </div>
 
@@ -306,7 +350,7 @@ export default function MedicalDocumentReports({
               onChange={(e) => setIncludeTextInPrint(e.target.checked)}
               className="w-4 h-4 accent-emerald-600"
             />
-            نمایش متن گزارش / ترجمه در خروجی چاپ
+            نمایش متن گزارش / ترجمه در چاپ و PDF
           </label>
 
           {allReportDocIds.length > 0 && (
@@ -343,7 +387,7 @@ export default function MedicalDocumentReports({
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-1">
               سامانه مراقبت در منزل • تعداد کل اسناد:{" "}
               <strong>{toPersianDigits(total)}</strong> سند
-              {(docDateFrom || docDateTo) && (
+              {groupBy !== "selected" && (docDateFrom || docDateTo) && (
                 <span>
                   {" "}
                   • بازه:{" "}

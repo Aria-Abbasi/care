@@ -17,6 +17,8 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const summary = await buildDvtSummary({
       range: searchParams.get("range"),
+      legSide: searchParams.get("legSide"),
+      status: searchParams.get("status"),
       from: searchParams.get("from"),
       to: searchParams.get("to"),
     });

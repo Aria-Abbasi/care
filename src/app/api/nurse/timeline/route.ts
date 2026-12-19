@@ -1,9 +1,10 @@
+import { occurrencesForDay } from "@/lib/occurrences";
 import { displayMeal } from "@/lib/mealEngine";
 import { listTimers } from "@/lib/timers";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
-import { tehranMoment, isScheduleActiveOnDay } from "@/lib/jalali";
+import { tehranMoment } from "@/lib/jalali";
 
 // A completion log may only be attached to an occurrence within this window.
 const MAX_MATCH_MINUTES = 90;
@@ -20,12 +21,12 @@ export async function GET(request: NextRequest) {
     const endOfDay = tehranNow.clone().endOf("day").toDate();
 
     // Fetch active schedules
-    const schedules = await prisma.schedule.findMany({
+    const schedules = (await prisma.schedule.findMany({
       where: { isActive: true },
       include: {
         medication: {
           select: {
-            boxNumber: true,
+            isActive: true, boxNumber: true,
             instructions: true,
             timeConstraints: true,
             stockCount: true,
@@ -34,13 +35,13 @@ export async function GET(request: NextRequest) {
         },
         prescription: {
           select: {
-            doctorName: true,
+            isActive: true, medicationId: true, doctorName: true,
             notes: true,
           },
         },
       },
       orderBy: { targetTime: "asc" },
-    });
+    })).filter(s => (!s.medicationId || s.medication?.isActive) && (!s.prescription || (s.prescription.isActive && s.prescription.medicationId === s.medicationId)));
 
     // Fetch meal reference slots for dynamic meal-relative timings
     const mealSlots = await prisma.mealTimeSlot.findMany({
@@ -91,84 +92,10 @@ export async function GET(request: NextRequest) {
     const usedLogIds = new Set<string>();
 
     for (const s of schedules) {
-      // 0. Check days of week
-      if (!isScheduleActiveOnDay(s.daysOfWeek)) {
-        continue; // Not active today
-      }
-
-      // 1. Check end date
-      if (s.endDate && new Date(s.endDate).getTime() < startOfDay.getTime()) {
-        continue; // Expired
-      }
-
-      // 2. Check start date
-      const scheduleStart = s.startDate ? new Date(s.startDate) : startOfDay;
-      if (scheduleStart.getTime() > endOfDay.getTime()) {
-        continue; // Future task, hasn't started yet
-      }
-
       const unit = s.intervalUnit || "DAYS";
-      const val = s.intervalValue || 1;
       const meal = displayMeal(s, mealSlots);
-      const targetTime = meal?.targetTime ?? s.targetTime;
       const mealRelativeLabel = meal?.label ?? null;
-
-      let occurrencesToday: string[] = [];
-
-      if (unit === "ONCE") {
-        if (scheduleStart.getTime() >= startOfDay.getTime() && scheduleStart.getTime() <= endOfDay.getTime()) {
-          occurrencesToday.push(targetTime);
-        }
-      } else if (unit === "HOURS") {
-        // Sub-daily intervals (e.g. every 4, 6, 8, 12 hours). Occurrences are
-        // anchored to the schedule's own targetTime (08:00 + 6h ->
-        // 02:00/08:00/14:00/20:00) instead of restarting at midnight and
-        // dropping the target minutes.
-        const [baseH, baseM] = targetTime.split(":").map(Number);
-        const intervalHours = Math.max(1, Math.round(Number(val) || 1));
-        const stepMinutes = intervalHours * 60;
-        const baseMinutes = (baseH || 0) * 60 + (baseM || 0);
-        const elapsedDays = Math.round((startOfDay.getTime() - tehranMoment(scheduleStart).startOf("day").valueOf()) / 86400000);
-        const firstMinutes = (((baseMinutes - 1440 * elapsedDays) % stepMinutes) + stepMinutes) % stepMinutes;
-        for (let mins = firstMinutes; mins < 1440; mins += stepMinutes) {
-          occurrencesToday.push(
-            `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`
-          );
-        }
-      } else if (unit === "DAYS") {
-        if (val === 1) {
-          occurrencesToday.push(targetTime);
-        } else {
-          const startDayEpoch = tehranMoment(scheduleStart).startOf("day").valueOf();
-          const todayEpoch = startOfDay.getTime();
-          const diffDays = Math.round((todayEpoch - startDayEpoch) / 86400000);
-          if (diffDays >= 0 && diffDays % val === 0) {
-            occurrencesToday.push(targetTime);
-          }
-        }
-      } else if (unit === "WEEKS") {
-        const startDayEpoch = tehranMoment(scheduleStart).startOf("day").valueOf();
-        const todayEpoch = startOfDay.getTime();
-        const diffDays = Math.round((todayEpoch - startDayEpoch) / 86400000);
-        if (diffDays >= 0 && diffDays % 7 === 0 && Math.floor(diffDays / 7) % val === 0) {
-          occurrencesToday.push(targetTime);
-        }
-      } else {
-        occurrencesToday.push(targetTime);
-      }
-
-      // Filter occurrences today by exact startDate and endDate timestamp
-      const validOccurrences = occurrencesToday.filter((timeStr) => {
-        const [occH, occM] = timeStr.split(":").map(Number);
-        const occurrenceDate = tehranNow.clone().hour(occH || 0).minute(occM || 0).second(0).millisecond(0).toDate();
-        if (s.startDate && occurrenceDate.getTime() < new Date(s.startDate).getTime()) {
-          return false;
-        }
-        if (s.endDate && occurrenceDate.getTime() > new Date(s.endDate).getTime()) {
-          return false;
-        }
-        return true;
-      });
+      const validOccurrences = occurrencesForDay(s, meal?.targetTime ?? s.targetTime, tehranNow.toDate());
 
       const isDvtSchedule =
         s.vitalType === "dvt_care" ||
@@ -232,7 +159,7 @@ export async function GET(request: NextRequest) {
           if (matchedOccurrences.has(occ.index)) continue;
           const exactLog = availableLogs.find(
             (tl) =>
-              (tl.occurrenceTime === occ.timeStr || (meal && unit !== "HOURS" && !!tl.occurrenceTime)) &&
+              (tl.occurrenceTime === occ.timeStr || ((meal || s.medicationId) && unit !== "HOURS")) &&
               matchesLeg(tl, occ.legSlot) &&
               !exactMatchedLogIds.has(tl.id) &&
               !matchedLogsInSchedule.has(tl.id)

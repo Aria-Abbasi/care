@@ -49,3 +49,7 @@ public/uploads/*
 *.db-wal
 *.db-shm
 *.db-journal
+
+__pycache__/
+*.pyc
+**/.care-backups/

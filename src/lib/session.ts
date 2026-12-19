@@ -1,4 +1,5 @@
-import { SignJWT, jwtVerify } from "jose";
+import { SignJWT } from "jose/jwt/sign";
+import { jwtVerify } from "jose/jwt/verify";
 
 // This module is also imported by Edge middleware. Keep Prisma in auth.ts.
 export interface AuthUser {

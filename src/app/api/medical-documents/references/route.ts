@@ -49,7 +49,7 @@ export async function GET(request: NextRequest) {
     prisma.bodyPart.findMany({
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
       include: {
-        _count: { select: { documents: true } },
+        _count: { select: { documents: { where: { document: { deletedAt: null } } } } },
       },
     }),
     prisma.doctor.findMany({
