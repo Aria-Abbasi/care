@@ -8,7 +8,7 @@ import { formatJalaliDate, formatJalaliTime, toPersianDigits as fa } from "@/lib
 import { activityLabels, performancePageSize, type PerformanceData } from "@/lib/performance";
 
 const periods = {today:"امروز",yesterday:"دیروز","7d":"۷ روز","30d":"۳۰ روز",day:"روز مشخص",custom:"بازه دلخواه",all:"کل دوره"};
-const initial = {range:"today",from:"",to:"",kinds:[] as string[],actor:"",q:""};
+const initial = {range:"today",from:"",to:"",kinds:[] as string[],actor:"",q:"",drug:"",title:"",mode:"",photo:false,note:false,value:false,off:false};
 const field = "block w-full h-11 mt-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 px-3 text-sm font-medium";
 const button = "inline-flex items-center justify-center gap-1.5 min-h-11 px-3 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40";
 const tones:Record<string,string> = {
@@ -24,11 +24,12 @@ const tones:Record<string,string> = {
 
 export default function Performance() {
   const [filters,setFilters]=useState(initial);
+  const [showEmpty,setShowEmpty]=useState(false);
   const [page,setPage]=useState(1);
   const [revision,refresh]=useState(0);
   const [data,setData]=useState<PerformanceData|null>(null);
   const [state,setState]=useState("loading");
-  const {range,from,to,kinds,actor,q}=filters;
+  const {range,from,to,kinds,actor,q,drug,title,mode,photo,note,value,off}=filters;
   const pickDay=range==="day", custom=range==="custom";
   const incomplete=(pickDay&&!from)||(custom&&(!from||!to||from>to));
   const update=(patch:Partial<typeof initial>)=>{
@@ -56,7 +57,8 @@ export default function Performance() {
   useEffect(()=>{
     if(incomplete) return;
     const controller=new AbortController();
-    const query=new URLSearchParams({range:pickDay?"custom":range,actor,page:String(page)});
+    const query=new URLSearchParams({range:pickDay?"custom":range,actor,drug,mode,page:String(page)});
+    for (const [key,on] of Object.entries({photo,note,value,off})) if(on) query.set(key,"1");
     for (const kind of kinds) query.append("kind",kind);
     if(custom||pickDay) {query.set("from",from);query.set("to",pickDay?from:to);}
     setState("loading");
@@ -64,9 +66,9 @@ export default function Performance() {
       try {
         // Free text may contain clinical information. Keep it out of URL logs.
         const res=await fetch("/api/admin/performance?"+query,{cache:"no-store",signal:controller.signal,
-          headers:{"X-Activity-Search":encodeURIComponent(q.trim())}});
+          headers:{"X-Activity-Title":encodeURIComponent(title),"X-Activity-Search":encodeURIComponent(q.trim())}});
         if(res.status===401||res.status===403) {
-          if(!controller.signal.aborted) setState("forbidden");
+          if(!controller.signal.aborted) {setData(null);setState("forbidden");}
           return;
         }
         if(!res.ok) throw new Error();
@@ -78,8 +80,9 @@ export default function Performance() {
       } catch {if(!controller.signal.aborted)setState("error");}
     },q?280:0);
     return ()=>{clearTimeout(timer);controller.abort();};
-  },[range,from,to,kinds,actor,q,custom,pickDay,incomplete,page,revision]);
+  },[range,from,to,kinds,actor,q,drug,title,mode,photo,note,value,off,custom,pickDay,incomplete,page,revision]);
   const pages=Math.max(1,Math.ceil((data?.total||0)/performancePageSize));
+  const categoryTotal=Object.values(data?.counts??{}).reduce((sum,n)=>sum+n,0);
   const ready=!incomplete && state==="ready" && data;
   return <div className="space-y-5 text-slate-900 dark:text-slate-100">
     <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -106,8 +109,15 @@ export default function Performance() {
             {kinds.length ? fa(kinds.length)+" دسته انتخاب شده" : "می‌توانید چند دسته را انتخاب کنید"}
           </span>
         </legend>
+        <label className="mb-2 inline-flex items-center gap-2 text-xs cursor-pointer">
+          <input type="checkbox" className="accent-emerald-700 size-4" checked={showEmpty} onChange={e=>setShowEmpty(e.target.checked)}/>
+          نمایش دسته‌های بدون ثبت
+        </label>
         <div className="flex flex-wrap gap-1.5">
           {[["","همه دسته‌ها"], ...Object.entries(activityLabels)].map(([key,label])=>{
+            if(key==="weight"||key==="mobility") return null;
+            const count=key ? data?.counts[key]??0 : categoryTotal;
+            if(key && !showEmpty && !count && !kinds.includes(key)) return null;
             const selected = key ? kinds.includes(key) : !kinds.length;
             return <button type="button" key={key} aria-pressed={selected}
               onClick={()=>toggleKind(key)}
@@ -115,18 +125,39 @@ export default function Performance() {
                 (selected ? "border-emerald-700 bg-emerald-700 text-white" :
                   "border-slate-200 hover:border-emerald-500 dark:border-slate-700 dark:hover:border-emerald-400")}>
               {selected && <Check size={14} aria-hidden/>}{label}
+              <span className={"rounded-full px-1.5 text-[11px] tabular-nums "+(selected?"bg-white/20":"bg-black/10 dark:bg-white/10")}>{ready?fa(count):"…"}</span>
             </button>;
           })}
         </div>
       </fieldset>
-      <div className="grid sm:grid-cols-2 lg:grid-cols-[1fr_1.5fr_auto] gap-3 items-end text-xs font-bold">
+      <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs font-bold [&>label]:min-w-0">
         <label>ثبت‌کننده<select className={field} value={actor} onChange={e=>update({actor:e.target.value})}>
           <option value="">همه کاربران</option>
           {data?.users.map(u=><option key={u.id} value={u.id}>{u.fullName}</option>)}
         </select></label>
+        <label>نوع ثبت<select className={field} value={mode} onChange={e=>update({mode:e.target.value})}>
+          <option value="">همه ثبت‌ها</option><option value="scheduled">زمان‌بندی‌شده</option><option value="adhoc">موردی</option>
+        </select></label>
+        <label>نام دارو<select className={field} value={drug} onChange={e=>update({drug:e.target.value})}>
+          <option value="">بدون محدودیت دارو</option>
+          {data?.medications.map(m=><option key={m.id} value={m.id}>{[m.nameFa,m.dosage].filter(Boolean).join(" · ")}</option>)}
+        </select></label>
+        <label>عنوان فعالیت<select className={field} value={title} onChange={e=>update({title:e.target.value})}>
+          <option value="">همه عنوان‌ها</option>
+          {title&&!data?.titles.includes(title)&&<option value={title}>{title}</option>}
+          {data?.titles.map(t=><option key={t} value={t}>{t}</option>)}
+        </select></label>
+      </div>
+      <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs font-bold">
+        {([["photo","دارای عکس"],["note","دارای توضیحات"],["value","دارای مقدار عددی"],["off","خارج از ساعت مقرر"]] as const).map(([key,label])=>
+          <label key={key} className="inline-flex min-h-11 items-center gap-2 cursor-pointer">
+            <input type="checkbox" className="accent-emerald-700 size-4" checked={filters[key]} onChange={e=>update({[key]:e.target.checked})}/>{label}
+          </label>)}
+      </div>
+      <div className="grid sm:grid-cols-[1fr_auto] gap-3 items-end text-xs font-bold">
         <label className="relative">جست‌وجو<Search size={17} className="absolute right-3 bottom-3 text-slate-400"/>
           <input type="search" value={q} maxLength={120} onChange={e=>update({q:e.target.value})} placeholder="عنوان فعالیت یا توضیحات" className={field+" pr-10"}/></label>
-        <button className={button+" text-emerald-700 dark:text-emerald-300"} onClick={()=>update(initial)}>پاک کردن فیلترها</button>
+        <button className={button+" text-emerald-700 dark:text-emerald-300"} onClick={()=>{setShowEmpty(false);update(initial)}}>پاک کردن فیلترها</button>
       </div>
     </section>
     <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden">
@@ -146,6 +177,7 @@ export default function Performance() {
               <td className="text-xs font-bold tabular-nums"><span dir="ltr">{formatJalaliDate(r.at)}</span><span className="block mt-1 text-slate-500 dark:text-slate-400">{formatJalaliTime(r.at)}</span></td>
               <td className="font-bold text-xs break-words [overflow-wrap:anywhere]">{r.actor}</td>
               <td className="col-span-2 min-w-0"><span className={"inline-block text-[11px] font-bold rounded-lg px-2 py-1 "+(tones[r.kind]||"bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200")}>{activityLabels[r.kind]}</span>
+                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{r.scheduled?"زمان‌بندی‌شده":"موردی"}{r.hasPhoto?" · دارای عکس":""}{r.offSchedule?" · خارج از ساعت مقرر":""}</div>
                 {r.title!==activityLabels[r.kind]&&<p className="mt-1 text-sm font-bold break-words [overflow-wrap:anywhere]">{r.title}</p>}</td>
               <td className="col-span-2 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs leading-6 text-slate-600 dark:text-slate-300">{r.note||"—"}</td>
               <td className="text-xs text-emerald-700 dark:text-emerald-300 font-bold break-words [overflow-wrap:anywhere]"><span className="lg:hidden">نتیجه · </span>{r.result}</td>

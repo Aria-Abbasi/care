@@ -14,6 +14,10 @@ const OUT_OF_STOCK_MESSAGE = "موجودی این دارو صفر است — ا�
 class Conflict extends Error { constructor(message: string, readonly status = 409) { super(message); } }
 
 export async function POST(request: NextRequest) {
+  const mealRetry: {
+    occurrenceKey: string | null;
+    payload: { notes: string | null; status: string; taskTitle: string } | null;
+  } = { occurrenceKey: null, payload: null };
   try {
     const user = await getUserFromRequest(request);
     if (!user) {
@@ -90,6 +94,20 @@ export async function POST(request: NextRequest) {
           throw new Conflict("داروی قالب را تأیید کنید و دوباره ثبت کنید.");
         let cleanOccurrenceTime = rawOccurrenceTime || null;
         let occurrenceKey: string | null = null;
+        // Retry of one open meal form is distinct from a new intentional entry.
+        if (template?.category === "meal" && body.mealRequest != null) {
+          if (typeof body.mealRequest !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.mealRequest))
+            throw new Conflict("شناسه ثبت غذا معتبر نیست.", 400);
+          occurrenceKey = JSON.stringify(["meal",user.id,template.id,body.mealRequest.toLowerCase()]);
+          mealRetry.occurrenceKey = occurrenceKey;
+          mealRetry.payload = { notes: notes || null, status, taskTitle: finalTitle };
+          const previous = await tx.taskLog.findUnique({where:{occurrenceKey}});
+          if (previous) {
+            if (previous.notes !== mealRetry.payload.notes || previous.status !== status || previous.taskTitle !== finalTitle)
+              throw new Conflict("این گزارش قبلاً ثبت شده است. برای تغییر از ویرایش استفاده کنید.");
+            return previous;
+          }
+        }
         if (schedule) {
           const occurrence = await claimScheduledOccurrence(tx, schedule, cleanOccurrenceTime, completedAt);
           cleanOccurrenceTime = occurrence.time;
@@ -144,6 +162,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true, log });
   } catch (error) {
     if (error instanceof Conflict || error instanceof OccurrenceConflict) return NextResponse.json({error:error.message},{status:error.status});
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && mealRetry.occurrenceKey && mealRetry.payload) {
+      const previous = await prisma.taskLog.findUnique({ where: { occurrenceKey: mealRetry.occurrenceKey } });
+      if (previous) {
+        if (previous.notes !== mealRetry.payload.notes || previous.status !== mealRetry.payload.status || previous.taskTitle !== mealRetry.payload.taskTitle)
+          return NextResponse.json({ error: "این گزارش قبلاً ثبت شده است. برای تغییر از ویرایش استفاده کنید." }, { status: 409 });
+        return NextResponse.json({ success: true, log: previous });
+      }
+    }
     if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002","P2034"].includes(error.code))
       return NextResponse.json({error:"ثبت هم‌زمان انجام شد. فهرست را به‌روز کنید."},{status:409});
     console.error("Task completion failed");

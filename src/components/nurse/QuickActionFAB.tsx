@@ -56,6 +56,7 @@ export default function QuickActionFAB({
   onCloseAction,
 }: QuickActionFABProps) {
   const [activeModal, setActiveModal] = useState<QuickModalType>(null);
+  const mealRequest = useRef<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -222,6 +223,7 @@ export default function QuickActionFAB({
   }
 
   function resetForm() {
+    mealRequest.current = null;
     setKeypadValue("");
     setSelectedTag("");
     setBpSys("");
@@ -531,6 +533,7 @@ export default function QuickActionFAB({
     const vital = getAdhocVitalType(suggestion.vitalType);
     const category = normalizeAdhocCategory(suggestion.category);
 
+    mealRequest.current = category === "meal" ? crypto.randomUUID() : null;
     setSelectedAdhocSuggestion(suggestion);
     setAdhocTitle(suggestion.title);
     setAdhocCategory(category);
@@ -603,6 +606,7 @@ export default function QuickActionFAB({
         body: JSON.stringify({
           taskTitle: title,
           isAdHoc: true,
+          mealRequest: isFreeAction ? undefined : mealRequest.current ?? undefined,
           category: normalizeAdhocCategory(adhocCategory),
           notes: adhocNotes.trim() || undefined,
           medicationId: adhocMedicationId || selectedAdhocSuggestion?.medicationId || undefined,

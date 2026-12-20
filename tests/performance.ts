@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import { prisma } from "../src/lib/prisma";
 import { signToken } from "../src/lib/session";
+import { POST as complete } from "../src/app/api/nurse/tasks/complete/route";
 import { GET } from "../src/app/api/admin/performance/route";
 import { PUT,POST } from "../src/app/api/admin/users/route";
 import { performancePageSize, type PerformanceData } from "../src/lib/performance";
@@ -13,9 +14,9 @@ async function main(){
     return {...user,token:await signToken({...user,role},user.updatedAt)};
   };
   const admin=await makeUser("ADMIN"), nurse=await makeUser("NURSE"), viewer=await makeUser("VIEWER");
-  function req(query="",token=admin.token,q="",body?:object){
+  function req(query="",token=admin.token,q="",body?:object,title=""){
     return new NextRequest("http://localhost/api/admin/performance?"+query,{
-      headers:{cookie:"care_token="+token,"x-activity-search":encodeURIComponent(q)},
+      headers:{"x-activity-title":encodeURIComponent(title),cookie:"care_token="+token,"x-activity-search":encodeURIComponent(q)},
       ...(body?{method:"PUT",body:JSON.stringify(body)}:{})
     });
   }
@@ -124,6 +125,87 @@ async function main(){
   await prisma.vitalLog.create({data:{nurseId,type:"urine_output",valueNum:250,recordedAt:sameTs}});
   await prisma.vitalLog.create({data:{nurseId,type:"urine_output",valueNum:300,recordedAt:sameTs}});
   assert.equal((await read("range=all&kind=urine_output")).total, 2);
+
+  // Clinical categories come from the saved source even if titles are misleading.
+  const meal=await prisma.schedule.create({data:{category:"meal",title:"ثبت نیجه غدا",targetTime:"08:00",itemType:"routine_task"}});
+  const care=await prisma.adhocSuggestion.create({data:{category:"routine",title:"مراقبت"}});
+  const food=await prisma.taskLog.create({data:{nurseId,scheduleId:meal.id,taskTitle:meal.title}});
+  await prisma.clinicalNote.create({data:{taskLogId:food.id,nurseId,category:"meal",noteText:"کامل"}});
+  await prisma.taskLog.create({data:{nurseId,templateId:care.id,taskTitle:"غذا"}});
+  const filtered=await read("range=all&kind=food_log&mode=scheduled&note=1","کامل");
+  assert.equal(filtered.total,1);
+  assert.equal(filtered.rows[0].title,"ثبت نتیجه غذا");
+  assert.equal(filtered.rows[0].note,"کامل");
+  assert.equal(filtered.counts.food_log,1);
+  const exact=await GET(req("range=all",admin.token,"",undefined,"ثبت نتیجه غذا"));
+  assert.equal((await exact.json()).total,1);
+  const routine=await read("range=all&kind=routine");
+  assert.equal(routine.total,1);
+  assert.equal(routine.counts.food_log,1);
+  assert.equal((await read("range=all&mode=adhoc&kind=food_log")).total,0);
+  assert.equal((await read("range=all&value=1&kind=water_intake")).total,1);
+  assert.equal((await read("range=all&drug="+med.id)).total,3);
+  await prisma.taskLog.create({data:{nurseId,taskTitle:"تأخیر",isOffSchedule:true,scheduleId:meal.id}});
+  assert.equal((await read("range=all&off=1")).total,1);
+  const pic=await prisma.clinicalNote.create({data:{nurseId,taskLogId:dvtTask.id,category:"dvt_leg",photoUrl:"/test",noteText:"شرح تصویر"}});
+  const photos=await read("range=all&photo=1&kind=dvt_timer");
+  assert.equal(photos.total,1);
+  assert.equal(photos.rows[0].hasPhoto,true);
+  assert.equal(photos.rows[0].note,"شرح تصویر");
+  await prisma.clinicalNote.update({where:{id:pic.id},data:{deletedAt:new Date()}});
+  assert.equal((await read("range=all&photo=1")).total,0);
+
+  const mealTemplate=await prisma.adhocSuggestion.create({data:{title:"نتیجه غذا",category:"meal",requiresNote:true}});
+  const submitMeal=(notes:string,key:string,token=nurse.token)=>complete(new NextRequest("http://localhost/api/nurse/tasks/complete",{
+    method:"POST", headers:{cookie:"care_token="+token},
+    body:JSON.stringify({isAdHoc:true,category:"meal",templateId:mealTemplate.id,taskTitle:mealTemplate.title,mealRequest:key,notes})
+  }));
+  const key=crypto.randomUUID();
+  assert.equal((await submitMeal("ناهار","-".repeat(36))).status,400,"Malformed non-UUID mealRequest must be rejected");
+  assert.equal((await submitMeal("ناهار",key)).status,200);
+  assert.equal((await submitMeal("ناهار",key.toUpperCase())).status,200,"Case-insensitive UUID retry must be idempotent");
+  assert.equal((await submitMeal("تغییر",key)).status,409);
+  const one=await read("range=all&mode=adhoc&kind=food_log");
+  assert.equal(one.total,1);
+  assert.equal(one.rows[0].note,"ناهار");
+  const raceKey=crypto.randomUUID();
+  const raceRes=await Promise.all([submitMeal("شام",raceKey),submitMeal("شام",raceKey)]);
+  assert.deepEqual(raceRes.map(r=>r.status),[200,200],"Simultaneous identical meal retries must both succeed without duplicating");
+  const raceConflictKey=crypto.randomUUID();
+  const raceConflict=await Promise.all([submitMeal("صبحانه الف",raceConflictKey),submitMeal("صبحانه ب",raceConflictKey)]);
+  assert.deepEqual(raceConflict.map(r=>r.status).sort(),[200,409],"Simultaneous conflicting mealRequest must reject the second");
+  assert.equal((await submitMeal("ناهار",key,admin.token)).status,200,"Different user with same mealRequest UUID creates separate entry");
+  assert.equal((await submitMeal("ناهار",crypto.randomUUID())).status,200);
+  assert.equal((await read("range=all&mode=adhoc&kind=food_log")).total,5);
+  assert.equal((await read("range=all&kind=note","ناهار")).total,0);
+
+  // Undo compatibility: deleting a meal log frees its occurrenceKey for resubmission.
+  const undoKey=crypto.randomUUID();
+  const firstUndo=await (await submitMeal("میان‌وعده",undoKey)).json();
+  await prisma.clinicalNote.deleteMany({where:{taskLogId:firstUndo.log.id}});
+  await prisma.taskLog.delete({where:{id:firstUndo.log.id}});
+  assert.equal((await submitMeal("میان‌وعده",undoKey)).status,200,"Resubmission after undo must succeed");
+
+  // Regression: auto-generated vital summaries and note placeholders must not count as human notes.
+  const legacySugar=await prisma.taskLog.create({data:{nurseId,taskTitle:"قند قدیمی",notes:"قند خون: 110 mg/dL (fasting)"}});
+  await prisma.vitalLog.create({data:{nurseId,type:"blood_sugar",valueNum:110,mealTag:"fasting",extraData:JSON.stringify({taskLogId:legacySugar.id})}});
+  const legacySugarWithNote=await prisma.taskLog.create({data:{nurseId,taskTitle:"قند با توضیح",notes:"قند خون: 145 mg/dL (2h_lunch) - قبل از پیاده‌روی"}});
+  await prisma.vitalLog.create({data:{nurseId,type:"blood_sugar",valueNum:145,mealTag:"2h_lunch",extraData:JSON.stringify({taskLogId:legacySugarWithNote.id})}});
+  const placeholderNote=await prisma.taskLog.create({data:{nurseId,taskTitle:"یادداشت خالی",notes:"یادداشت بالینی"}});
+  await prisma.clinicalNote.create({data:{nurseId,taskLogId:placeholderNote.id,category:"general",noteText:"یادداشت بالینی"}});
+  const autoNotesSugar=await read("range=all&kind=blood_sugar&note=1");
+  assert.equal(autoNotesSugar.total,2,"Only genuine human notes on blood_sugar should match note=1");
+  assert(autoNotesSugar.rows.some(r=>r.note==="قبل از پیاده‌روی"));
+  assert.equal((await read("range=all&note=1","یادداشت خالی")).total,0,"Placeholder 'یادداشت بالینی' must not count as human note");
+
+  // Regression: legacy photo linked only via TaskLog.timerId (no DvtSession) still matches photo=1.
+  const orphanTimerTask=await prisma.taskLog.create({data:{nurseId,taskTitle:"DVT قدیمی",timerId:"tmr-orphan-photo",status:"DONE"}});
+  await prisma.clinicalNote.create({data:{nurseId,timerId:"tmr-orphan-photo",category:"dvt_leg",photoUrl:"/orphan",noteText:"ثبت تصویر"}});
+  const orphanPhotos=await read("range=all&photo=1&kind=dvt_timer");
+  assert.equal(orphanPhotos.total,1,"Photo linked via TaskLog.timerId without DvtSession must appear");
+  assert.equal(orphanPhotos.rows[0].note,"","Default 'ثبت تصویر' must not count as human note");
+  assert.equal((await read("range=all&photo=1&note=1&kind=dvt_timer")).total,0);
+  await prisma.taskLog.delete({where:{id:orphanTimerTask.id}});
 
   // 7) High-volume query timing check (5000 TaskLogs + extra vitals)
   const bulk = Array.from({length:5000},(_,i)=>({nurseId,taskTitle:"فعالیت حجم بالا "+i,completedAt:new Date(at.getTime()-i*60000),status:"DONE"}));
