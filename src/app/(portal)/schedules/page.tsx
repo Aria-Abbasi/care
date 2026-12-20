@@ -1152,7 +1152,7 @@ export default function AdminSchedulesPage() {
   const inactiveCount = schedules.filter((s) => s.status === "INACTIVE").length;
 
   return (
-    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
+    <div className="min-w-0 w-full space-y-6">
       {/* Toast Notification */}
       {toastMessage && (
         <div role="status" className="fixed top-20 left-1/2 -translate-x-1/2 z-[150] px-5 py-3 rounded-2xl bg-emerald-900/90 backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-center gap-2 border border-emerald-500/40">

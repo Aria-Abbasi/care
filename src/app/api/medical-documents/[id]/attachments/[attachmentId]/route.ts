@@ -6,7 +6,7 @@ import { cleanOptionalString, requireMedicalDocUser } from "@/lib/medicalDocumen
 type RouteContext = { params: Promise<{ id: string; attachmentId: string }> };
 
 export async function DELETE(request: NextRequest, context: RouteContext) {
-  const { user, error } = await requireMedicalDocUser(request, true);
+  const { user, error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   const { id, attachmentId } = await context.params;

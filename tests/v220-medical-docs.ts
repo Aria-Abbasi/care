@@ -390,15 +390,15 @@ async function run() {
 
   // Verify PNG original bytes untouched AND thumbnail is valid WebP <= 480px
   const dlPngRes = await getAttachmentFile(
-    reqJson(`/api/medical-documents/attachments/${pngAtt.id}/file`, viewer.token),
+    reqJson(`/api/medical-documents/attachments/${pngAtt.id}/file`, admin.token),
     { params: Promise.resolve({ attachmentId: pngAtt.id }) }
   );
-  eq(dlPngRes.status, 200, "VIEWER can download active PNG attachment");
+  eq(dlPngRes.status, 200, "ADMIN can download active PNG attachment");
   const dlPngBytes = Buffer.from(await dlPngRes.arrayBuffer());
   eq(sha256Hex(dlPngBytes), pngHash, "original PNG preserved byte-for-byte despite thumbnail generation");
 
   const thumbRes = await getAttachmentFile(
-    reqJson(`/api/medical-documents/attachments/${pngAtt.id}/file?thumb=1`, viewer.token),
+    reqJson(`/api/medical-documents/attachments/${pngAtt.id}/file?thumb=1`, admin.token),
     { params: Promise.resolve({ attachmentId: pngAtt.id }) }
   );
   eq(thumbRes.status, 200, "PNG thumbnail served with 200");
@@ -607,38 +607,30 @@ async function run() {
   );
   eq(mwApiRes.status, 403, "middleware blocks NURSE on /api/medical-documents with 403");
 
-  // VIEWER -> read-only, internalNotes strictly stripped, trash -> 403, mutations -> 403
-  const viewerListRes = await getDocs(reqJson("/api/medical-documents", viewer.token));
-  eq(viewerListRes.status, 200, "VIEWER GET list -> 200");
-  const viewerListJson = await viewerListRes.json();
-  const viewerCtItem = viewerListJson.documents.find((d: { id: string }) => d.id === ctDoc.id);
-  eq(viewerCtItem.internalNotes, null, "VIEWER list strips internalNotes to null");
-  eq("trashCount" in viewerListJson.stats, false, "VIEWER stats omit trashCount");
-
-  // VIEWER search cannot oracle internalNotes
-  const viewerOracleRes = await getDocs(
-    reqJson("/api/medical-documents?q=SECRET_INTERNAL_NOTE_ONLY_ADMIN_9911", viewer.token)
-  );
-  eq((await viewerOracleRes.json()).documents.length, 0, "VIEWER search cannot match internalNotes");
-
-  // Update internalNotes as ADMIN then confirm VIEWER detail strips both internalNotes & history diff
+  // VIEWER has no access to medical documents, including files and reports.
+  eq((await getDocs(reqJson("/api/medical-documents", viewer.token))).status, 403, "VIEWER GET list -> 403");
+  eq((await getDocs(reqJson("/api/medical-documents?q=SECRET_INTERNAL_NOTE_ONLY_ADMIN_9911", viewer.token))).status, 403, "VIEWER cannot search documents");
   await patchDocById(
     reqJson(`/api/medical-documents/${ctDoc.id}`, admin.token, "PATCH", {
       internalNotes: "UPDATED_TOP_SECRET_8822",
     }),
     { params: Promise.resolve({ id: ctDoc.id }) }
   );
-  const viewerDetailRes = await getDocById(
-    reqJson(`/api/medical-documents/${ctDoc.id}`, viewer.token),
-    { params: Promise.resolve({ id: ctDoc.id }) }
-  );
-  eq(viewerDetailRes.status, 200, "VIEWER GET detail -> 200");
-  const viewerDetailJson = await viewerDetailRes.json();
-  eq(viewerDetailJson.document.internalNotes, null, "VIEWER detail strips internalNotes to null");
-  ok(
-    !JSON.stringify(viewerDetailJson.document.history).includes("UPDATED_TOP_SECRET_8822"),
-    "VIEWER history diffJson does not leak internalNotes"
-  );
+  eq((await getDocById(reqJson(`/api/medical-documents/${ctDoc.id}`, viewer.token), {
+    params: Promise.resolve({ id: ctDoc.id }),
+  })).status, 403, "VIEWER GET detail -> 403");
+  eq((await getAttachmentFile(reqJson(`/api/medical-documents/attachments/${pdfAtt.id}/file`, viewer.token), {
+    params: Promise.resolve({ attachmentId: pdfAtt.id }),
+  })).status, 403, "VIEWER GET file -> 403");
+  eq((await getReports(reqJson("/api/medical-documents/reports", viewer.token))).status, 403, "VIEWER GET reports -> 403");
+  const viewerUi = await middleware(new NextRequest("http://localhost/medical-documents", {
+    headers: { cookie: `care_token=${viewer.token}` },
+  }));
+  eq(viewerUi.status, 307, "middleware redirects VIEWER from documents");
+  ok((viewerUi.headers.get("location") || "").endsWith("/dashboard"), "VIEWER redirected to dashboard");
+  eq((await middleware(new NextRequest("http://localhost/api/medical-documents", {
+    headers: { Authorization: `Bearer ${viewer.token}` },
+  }))).status, 403, "middleware blocks VIEWER documents API");
 
   eq(
     (await getDocs(reqJson("/api/medical-documents?deleted=1", viewer.token))).status,
@@ -695,8 +687,8 @@ async function run() {
   );
   eq(
     (await getReferences(reqJson("/api/medical-documents/references", viewer.token))).status,
-    200,
-    "VIEWER GET references -> 200"
+    403,
+    "VIEWER GET references -> 403"
   );
 
   // 9. Lifecycle: PIN_CHANGED, STATUS_CHANGED, ARCHIVED, RESTORED, SOFT_DELETED, Trash recovery
@@ -761,15 +753,15 @@ async function run() {
   );
   eq(softDelRes.status, 200, "soft-delete succeeds with valid reason");
 
-  // While soft-deleted: VIEWER gets 404, file download gets 404, ADMIN sees it in deleted=1
+  // While soft-deleted: VIEWER gets 403, file download gets 404, ADMIN sees it in deleted=1
   eq(
     (
       await getDocById(reqJson(`/api/medical-documents/${ctDoc.id}`, viewer.token), {
         params: Promise.resolve({ id: ctDoc.id }),
       })
     ).status,
-    404,
-    "VIEWER gets 404 on soft-deleted doc"
+    403,
+    "VIEWER gets 403 on soft-deleted doc"
   );
   eq(
     (
@@ -829,7 +821,7 @@ async function run() {
 
   // 10. Search, normalization, multi-filters, and sorting
   const arabicSearch = await (
-    await getDocs(reqJson(`/api/medical-documents?q=${encodeURIComponent("دكتر كريمي")}`, viewer.token))
+    await getDocs(reqJson(`/api/medical-documents?q=${encodeURIComponent("دكتر كريمي")}`, admin.token))
   ).json();
   ok(
     arabicSearch.documents.some((d: { id: string }) => d.id === ctDoc.id),
@@ -838,7 +830,7 @@ async function run() {
 
   const persianDigitReg = ctDoc.registrationNumber.replace(/\d/g, (d: string) => "۰۱۲۳۴۵۶۷۸۹"[+d]);
   const regSearch = await (
-    await getDocs(reqJson(`/api/medical-documents?regNo=${encodeURIComponent(persianDigitReg)}`, viewer.token))
+    await getDocs(reqJson(`/api/medical-documents?regNo=${encodeURIComponent(persianDigitReg)}`, admin.token))
   ).json();
   eq(regSearch.documents.length, 1, "regNo filter matches Persian-digit registration number");
   eq(regSearch.documents[0].id, ctDoc.id, "regNo filter returned exact CT doc");
@@ -847,7 +839,7 @@ async function run() {
     await getDocs(
       reqJson(
         `/api/medical-documents?hasTranslation=1&q=${encodeURIComponent("intracranial")}`,
-        viewer.token
+        admin.token
       )
     )
   ).json();
@@ -857,7 +849,7 @@ async function run() {
     await getDocs(
       reqJson(
         `/api/medical-documents?typeId=${ctType.id}&doctorId=${doctorKarimi.id}&centerId=${centerDay.id}&bodyPartIds=${earPart.id}&hasCd=1&hasFilm=1&hasAttachments=1&hasExternalUrl=1&pinned=1`,
-        viewer.token
+        admin.token
       )
     )
   ).json();
@@ -902,16 +894,16 @@ async function run() {
   ok(bpGroupKeys.includes("__none__"), "Blood test appears under general/no-body-part group");
 
   const repByType = await (
-    await getReports(reqJson("/api/medical-documents/reports?groupBy=type", viewer.token))
+    await getReports(reqJson("/api/medical-documents/reports?groupBy=type&presentation=true", admin.token))
   ).json();
-  ok(repByType.groups.length >= 2, "VIEWER report groupBy=type returns groups");
+  ok(repByType.groups.length >= 2, "Presentation report groupBy=type returns groups");
   ok(
     repByType.documents.every((d: { internalNotes: unknown }) => d.internalNotes === null),
-    "VIEWER report strips internalNotes"
+    "Presentation report strips internalNotes"
   );
 
   const repByCenter = await (
-    await getReports(reqJson("/api/medical-documents/reports?groupBy=center", viewer.token))
+    await getReports(reqJson("/api/medical-documents/reports?groupBy=center", admin.token))
   ).json();
   ok(
     repByCenter.groups.some((g: { key: string }) => g.key === centerDay.id),

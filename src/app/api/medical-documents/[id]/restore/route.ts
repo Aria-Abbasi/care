@@ -11,7 +11,7 @@ import {
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function POST(request: NextRequest, context: RouteContext) {
-  const { user, error } = await requireMedicalDocUser(request, true);
+  const { user, error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   const { id } = await context.params;

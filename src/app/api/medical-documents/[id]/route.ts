@@ -18,7 +18,7 @@ import {
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(request: NextRequest, context: RouteContext) {
-  const { user, error } = await requireMedicalDocUser(request, false);
+  const { user, error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   const { id } = await context.params;
@@ -43,7 +43,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
 }
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
-  const { user, error } = await requireMedicalDocUser(request, true);
+  const { user, error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   const { id } = await context.params;
@@ -315,7 +315,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 }
 
 export async function DELETE(request: NextRequest, context: RouteContext) {
-  const { user, error } = await requireMedicalDocUser(request, true);
+  const { user, error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   const { id } = await context.params;

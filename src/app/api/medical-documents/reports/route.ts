@@ -31,7 +31,7 @@ function splitCsv(val: string | null): string[] {
 }
 
 export async function GET(request: NextRequest) {
-  const { user, error } = await requireMedicalDocUser(request, false);
+  const { user, error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   const sp = request.nextUrl.searchParams;

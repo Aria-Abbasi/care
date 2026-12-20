@@ -17,7 +17,7 @@ const SECURITY_HEADERS = {
 type RouteContext = { params: Promise<{ attachmentId: string }> };
 
 export async function GET(request: NextRequest, context: RouteContext) {
-  const { error } = await requireMedicalDocUser(request, false);
+  const { error } = await requireMedicalDocUser(request);
   if (error) {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
       error.headers.set(k, v);

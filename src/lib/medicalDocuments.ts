@@ -596,8 +596,7 @@ export type RequireMedicalDocUserResult =
   | { user: null; error: NextResponse };
 
 export async function requireMedicalDocUser(
-  request: NextRequest,
-  requireAdmin = false
+  request: NextRequest
 ): Promise<RequireMedicalDocUserResult> {
   const user = await getUserFromRequest(request);
   if (!user) {
@@ -606,20 +605,11 @@ export async function requireMedicalDocUser(
       error: NextResponse.json({ error: "لطفاً ابتدا وارد حساب کاربری شوید." }, { status: 401 }),
     };
   }
-  if (user.role !== "ADMIN" && user.role !== "VIEWER") {
+  if (user.role !== "ADMIN") {
     return {
       user: null,
       error: NextResponse.json(
-        { error: "دسترسی به اسناد پزشکی برای پرستار مجاز نیست" },
-        { status: 403 }
-      ),
-    };
-  }
-  if (requireAdmin && user.role !== "ADMIN") {
-    return {
-      user: null,
-      error: NextResponse.json(
-        { error: "فقط مدیر اجازه تغییر اسناد پزشکی را دارد" },
+        { error: "دسترسی به اسناد پزشکی فقط برای مدیر مجاز است" },
         { status: 403 }
       ),
     };

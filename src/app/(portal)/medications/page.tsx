@@ -608,7 +608,7 @@ export default function AdminMedicationsPage() {
     : null;
 
   return (
-    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6">
+    <div className="min-w-0 w-full space-y-6">
       {/* Toast */}
       {toastMessage && (
         <div

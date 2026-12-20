@@ -116,9 +116,9 @@ export default function MedicalDocumentsPage() {
         return;
       }
 
-      // Defense-in-depth RBAC: NURSE must NEVER access Medical Documents
-      if (meUser.role === "NURSE") {
-        router.replace("/nurse/timeline");
+      // Defense-in-depth RBAC for administrator-only medical documents
+      if (meUser.role !== "ADMIN") {
+        router.replace(meUser.role === "NURSE" ? "/nurse/timeline" : "/dashboard");
         return;
       }
 
@@ -233,7 +233,7 @@ export default function MedicalDocumentsPage() {
     );
   }
 
-  if (!user || user.role === "NURSE") {
+  if (!user || user.role !== "ADMIN") {
     return null;
   }
 

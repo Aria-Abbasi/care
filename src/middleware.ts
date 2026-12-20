@@ -71,11 +71,11 @@ export async function middleware(request: NextRequest) {
   if (/^\/users(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect("/dashboard");
   if (/^\/backups(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect(home);
   if (/^\/api\/admin\/backups(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return NextResponse.json({error:"Forbidden"},{status:403});
-  // NURSE has zero access to Medical Documents (UI and API)
-  if (/^\/medical-documents(?:\/|$)/.test(pathname) && user.role === "NURSE") {
-    return redirect("/nurse/timeline");
+  // Medical documents and system administration are restricted to administrators.
+  if (/^\/(?:medical-documents|system-health)(?:\/|$)/.test(pathname) && user.role !== "ADMIN") {
+    return redirect(home);
   }
-  if (/^\/api\/medical-documents(?:\/|$)/.test(pathname) && user.role === "NURSE") {
+  if (/^\/api\/medical-documents(?:\/|$)/.test(pathname) && user.role !== "ADMIN") {
     return NextResponse.json({ error: "دسترسی به اسناد پزشکی برای این نقش مجاز نیست." }, { status: 403 });
   }
 

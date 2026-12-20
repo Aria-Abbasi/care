@@ -553,7 +553,7 @@ export default function DvtGalleryCompare({
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-3">
           {items.map((item, idx) => {
             const st = dvtStatusMeta(item.status);
             const isSelected = selectedIds.includes(item.id);
@@ -573,7 +573,7 @@ export default function DvtGalleryCompare({
                     : "border-slate-200 dark:border-slate-800 hover:shadow-lg"
                 }`}
               >
-                <div className="relative h-40 bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div className="relative aspect-[4/3] bg-slate-200 dark:bg-slate-800 overflow-hidden">
                   {failedImages[item.photoUrl!] ? (
                     <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-slate-400">
                       <ImageIcon className="w-6 h-6" />

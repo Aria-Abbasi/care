@@ -16,20 +16,21 @@ async function run() {
     });
     tokens.set(role, await signToken({ ...user, role }, user.updatedAt));
   }
-  function request(query = "", role = "VIEWER") {
+  function request(query = "", role = "ADMIN") {
     return new NextRequest("http://localhost/api/medical-documents?" + query, {
       headers: { authorization: "Bearer " + tokens.get(role) },
     });
   }
-  async function list(query = "", role = "VIEWER") {
+  async function list(query = "", role = "ADMIN") {
     const result = await GET(request(query, role));
     assert.equal(result.status, 200);
     return result.json();
   }
   assert.equal((await GET(request("", "none"))).status, 401);
   assert.equal((await GET(request("", "NURSE"))).status, 403);
-  assert.equal((await GET(request("deleted=true"))).status, 403);
-  assert.equal((await POST(request())).status, 403);
+  assert.equal((await GET(request("deleted=true", "VIEWER"))).status, 403);
+  assert.equal((await GET(request("", "VIEWER"))).status, 403);
+  assert.equal((await POST(request("", "VIEWER"))).status, 403);
 
   await prisma.medicalDocumentType.create({ data: { id: "type", name: "گزارش", slug: "report" } });
   const date = new Date();
@@ -56,12 +57,12 @@ async function run() {
   const first = await list("pageSize=2");
   assert.deepEqual(first.documents.map((doc: {id: string}) => doc.id), ["103", "000"]);
   assert.deepEqual(first.pagination, { page: 1, pageSize: 2, total: 104, totalPages: 52 });
-  assert.deepEqual(first.stats, { total: 104, current: 104, archived: 0, doctor: 0, pinned: 1, withAttachments: 1, withTranslation: 1 });
+  assert.deepEqual(first.stats, { total: 104, current: 104, archived: 0, doctor: 0, pinned: 1, withAttachments: 1, withTranslation: 1, trashCount: 1 });
   assert.equal((await list("pageSize=2&page=2")).documents[0].id, "001");
   assert.equal((await list("pageSize=100&page=2&q=گزارش")).documents.length, 4);
   assert.equal((await list("pageSize=100&page=2&sort=type")).documents.length, 4);
   for (const query of ["q=عکسبرداری", "q=scan", "regNo=۰۱۰۲", "q=مغز", "hasAttachments=true", "hasTranslation=true"]) {
-    const page = await list(query);
+    const page = await list(query + "&presentation=true");
     assert.equal(page.pagination.total, 1, query);
     assert.equal(page.documents[0].id, "102");
     assert.equal(page.documents[0].attachmentCount, 1);
@@ -69,11 +70,11 @@ async function run() {
   }
   assert.equal((await list("hasAttachments=false")).pagination.total, 103);
   assert.equal((await list("q=hidden")).pagination.total, 0);
-  assert.equal((await list("q=sensitive")).pagination.total, 0);
+  assert.equal((await list("q=sensitive&presentation=true")).pagination.total, 0);
   assert.equal((await list("q=sensitive&presentation=true", "ADMIN")).pagination.total, 0);
   assert.equal((await list("q=sensitive", "ADMIN")).pagination.total, 1);
   assert.equal((await list("deleted=true", "ADMIN")).stats.trashCount, 1);
-  const response = await detail(request(), { params: Promise.resolve({ id: "102" }) });
+  const response = await detail(request("presentation=true"), { params: Promise.resolve({ id: "102" }) });
   assert.equal(response.status, 200);
   assert.equal((await response.text()).includes("sensitive"), false);
   console.log("✓ Medical document pagination, search, stats and permissions");

@@ -35,7 +35,8 @@ import {
   formatJalaliDateTime,
   toPersianDigits,
 } from "@/lib/jalali";
-import PdfViewer from "./PdfViewer";
+import dynamic from "next/dynamic";
+const PdfViewer = dynamic(() => import("./PdfViewer"), { ssr: false });
 import {
   attachmentFileUrl,
   DocumentStatus,

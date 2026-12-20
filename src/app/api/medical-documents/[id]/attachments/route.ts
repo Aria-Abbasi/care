@@ -24,7 +24,7 @@ function isFileLike(val: unknown): val is File {
 }
 
 export async function POST(request: NextRequest, context: RouteContext) {
-  const { user, error } = await requireMedicalDocUser(request, true);
+  const { user, error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   const { id } = await context.params;
@@ -211,7 +211,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
 }
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
-  const { user, error } = await requireMedicalDocUser(request, true);
+  const { user, error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   const { id } = await context.params;

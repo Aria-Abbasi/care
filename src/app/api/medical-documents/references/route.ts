@@ -34,7 +34,7 @@ function makeSlug(name: string): string {
 }
 
 export async function GET(request: NextRequest) {
-  const { error } = await requireMedicalDocUser(request, false);
+  const { error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   await ensureInitialMedicalReferences();
@@ -79,7 +79,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const { error } = await requireMedicalDocUser(request, true);
+  const { error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   let body: Record<string, unknown>;
@@ -182,7 +182,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const { error } = await requireMedicalDocUser(request, true);
+  const { error } = await requireMedicalDocUser(request);
   if (error) return error;
 
   let body: Record<string, unknown>;
