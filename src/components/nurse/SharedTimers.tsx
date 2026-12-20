@@ -15,7 +15,7 @@ export interface ActiveTimer {
   emergencyReason: string | null;
   occurrenceTime: string | null;
   taskTitle: string | null;
-  legSide: "left" | "right";
+  legSide: "left" | "right" | "unknown";
   photoUrl: string | null;
   stale: boolean;
 }
@@ -109,7 +109,7 @@ function RunningTimer({
   const isLongRunning = elapsed >= 300; // >= 5 minutes
   const time = [Math.floor(elapsed / 3600), Math.floor(elapsed / 60) % 60, elapsed % 60]
     .map(v => String(v).padStart(2, "0")).join(":");
-  const side = timer.legSide === "left" ? "پای چپ" : "پای راست";
+  const side = timer.legSide === "left" ? "پای چپ" : timer.legSide === "right" ? "پای راست" : "سمت نامشخص";
   const title = timer.taskTitle || "مراقبت DVT";
 
   function openStopModal() {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { queryDvtHistory } from "@/lib/dvt";
@@ -126,6 +127,11 @@ export async function POST(request: NextRequest) {
       : `مراقبت DVT: ${durationStr} ${legLabel}`;
 
     const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.dvtSession.findFirst({
+        where: { isManual: true, status: "COMPLETED", legSide, startedAt: startDate, durationSeconds: rawDuration },
+        select: { id: true },
+      });
+      if (existing) return null;
       const taskLog = await tx.taskLog.create({
         data: {
           taskTitle,
@@ -179,11 +185,15 @@ export async function POST(request: NextRequest) {
       return { session, taskLog, vital };
     });
 
+    if (!result) return NextResponse.json({ error: "این جلسه قبلاً ثبت شده است" }, { status: 409 });
     return NextResponse.json({
       success: true,
       ...result,
     });
   } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) {
+      return NextResponse.json({ error: "وضعیت ثبت جلسه تغییر کرده است؛ دوباره بررسی کنید" }, { status: 409 });
+    }
     console.error("DVT manual session POST error:", error);
     return NextResponse.json({ error: "خطا در ثبت دستی جلسه DVT" }, { status: 500 });
   }

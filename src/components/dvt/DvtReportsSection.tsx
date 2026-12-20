@@ -42,6 +42,7 @@ function sessionRemarks(item: DvtHistoryItem) {
     item.cancelReason ? `علت لغو: ${item.cancelReason}` : null,
     item.recoveryReason ? `بازیابی: ${item.recoveryReason}` : null,
     item.manualReason ? `دستی: ${item.manualReason}` : null,
+    item.notes ? `توضیحات: ${item.notes}` : null,
   ].filter(Boolean);
 }
 
@@ -197,7 +198,7 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
     if (measurements.length) blocks.push({ heading: true, text: "اندازه‌گیری دور پا  •  " + toPersianDigits(measurements.length) + " مورد" });
     for (const m of measurements) blocks.push({ text: [
       m.jalaliDateTime || formatJalaliDateTime(m.recordedAt), m.legSideLabelFa || dvtLegLabel(m.legSide),
-      m.siteLabelFa || dvtSiteLabel(m.site), toPersianDigits(getMeasurementCm(m)) + " سانتی‌متر", m.nurseName, m.notes,
+      m.siteLabelFa || dvtSiteLabel(m.site), getMeasurementCm(m) === null ? "—" : toPersianDigits(getMeasurementCm(m)) + " سانتی‌متر", m.nurseName, m.notes,
     ].filter(Boolean).join("  •  ") });
     blocks.push({ text: "امضا و بررسی پزشک معالج   ...................................." });
     return blocks;
@@ -508,7 +509,7 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
                           {m.siteLabelFa || dvtSiteLabel(m.site)}
                         </td>
                         <td className="p-2 border border-slate-200 dark:border-slate-700 whitespace-nowrap font-black">
-                          {toPersianDigits(getMeasurementCm(m))} سانتی‌متر
+                          {getMeasurementCm(m) === null ? "—" : `${toPersianDigits(getMeasurementCm(m))} سانتی‌متر`}
                         </td>
                         <td className="p-2 border border-slate-200 dark:border-slate-700 whitespace-nowrap">
                           {m.nurseName}

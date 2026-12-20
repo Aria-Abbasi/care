@@ -1,3 +1,4 @@
+import { vitalSummary, type CardVital } from "@/lib/vitalNotes";
 import { digestiveText, type DigestiveRecord } from "@/lib/digestiveNotes";
 import { occurrencesForDay } from "@/lib/occurrences";
 import { displayMeal } from "@/lib/mealEngine";
@@ -64,14 +65,13 @@ export async function GET(request: NextRequest) {
       orderBy: { completedAt: "asc" },
     });
 
-    const [digestiveLogs, photos, starters] = await Promise.all([
+    const [linkedVitals, photos, starters] = await Promise.all([
       // Match historical notes only by the explicit task link and actor, never by time or title.
-      prisma.$queryRaw<(DigestiveRecord & {taskId: string})[]>`
-        SELECT t.id AS taskId, v.type, v.bowelGrade, v.laxativeGiven, v.extraData, v.valueText
+      prisma.$queryRaw<(DigestiveRecord & CardVital & {taskId: string})[]>`
+        SELECT t.id AS taskId, v.type, v.bowelGrade, v.laxativeGiven, v.extraData, v.valueText, v.valueNum, v.systolic, v.diastolic, v.mealTag
         FROM VitalLog v JOIN TaskLog t ON t.nurseId = v.nurseId AND t.id =
           CASE WHEN json_valid(v.extraData) THEN json_extract(v.extraData, '$.taskLogId') END
-        WHERE v.type IN ('bowel_movement', 'laxative')
-          AND t.completedAt BETWEEN ${startOfDay} AND ${endOfDay}
+        WHERE t.completedAt BETWEEN ${startOfDay} AND ${endOfDay}
         GROUP BY t.id HAVING count(*) = 1`,
       prisma.clinicalNote.findMany({
         where: { taskLogId: { in: taskLogs.map(log => log.id) }, deletedAt: null, photoUrl: { not: null } },
@@ -82,15 +82,18 @@ export async function GET(request: NextRequest) {
         select: { id: true, fullName: true },
       }),
     ]);
-    const digestiveById = new Map(digestiveLogs.map(v => [v.taskId, v]));
+    const vitalById = new Map(linkedVitals.map(v => [v.taskId, v]));
     const photosById = new Map(photos.map(p => [p.taskLogId, p]));
     const cardNotes = (log: typeof taskLogs[number] | null) => {
-      const vital = log && digestiveById.get(log.id);
-      const text = vital && digestiveText(vital, undefined, log?.notes);
+      const vital = log && vitalById.get(log.id);
+      const digestive = vital && (vital.type === "bowel_movement" || vital.type === "laxative");
+      const text = vital && (digestive ? digestiveText(vital, undefined, log?.notes) : vitalSummary(vital, log?.notes));
       const photo = log && photosById.get(log.id);
       return {
         notes: text?.summary ?? log?.notes ?? null,
-        digestiveNote: text?.note,
+        digestiveNote: digestive ? text?.note : undefined,
+        vitalNote: vital && !digestive && vital.type !== "dvt_timer" ? text?.note : undefined,
+        measurement: vital ? { type: vital.type, valueNum: vital.valueNum, systolic: vital.systolic, diastolic: vital.diastolic } : null,
         startPhotoNote: log?.timerId && photo?.timerId === log.timerId
           ? photo.noteText.replace(/^تصویر پای (?:چپ|راست) پیش از شروع مراقبت DVT(?:\r?\n|$)/, "").trim() : null,
         emergencyReason: log?.emergencyReason ?? null,
@@ -111,6 +114,7 @@ export async function GET(request: NextRequest) {
     });
 
     // Compute today's scheduled occurrences based on interval and date range
+    const activeTimers = await listTimers();
     const mappedSchedules: any[] = [];
     const skippedSchedules: any[] = [];
     const usedLogIds = new Set<string>();
@@ -170,7 +174,7 @@ export async function GET(request: NextRequest) {
 
         const matchesLeg = (tl: typeof taskLogs[number], legSlot: "right" | "left" | null) => {
           if (!legSlot) return true;
-          const logLeg = tl.legSide || "right";
+          const logLeg = tl.legSide;
           return logLeg === legSlot;
         };
 
@@ -183,7 +187,7 @@ export async function GET(request: NextRequest) {
           if (matchedOccurrences.has(occ.index)) continue;
           const exactLog = availableLogs.find(
             (tl) =>
-              (tl.occurrenceTime === occ.timeStr || ((meal || s.medicationId) && unit !== "HOURS")) &&
+              (tl.occurrenceTime === occ.timeStr || unit !== "HOURS") &&
               matchesLeg(tl, occ.legSlot) &&
               !exactMatchedLogIds.has(tl.id) &&
               !matchedLogsInSchedule.has(tl.id)
@@ -225,13 +229,23 @@ export async function GET(request: NextRequest) {
       // list and never counted as completed work.
       for (const occ of occurrenceEntries) {
         const matchedLog: any = occ.matchedLog;
+        const activeTimer = !matchedLog && isDvtSchedule && activeTimers.find(timer =>
+          timer.scheduleId === s.id &&
+          new Date(timer.startTime) >= startOfDay &&
+          new Date(timer.startTime) <= endOfDay &&
+          (!occ.legSlot || timer.legSide === occ.legSlot) &&
+          (unit !== "HOURS" || timer.occurrenceTime === occ.timeStr)
+        );
+        const recordedTarget = matchedLog?.occurrenceTime || (activeTimer && activeTimer.occurrenceTime);
+        const targetTime = recordedTarget || occ.timeStr;
         const baseId = validOccurrences.length > 1 ? `${s.id}_${occ.timeStr.replace(":", "")}` : s.id;
         const itemId = occ.legSlot ? `${baseId}_${occ.legSlot}` : baseId;
         const baseItem = {
           id: itemId,
           scheduleId: s.id,
-          title: occ.legSlot ? `${s.title} (${occ.legSlot === "left" ? "پای چپ" : "پای راست"})` : s.title,
-          targetTime: occ.timeStr,
+          title: matchedLog?.taskTitle || (activeTimer && activeTimer.taskTitle) ||
+            (occ.legSlot ? `${s.title} (${occ.legSlot === "left" ? "پای چپ" : "پای راست"})` : s.title),
+          targetTime,
           category: s.category,
           itemType: s.itemType,
           mealRelation: s.mealRelation,
@@ -242,7 +256,7 @@ export async function GET(request: NextRequest) {
           targetLegSide: occ.legSlot || s.legSide || null,
           ...details(matchedLog),
           rulesJson: meal?.rulesJson ?? s.rulesJson,
-          mealRelativeLabel: mealRelativeLabel || null,
+          mealRelativeLabel: targetTime === occ.timeStr ? mealRelativeLabel : null,
           completedAt: matchedLog?.completedAt || null,
           completedBy: matchedLog?.nurse?.fullName || null,
           taskLogId: matchedLog?.id || null,
@@ -278,9 +292,9 @@ export async function GET(request: NextRequest) {
       const timeStr = `${h}:${m}`;
 
       // Detect vitalType for adhoc / bedside quick tasks (use explicit DVT fields before title heuristics)
-      let detectedVitalType: string | null = null;
+      let detectedVitalType: string | null = vitalById.get(tl.id)?.type ?? null;
       const t = tl.taskTitle;
-      if (tl.timerId || tl.legSide || tl.durationSeconds != null || t.includes("DVT") || t.includes("بالا بردن پا") || t.includes("dvt_timer")) {
+      if (detectedVitalType) { /* Prefer the explicitly linked measurement. */ } else if (tl.timerId || tl.legSide || tl.durationSeconds != null || t.includes("DVT") || t.includes("بالا بردن پا") || t.includes("dvt_timer")) {
         detectedVitalType = "dvt_timer";
       } else if (t.includes("قند خون") || t.includes("blood_sugar")) {
         detectedVitalType = "blood_sugar";
@@ -375,8 +389,6 @@ export async function GET(request: NextRequest) {
       select: { recordedAt: true, bowelGrade: true, laxativeGiven: true },
     });
 
-    const activeTimers = await listTimers();
-
     // Untimed purchase tasks: active medications whose stock is at or below threshold
     const activeMedsForStock = await prisma.medication.findMany({
       where: { isActive: true },
@@ -403,6 +415,8 @@ export async function GET(request: NextRequest) {
       activeTimer: activeTimers[0] ?? null,
       activeTimers,
       stats: {
+        waterCount: todayVitals.filter(v => v.type === "water_intake" && v.valueNum != null).length,
+        urineCount: todayVitals.filter(v => v.type === "urine_output" && v.valueNum != null).length,
         waterToday: Math.round(waterToday),
         urineToday: Math.round(urineToday),
         lastSugar,

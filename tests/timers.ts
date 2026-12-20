@@ -113,8 +113,12 @@ async function main() {
   }
   const stale = await post(c.token, { ...stop, timerId: legacy.id, confirmedSeconds: 600 }, 200);
   eq(stale.elapsedSeconds, 600, "confirmed stale duration");
+  eq(stale.taskLog.legSide, "unknown", "legacy timer side remains unknown");
+  eq(JSON.parse(stale.vital.extraData).legSide, "unknown", "legacy vital side remains unknown");
+  eq((await prisma.dvtSession.findUniqueOrThrow({ where: { timerId: legacy.id } })).legSide, "unknown", "legacy completed session side remains unknown");
   const schedule = await prisma.schedule.create({ data: {
     itemType: "vital", category: "vital", vitalType: "dvt_care", title: suffix, targetTime: "00:00",
+    intervalUnit: "HOURS", intervalValue: 1,
   } });
   const scheduled = { ...start, scheduleId: schedule.id, occurrenceTime: "00:00" };
   const starts = await Promise.all([a, b].map(person => POST(new NextRequest(endpoint, {
@@ -132,6 +136,17 @@ async function main() {
   eq(await prisma.timerEvent.count({ where: { timerId: timed.id, action: "STOP" } }), 1, "exactly one stop");
   await post(a.token, scheduled, 409);
   await post(c.token, { action: "CANCEL", timerId: next.id, cancelReason: "فعالیت تکراری" }, 200);
+  const daily = await prisma.schedule.create({ data: {
+    itemType: "vital", category: "vital", vitalType: "dvt_care", title: "daily-" + suffix, targetTime: "11:00",
+  } });
+  const dailyRequest = { ...start, scheduleId: daily.id, occurrenceTime: "11:00" };
+  const dailyTimer = (await post(a.token, dailyRequest, 200)).timer;
+  await prisma.schedule.update({ where: { id: daily.id }, data: { targetTime: "12:00" } });
+  await post(a.token, dailyRequest, 409);
+  await post(a.token, { ...dailyRequest, occurrenceTime: "12:00" }, 409);
+  eq((await prisma.activeTimer.findUniqueOrThrow({ where: { id: dailyTimer.id } })).occurrenceTime, "11:00", "active timer retains original occurrence");
+  await post(b.token, { action: "STOP", timerId: dailyTimer.id }, 200);
+  await post(a.token, { ...dailyRequest, occurrenceTime: "12:00" }, 409);
   const leftOnly = await prisma.schedule.create({ data: {
     itemType: "vital", category: "vital", vitalType: "dvt_care", legSide: "left", title: "left-" + suffix, targetTime: "02:00",
   } });

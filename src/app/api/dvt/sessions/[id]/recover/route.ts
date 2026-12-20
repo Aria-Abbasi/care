@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { formatDurationFa } from "@/lib/duration";
-import { REVIEW_SECONDS } from "@/lib/timers";
+import { REVIEW_SECONDS, timerLegSide, timerLegDescription } from "@/lib/timers";
 
 class RecoverError extends Error {
   constructor(message: string, readonly status: number) {
@@ -117,15 +117,19 @@ export async function POST(
       const completedAt =
         overrideDuration === null &&
         session.endedAt &&
-        session.endedAt.getTime() > session.startedAt.getTime()
+        session.endedAt.getTime() > session.startedAt.getTime() &&
+        session.durationSeconds === finalDuration
           ? session.endedAt
           : new Date(session.startedAt.getTime() + finalDuration * 1000);
 
-      const legSide = session.legSide === "left" ? "left" : "right";
+      if (completedAt.getTime() > now.getTime() + 1000) {
+        throw new RecoverError("زمان پایان جلسه نمی‌تواند در آینده باشد", 400);
+      }
+      const legSide = timerLegSide(session.legSide);
       const starterId = session.starterId ?? user.id;
       const finisherId = session.finisherId ?? session.starterId ?? user.id;
       const durationStr = formatDurationFa(finalDuration);
-      const legLabel = legSide === "left" ? "بالا بردن پای چپ" : "بالا بردن پای راست";
+      const legLabel = timerLegDescription(legSide);
       const notes = `مراقبت DVT: ${durationStr} ${legLabel} (بازیابی‌شده)`;
 
       const taskLog = await tx.taskLog.create({
@@ -169,10 +173,14 @@ export async function POST(
       });
 
       if (session.photoNoteId) {
-        await tx.clinicalNote.updateMany({
-          where: { id: session.photoNoteId },
-          data: { taskLogId: taskLog.id },
-        });
+        // Only an explicitly linked photo whose existing references agree can
+        // be attached. Preserve ambiguous historical photo records as they are.
+        const photo = await tx.clinicalNote.findUnique({ where: { id: session.photoNoteId } });
+        if (photo && photo.category === "dvt_leg" && photo.taskLogId === null &&
+            (photo.timerId === session.timerId || photo.timerId === null) &&
+            (photo.legSide === null || photo.legSide === legSide)) {
+          await tx.clinicalNote.update({ where: { id: photo.id }, data: { taskLogId: taskLog.id } });
+        }
       }
 
       if (session.timerId) {

@@ -1,3 +1,5 @@
+import { digestiveText, isDigestive } from "@/lib/digestiveNotes";
+import { vitalMetadata, vitalSummary } from "@/lib/vitalNotes";
 import { NextRequest, NextResponse } from "next/server";
 import { timerHistory } from "@/lib/photoHistory";
 import { prisma } from "@/lib/prisma";
@@ -22,6 +24,7 @@ export async function GET(request: NextRequest) {
 
     const rangeSpec = resolveTehranDateRange(rawRange, fromParam, toParam, "7d");
     const range = rangeSpec.range;
+    const report = searchParams.get("report") === "1";
     const now = new Date();
     const startDate = rangeSpec.startDate;
     const endDate = rangeSpec.endDate;
@@ -179,7 +182,6 @@ export async function GET(request: NextRequest) {
       });
 
     // 6. Comparative Clinical Photos
-    const report = searchParams.get("report") === "1";
     const clinicalPhotos = await prisma.clinicalNote.findMany({
       where: {
         photoUrl: { not: null },
@@ -187,7 +189,7 @@ export async function GET(request: NextRequest) {
         createdAt: { gte: report ? startDate : undefined, lte: endDate },
       },
       orderBy: { createdAt: "desc" },
-      take: 8,
+      take: report ? undefined : 8,
       select: {
         id: true,
         category: true,
@@ -213,19 +215,40 @@ export async function GET(request: NextRequest) {
       photoUrl: urls.get(e.timerId) ?? null,
     })) : undefined;
 
+    // Link only exact task IDs and matching actors, never infer historical links.
+    const taskLogs = await prisma.taskLog.findMany({
+      where: { completedAt: { gte: startDate, lte: endDate } },
+      orderBy: [{ completedAt: "desc" }, { id: "asc" }],
+      include: { nurse: { select: { fullName: true } } },
+    });
+    const tasksById = new Map(taskLogs.map(task => [task.id, task]));
+    const vitalByTask = new Map<string, (typeof vitals)[number] | null>();
+    for (const vital of vitals) {
+      const id = vitalMetadata(vital).taskLogId;
+      if (typeof id !== "string" || tasksById.get(id)?.nurseId !== vital.nurseId) continue;
+      vitalByTask.set(id, vitalByTask.has(id) ? null : vital);
+    }
+    const activityLogs = report ? taskLogs.map(task => {
+      const vital = vitalByTask.get(task.id);
+      return { id: task.id, title: task.taskTitle, date: task.completedAt,
+        status: task.status, nurse: task.nurse.fullName,
+        notes: vital ? (isDigestive(vital.type) ? digestiveText(vital, undefined, task.notes).summary : vitalSummary(vital, task.notes).summary) : task.notes };
+    }) : undefined;
     // 7. Laxative timeline & bowel reactions
     const bowelTimeline = vitals
       .filter((v) => v.type === "bowel_movement" || v.type === "laxative")
-      .slice(-15)
-      .map((b) => ({
+      .map((b) => {
+        const id = vitalMetadata(b).taskLogId;
+        const task = typeof id === "string" && vitalByTask.get(id)?.id === b.id ? tasksById.get(id) : undefined;
+        return {
         id: b.id,
         type: b.type,
         date: b.recordedAt.toISOString(),
         jalaliDateTime: formatJalaliDateTime(b.recordedAt),
-        text: b.valueText,
+        text: digestiveText(b, undefined, task?.notes).summary,
         grade: b.bowelGrade,
         laxative: b.laxativeGiven,
-      }));
+      }; });
 
     // 8. Period Totals
     const totalIntake = vitals
@@ -247,7 +270,6 @@ export async function GET(request: NextRequest) {
         createdAt: { gte: startDate, lte: endDate },
       },
       orderBy: { createdAt: "desc" },
-      take: 100,
     });
 
     const medicationPurchases = purchases
@@ -278,9 +300,15 @@ export async function GET(request: NextRequest) {
         };
       })
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-      .slice(0, 20);
+      ;
 
+    const medicationHistory = report ? await prisma.medicationHistory.findMany({
+      where: { createdAt: { gte: startDate, lte: endDate } }, orderBy: { createdAt: "desc" },
+      select: { id: true, actionType: true, medicationName: true, description: true, createdAt: true, doctorName: true },
+    }) : undefined;
     return NextResponse.json({
+      activityLogs,
+      medicationHistory,
       range,
       fromIso: rangeSpec.fromIso,
       toIso: rangeSpec.toIso,
@@ -289,6 +317,8 @@ export async function GET(request: NextRequest) {
         lastBowelDate: lastBowel?.recordedAt,
         lastBowelGrade: lastBowel?.bowelGrade,
         bowelAlert: hoursSinceLastBowel > 36,
+        intakeCount: vitals.filter(v => v.type === "water_intake" && v.valueNum != null).length,
+        outputCount: vitals.filter(v => v.type === "urine_output" && v.valueNum != null).length,
         todayIntake: Math.round(totalIntake),
         todayOutput: Math.round(totalOutput),
         retentionRisk,

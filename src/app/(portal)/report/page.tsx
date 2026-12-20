@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDurationFa } from "@/lib/duration";
 import { TimerDetails, type TimerRecord } from "@/components/admin/TimerRecord";
 import { useEffect, useState } from "react";
 import { Printer, HeartPulse, Shield, Calendar, User, FileText } from "lucide-react";
@@ -44,6 +45,9 @@ interface ReportData {
     createdAt: string;
     doctorName?: string | null;
   }>;
+  activityLogs?: Array<{ id: string; title: string; date: string; status: string; nurse: string; notes: string | null }>;
+  bowelTimeline?: Array<{ id: string; jalaliDateTime: string; text: string }>;
+  dvtTotals?: Array<{ label: string; seconds: number }>;
   timerEvents?: TimerRecord[];
   dvtMeasurements?: Array<{ date: string; value: number; desc: string | null }>;
   recentIncidents: Array<{
@@ -86,9 +90,6 @@ function buildMetrics(analytics: any): ReportData["metrics"] {
   const sugars: number[] = (Array.isArray(analytics?.glucoseChart) ? analytics.glucoseChart : [])
     .map((g: any) => Number(g?.value))
     .filter((v: number) => Number.isFinite(v));
-  const fluidChart: any[] = Array.isArray(analytics?.fluidBalanceChart)
-    ? analytics.fluidBalanceChart
-    : [];
 
   const totalIntake = Number(kpi.todayIntake) || 0;
   const totalOutput = Number(kpi.todayOutput) || 0;
@@ -102,10 +103,10 @@ function buildMetrics(analytics: any): ReportData["metrics"] {
     glucoseMax: sugars.length > 0 ? Math.max(...sugars) : null,
     glucoseSpikes: sugars.length > 0 ? Number(kpi.glucoseSpikesCount) || 0 : null,
     // Daily average = 30-day period sum / 30 days (not the raw period sum).
-    dailyAvgIntake: fluidChart.some((d) => Number(d?.intake) > 0)
+    dailyAvgIntake: Number(kpi.intakeCount) > 0
       ? Math.round(totalIntake / REPORT_DAYS)
       : null,
-    dailyAvgOutput: fluidChart.some((d) => Number(d?.output) > 0)
+    dailyAvgOutput: Number(kpi.outputCount) > 0
       ? Math.round(totalOutput / REPORT_DAYS)
       : null,
     // DVT daily average = period total / 30 days (was wrongly divided by 14).
@@ -141,11 +142,18 @@ export default function DoctorReportPage() {
         setData({
           patient: REPORT_PATIENT,
           metrics: buildMetrics(analytics),
+          activityLogs: analytics?.activityLogs,
+          bowelTimeline: analytics?.bowelTimeline,
+          dvtTotals: analytics?.dvtSummary ? [
+            { label: "پای راست", seconds: analytics.dvtSummary.right.seconds },
+            { label: "پای چپ", seconds: analytics.dvtSummary.left.seconds },
+            { label: "سمت نامشخص", seconds: analytics.dvtSummary.unknown.seconds },
+          ] : undefined,
           timerEvents: analytics?.timerEvents,
           dvtMeasurements: analytics?.dvtMeasurements,
           activeMedications: activeMeds,
           discontinuedMedications: discontinuedMeds,
-          medicationHistory: Array.isArray(medsJson?.history) ? medsJson.history : [],
+          medicationHistory: analytics?.medicationHistory ?? [],
           recentIncidents: clinicalPhotos.map((p: any) => ({
             date: p.createdAt,
             category: p.category,
@@ -389,7 +397,7 @@ export default function DoctorReportPage() {
             </h3>
 
             <div className="space-y-2 text-xs">
-              {data.medicationHistory.slice(0, 15).map((h, idx) => (
+              {data.medicationHistory.map((h, idx) => (
                 <div
                   key={idx}
                   className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
@@ -440,6 +448,22 @@ export default function DoctorReportPage() {
         )}
 
         <section className="my-6 space-y-3 text-xs">
+          <h3 className="text-sm font-black">فعالیت‌های ثبت‌شده · {REPORT_PERIOD}</h3>
+          {data.activityLogs?.map(item => <article key={item.id} className="border-b border-slate-200 dark:border-slate-700 py-2 break-inside-avoid min-w-0">
+            <p className="font-bold">{item.title} · {item.status === "DONE" ? "انجام شد" : item.status === "SKIPPED" ? "انجام نشد" : item.status === "REFUSED" ? "رد شد" : item.status}</p>
+            <p>{formatJalaliDateTime(item.date)} · {item.nurse}</p>
+            {item.notes && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.notes}</p>}
+          </article>)}
+          {!data.activityLogs?.length && <p>سابقه‌ای در این دوره ثبت نشده است.</p>}
+        </section>
+        <section className="my-6 space-y-3 text-xs">
+          <h3 className="text-sm font-black">کارکرد روده و مصرف ملین</h3>
+          {data.bowelTimeline?.map(item => <article key={item.id} className="border-b py-2 break-inside-avoid">
+            <p>{item.jalaliDateTime}</p><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</p>
+          </article>)}
+          {!data.bowelTimeline?.length && <p>سابقه‌ای در این دوره ثبت نشده است.</p>}
+        </section>
+        <section className="my-6 space-y-3 text-xs">
           <h3 className="text-sm font-black">گزارش مراقبت پاها و تاریخچهٔ تایمرها · {REPORT_PERIOD}</h3>
           <div className="flex flex-wrap gap-3 items-center">
             <label>نمایش
@@ -449,8 +473,9 @@ export default function DoctorReportPage() {
             </label>
             <label><input type="checkbox" checked={includeStarts} onChange={e => setIncludeStarts(e.target.checked)} /> نمایش رویدادهای شروع</label>
           </div>
+          {data.dvtTotals?.map(total => <p key={total.label}>{total.label} · {formatDurationFa(total.seconds)}</p>)}
           {!!completedEvents.length && (
-            <p className="font-bold">تایمرهای پایان‌یافتهٔ معتبر در این فهرست — {toPersianDigits(completedEvents.length)} مورد · {toPersianDigits(Math.floor(totalSeconds / 60))} دقیقه و {toPersianDigits(totalSeconds % 60)} ثانیه</p>
+            <p className="font-bold">تایمرهای پایان‌یافتهٔ معتبر در این فهرست — {toPersianDigits(completedEvents.length)} مورد · {formatDurationFa(totalSeconds)}</p>
           )}
           {!visibleEvents ? <p>دریافت تاریخچه ناموفق بود.</p> : !visibleEvents.length ? (
             <p>رویدادی با این فیلتر ثبت نشده است.</p>

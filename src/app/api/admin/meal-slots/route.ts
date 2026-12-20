@@ -28,6 +28,7 @@ function statusFromPrismaError(error: unknown): { status: number; error: string 
     if (error.code === "P2025") {
       return { status: 404, error: "وعده غذایی مورد نظر یافت نشد" };
     }
+    if (error.code === "P2034") return { status: 409, error: "وعده هم‌زمان تغییر کرده است. فهرست را به‌روز کنید" };
     if (error.code === "P2002") {
       return { status: 400, error: "وعده‌ای با این شناسه از قبل وجود دارد" };
     }

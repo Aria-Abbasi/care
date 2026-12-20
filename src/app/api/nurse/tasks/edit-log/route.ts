@@ -1,3 +1,4 @@
+import { vitalSummary } from "@/lib/vitalNotes";
 import { digestiveText, isDigestive } from "@/lib/digestiveNotes";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
@@ -54,7 +55,8 @@ export async function PUT(request: NextRequest) {
       // stop timestamps remain historical events when the duration is corrected.
       const end = session?.isManual && valueNum != null
         ? new Date(session.startedAt.getTime() + duration * 1000) : undefined;
-      const userCleanNote = cleanUserNote(notes === undefined ? taskLog.notes : notes);
+      if (end && end.getTime() > Date.now()) throw new TaskLinkError("زمان پایان جلسه نمی‌تواند در آینده باشد", 400);
+      const userCleanNote = notes === undefined ? cleanUserNote(taskLog.notes) : notes?.trim() || "";
       let updatedSummary = notes === undefined ? taskLog.notes : notes?.trim() || null;
       if (vital) {
         const finalNum = duration ?? valueNum ?? vital.valueNum;
@@ -78,12 +80,13 @@ export async function PUT(request: NextRequest) {
           }
         }
         const digestive = isDigestive(vital.type) ? digestiveText(vital, notes, taskLog.notes) : null;
+        const description = !digestive && !isDvt ? vitalSummary({ ...vital, valueNum: finalNum, systolic: finalSys, diastolic: finalDia }, undefined, notes === undefined ? vitalSummary(vital, taskLog.notes).note : notes) : null;
         await tx.vitalLog.update({
           where: { id: vital.id },
           data: {
             valueNum: finalNum, systolic: finalSys, diastolic: finalDia,
             valueText: isDvt ? formatDurationFa(duration) : digestive?.summary ?? valueText,
-            extraData: digestive ? JSON.stringify(digestive.metadata) : undefined,
+            extraData: digestive ? JSON.stringify(digestive.metadata) : description ? JSON.stringify(description.metadata) : undefined,
             recordedAt: end,
           },
         });
@@ -91,18 +94,8 @@ export async function PUT(request: NextRequest) {
         const noteSuffix = userCleanNote ? ` - ${userCleanNote}` : "";
         if (digestive) {
           updatedSummary = digestive.summary;
-        } else if (vital.type === "blood_sugar") {
-          updatedSummary = `قند خون: ${finalNum} mg/dL${vital.mealTag ? " (" + vital.mealTag + ")" : ""}${noteSuffix}`;
-        } else if (vital.type === "blood_pressure") {
-          updatedSummary = `فشار خون: ${finalSys}/${finalDia} mmHg${noteSuffix}`;
-        } else if (vital.type === "water_intake") {
-          updatedSummary = `مصرف مایعات: ${finalNum} cc${noteSuffix}`;
-        } else if (vital.type === "urine_output") {
-          let color: unknown;
-          try { color = JSON.parse(vital.extraData ?? "null")?.color; } catch { /* Legacy text. */ }
-          updatedSummary = `تخلیه ادرار: ${finalNum} cc${typeof color === "string" && color ? " (" + color + ")" : ""}${noteSuffix}`;
-        } else if (vital.type === "weight") {
-          updatedSummary = `وزن: ${finalNum} kg${noteSuffix}`;
+        } else if (description) {
+          updatedSummary = description.summary;
         } else if (vital.type === "dvt_timer") {
           const totalSec = Math.max(0, Math.min(Math.round(Number(finalNum) || 0), 4 * 60 * 60));
           const durStr = formatDurationFa(totalSec);

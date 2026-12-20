@@ -231,6 +231,12 @@ async function main() {
     ).json()
   ).timer;
 
+  // Existing recovery fixture intentionally overrides a duration. Move its
+  // start into the past so that recovery never creates a future execution.
+  const recoveryStart = tehranMoment().subtract(3, "days").hour(10).minute(0).second(0).millisecond(0).toDate();
+  await prisma.activeTimer.update({ where: { id: startCancel.id }, data: { startTime: recoveryStart } });
+  await prisma.dvtSession.update({ where: { timerId: startCancel.id }, data: { startedAt: recoveryStart } });
+  await prisma.timerEvent.update({ where: { timerId_action: { timerId: startCancel.id, action: "START" } }, data: { startedAt: recoveryStart } });
   const cancelRes = await postTimer(
     authReq("/api/nurse/dvt-timer", nurse2.token, "POST", {
       action: "CANCEL",

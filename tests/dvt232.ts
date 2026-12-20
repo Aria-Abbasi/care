@@ -5,6 +5,7 @@ import { prisma } from "../src/lib/prisma";
 import { signToken } from "../src/lib/auth";
 import { buildDvtSummary, queryDvtHistory, resolveTehranDateRange } from "../src/lib/dvt";
 import { POST } from "../src/app/api/dvt/sessions/route";
+import { POST as recover } from "../src/app/api/dvt/sessions/[id]/recover/route";
 
 async function main() {
   const url = process.env.DATABASE_URL ?? "";
@@ -27,7 +28,10 @@ async function main() {
   // 23:50–00:10 Tehran right, 23:55–00:05 left. A third ends exactly at 00:00.
   const midnight = Date.parse("2025-02-01T20:30:00Z");
   const at = (seconds: number) => new Date(midnight + seconds * 1000);
-  assert.equal((await manual(at(-600), 1200)).status, 200);
+  const duplicate = await Promise.all([manual(at(-600), 1200), manual(at(-600), 1200)]);
+  assert.deepEqual(duplicate.map(r => r.status).sort(), [200, 409]);
+  assert.equal((await manual(at(-600), 1200)).status, 409);
+  assert.equal(await prisma.dvtSession.count(), 1);
   await prisma.dvtSession.createMany({ data: [
     { startedAt: at(-300), endedAt: at(300), durationSeconds: 600, legSide: "left", status: "RECOVERED" },
     { startedAt: at(-900), endedAt: at(0), durationSeconds: 900, legSide: "left", status: "COMPLETED", timerId: "boundary" },
@@ -77,6 +81,37 @@ async function main() {
   assert.equal(comparison.yesterdaySeconds, 30);
   assert.equal(comparison.todayUniqueSeconds, 30);
   assert.equal(comparison.yesterdayUniqueSeconds, 30);
-  console.log("DVT Tehran midnight, overlap, deduplication and future-entry checks passed");
+  const unrelatedTask = await prisma.taskLog.create({ data: { taskTitle: "unrelated", nurseId: user.id } });
+  const oldPhoto = await prisma.clinicalNote.create({ data: {
+    nurseId: user.id, category: "dvt_leg", noteText: "legacy photo", photoUrl: "/uploads/legacy.jpg",
+    taskLogId: unrelatedTask.id, timerId: "unrelated-timer",
+  } });
+  const cancelled = await prisma.dvtSession.create({ data: {
+    startedAt: at(-600), endedAt: at(-540), durationSeconds: 60, legSide: "unknown",
+    status: "CANCELLED", timerId: "legacy-cancel", photoNoteId: oldPhoto.id,
+  } });
+  const recovery = (id: string, durationSeconds: number) => recover(new NextRequest("http://localhost/api/dvt/sessions/" + id + "/recover", {
+    method: "POST", headers: { Authorization: "Bearer " + token },
+    body: JSON.stringify({ reason: "test legacy", durationSeconds }),
+  }), { params: Promise.resolve({ id }) });
+  const recovered = await recovery(cancelled.id, 60);
+  assert.equal(recovered.status, 200);
+  const data = await recovered.json();
+  assert.equal(data.session.legSide, "unknown");
+  assert.equal(data.taskLog.legSide, "unknown");
+  assert.equal(JSON.parse(data.vital.extraData).legSide, "unknown");
+  assert.equal((await prisma.timerEvent.findUniqueOrThrow({ where: { timerId_action: { timerId: "legacy-cancel", action: "RECOVER" } } })).legSide, "unknown");
+  assert.equal((await prisma.clinicalNote.findUniqueOrThrow({ where: { id: oldPhoto.id } })).taskLogId, unrelatedTask.id);
+  assert.equal((await recovery(cancelled.id, 60)).status, 409);
+  const recentCancel = await prisma.dvtSession.create({ data: {
+    startedAt: new Date(Date.now() - 1000), endedAt: new Date(), durationSeconds: 1, legSide: "right", status: "CANCELLED",
+  } });
+  assert.equal((await recovery(recentCancel.id, 900)).status, 400);
+  assert.equal((await prisma.dvtSession.findUniqueOrThrow({ where: { id: recentCancel.id } })).status, "CANCELLED");
+  const orphanPhoto = await prisma.clinicalNote.create({ data: {
+    nurseId: user.id, category: "dvt_leg", noteText: "unlinked legacy photo", photoUrl: "/uploads/orphan.jpg", timerId: "orphan-timer", taskLogId: unrelatedTask.id,
+  } });
+  assert.equal((await queryDvtHistory({range:"today"})).items.find(i => i.photoNoteId === orphanPhoto.id)?.kind, "PHOTO_ONLY");
+  console.log("DVT Tehran midnight, overlap, deduplication, future-entry, legacy recovery and photo preservation checks passed");
 }
 main().catch(e => { console.error(e); process.exitCode = 1; }).finally(() => prisma.$disconnect());

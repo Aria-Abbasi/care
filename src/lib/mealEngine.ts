@@ -1,7 +1,7 @@
 import type { MealTimeSlot, Prisma } from "@prisma/client";
 import {
   computeMealRelativeTargetTime, findMealSlot, MEAL_RELATION_DIRECTIONS,
-  SCHEDULE_TIME_REGEX, type MealTimingRules,
+  SCHEDULE_TIME_REGEX, type MealTimingRules, readMealTimingRules,
 } from "./scheduleForm";
 
 export class MealTimingError extends Error {
@@ -71,7 +71,7 @@ export async function resolveScheduleTimings(tx: Prisma.TransactionClient, rows:
 export async function mealDependencies(tx: Prisma.TransactionClient) {
   const rows = await tx.schedule.findMany({
     where: { rulesJson: { not: null } },
-    select: { id: true, title: true, isActive: true, targetTime: true, rulesJson: true },
+    select: { id: true, title: true, isActive: true, targetTime: true, rulesJson: true, groupId: true },
   });
   const byName = new Map<string, typeof rows>();
   for (const row of rows) {
@@ -96,6 +96,16 @@ export async function syncMeal(
   if (!rows.length) return 0;
   if (action === "delete" || (action === "update" && !slot.isActive))
     throw new MealTimingError(`این وعده به ${rows.length} فعالیت متصل است. ابتدا وابستگی‌ها را تعیین تکلیف کنید.`, 409);
+  if (action === "detach") {
+    const groupIds = rows.flatMap(row => row.groupId ? [row.groupId] : []);
+    const affectedIds = new Set(rows.map(row => row.id));
+    const peers = await tx.schedule.findMany({
+      where: { groupId: { in: groupIds }, rulesJson: { not: null } },
+      select: { id: true, rulesJson: true },
+    });
+    if (peers.some(row => !affectedIds.has(row.id) && !!readMealTimingRules(row.rulesJson)))
+      throw new MealTimingError("این فعالیت نوبت‌های وابسته به وعده‌های دیگر دارد؛ ابتدا نوع زمان‌بندی کل فعالیت را در فرم ویرایش به ساعت ثابت تبدیل کنید.", 409);
+  }
   const destination = typeof action === "object" ? action : slot;
   for (const row of rows) {
     const raw = JSON.stringify({ ...JSON.parse(row.rulesJson!), mealSlot: destination.name });

@@ -1,5 +1,7 @@
-import type { Schedule } from "@prisma/client";
+import type { Prisma, Schedule } from "@prisma/client";
 import { tehranMoment, isScheduleActiveOnDay } from "./jalali";
+import { displayMeal } from "./mealEngine";
+import { readMealTimingRules } from "./scheduleForm";
 
 // One Tehran slot calculation for both the displayed schedule and its write guard.
 export function occurrencesForDay(s: Schedule, targetTime: string, now: Date) {
@@ -72,7 +74,7 @@ export function occurrencesForDay(s: Schedule, targetTime: string, now: Date) {
   const validOccurrences = occurrencesToday.filter((timeStr) => {
     const [occH, occM] = timeStr.split(":").map(Number);
     const occurrenceDate = tehranNow.clone().hour(occH || 0).minute(occM || 0).second(0).millisecond(0).toDate();
-    if (s.startDate && occurrenceDate.getTime() < new Date(s.startDate).getTime()) {
+    if (s.startDate && !readMealTimingRules(s.rulesJson) && occurrenceDate.getTime() < new Date(s.startDate).getTime()) {
       return false;
     }
     if (s.endDate && occurrenceDate.getTime() > new Date(s.endDate).getTime()) {
@@ -82,4 +84,42 @@ export function occurrencesForDay(s: Schedule, targetTime: string, now: Date) {
   });
 
   return validOccurrences;
+}
+
+
+export class OccurrenceConflict extends Error {
+  readonly status = 409;
+}
+
+// Validate a nurse's selection against the same current Tehran schedule used
+// by the timeline. Daily rows retain their identity when a meal time moves.
+export async function scheduledOccurrence(
+  tx: Prisma.TransactionClient, schedule: Schedule, requestedTime: string | null, now: Date,
+) {
+  if (!schedule.isActive) throw new OccurrenceConflict("این برنامه دیگر فعال نیست. فهرست را به‌روز کنید.");
+  const meal = schedule.rulesJson ? displayMeal(schedule, await tx.mealTimeSlot.findMany()) : null;
+  const slots = occurrencesForDay(schedule, meal?.targetTime ?? schedule.targetTime, now);
+  const time = requestedTime || (slots.length === 1 ? slots[0] : null);
+  if (!time || !slots.includes(time))
+    throw new OccurrenceConflict("نوبت تغییر کرده یا برای امروز معتبر نیست. فهرست را به‌روز کنید.");
+  const day = tehranMoment(now).startOf("day");
+  const dayStart = day.toDate();
+  const dayEnd = day.clone().add(1, "day").toDate();
+  const identity = schedule.intervalUnit === "HOURS" ? time : "daily";
+  return { time, dayStart, dayEnd, identity };
+}
+
+// Existing logs predating occurrenceKey are checked in the same transaction.
+// Unique occurrenceKey prevents concurrent writes across completion endpoints.
+export async function claimScheduledOccurrence(
+  tx: Prisma.TransactionClient, schedule: Schedule, requestedTime: string | null, now: Date,
+) {
+  const occurrence = await scheduledOccurrence(tx, schedule, requestedTime, now);
+  const { time, dayStart, dayEnd, identity } = occurrence;
+  const previous = await tx.taskLog.findFirst({ where: {
+    scheduleId: schedule.id, completedAt: { gte: dayStart, lt: dayEnd },
+    ...(identity === "daily" ? {} : { OR: [{ occurrenceTime: time }, { occurrenceTime: null }] }),
+  } });
+  if (previous) throw new OccurrenceConflict("این نوبت قبلاً ثبت شده است.");
+  return { ...occurrence, key: JSON.stringify([schedule.id, dayStart.valueOf(), identity]) };
 }

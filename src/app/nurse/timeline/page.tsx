@@ -68,6 +68,8 @@ interface ScheduleItem {
   emergencyReason?: string | null;
   startPhotoNote?: string | null;
   digestiveNote?: string;
+  vitalNote?: string;
+  measurement?: { type: string; valueNum: number | null; systolic: number | null; diastolic: number | null } | null;
   isRestock?: boolean;
   isOffSchedule?: boolean;
   offScheduleMinutes?: number | null;
@@ -83,6 +85,8 @@ interface AdHocTaskItem {
 }
 
 interface DailyStats {
+  waterCount?: number;
+  urineCount?: number;
   waterToday: number;
   urineToday: number;
   lastSugar?: {
@@ -589,13 +593,14 @@ export default function NurseTimelinePage() {
   // Helper to determine if a completed task is a numeric vital, blood pressure, or non-numeric
   function getVitalKind(item: ScheduleItem | null): "blood_pressure" | "numeric_vital" | "none" {
     if (!item) return "none";
-    const vt = item.vitalType;
+    const vt = item.measurement?.type ?? item.vitalType;
     if (item.digestiveNote !== undefined) return "none";
     if (item.durationSeconds != null) return "numeric_vital";
     if (vt === "blood_pressure") return "blood_pressure";
     if (vt === "water_intake" || vt === "urine_output" || vt === "blood_sugar" || vt === "weight" || vt === "dvt_timer") {
       return "numeric_vital";
     }
+    if (item.measurement) return "none";
     const t = item.title || "";
     if (t.includes("فشار خون")) return "blood_pressure";
     if (t.includes("آب") || t.includes("مایعات") || t.includes("ادرار") || t.includes("قند خون") || t.includes("وزن")) {
@@ -618,7 +623,7 @@ export default function NurseTimelinePage() {
   // Open edit modal for completed task
   function handleOpenEditModal(item: ScheduleItem) {
     setEditModalItem(item);
-    const cleanedNote = item.digestiveNote ?? cleanUserNote(item.notes);
+    const cleanedNote = item.digestiveNote ?? item.vitalNote ?? (getVitalKind(item) === "none" ? item.notes ?? "" : cleanUserNote(item.notes));
     setEditNoteText(cleanedNote);
 
     const kind = getVitalKind(item);
@@ -626,7 +631,10 @@ export default function NurseTimelinePage() {
     if (kind === "blood_pressure") {
       setEditValueNum("");
       const bpMatch = (item.notes || "").match(/(\d+)\s*\/\s*(\d+)/);
-      if (bpMatch) {
+      if (item.measurement) {
+        setEditSys(item.measurement.systolic == null ? "" : String(item.measurement.systolic));
+        setEditDia(item.measurement.diastolic == null ? "" : String(item.measurement.diastolic));
+      } else if (bpMatch) {
         setEditSys(bpMatch[1]);
         setEditDia(bpMatch[2]);
       } else {
@@ -639,10 +647,13 @@ export default function NurseTimelinePage() {
       const numMatch = (item.notes || "").match(/(?:^|:\s*)(\d+(?:\.\d+)?)/);
       // A duration summary starts with minutes, but the edit API expects seconds.
       if (item.durationSeconds != null) setEditValueNum(String(item.durationSeconds));
+      else if (item.measurement) setEditValueNum(item.measurement.valueNum == null ? "" : String(item.measurement.valueNum));
       else if (item.vitalType === "dvt_timer") {
-        const minutes = Number(item.notes?.match(/(\d+)\s*دقیقه/)?.[1] ?? 0);
-        const seconds = Number(item.notes?.match(/(\d+)\s*ثانیه/)?.[1] ?? 0);
-        setEditValueNum(String(minutes * 60 + seconds || ""));
+        const normalized = (item.notes ?? "").replace(/[۰-۹]/g, digit => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)));
+        const hours = Number(normalized.match(/(\d+)\s*ساعت/)?.[1] ?? 0);
+        const minutes = Number(normalized.match(/(\d+)\s*دقیقه/)?.[1] ?? 0);
+        const seconds = Number(normalized.match(/(\d+)\s*ثانیه/)?.[1] ?? 0);
+        setEditValueNum(String(hours * 3600 + minutes * 60 + seconds || ""));
       } else setEditValueNum(numMatch ? numMatch[1] : "");
     } else {
       // Non-numeric task: routine tasks, medications, positioning, hygiene, etc.
@@ -773,10 +784,10 @@ export default function NurseTimelinePage() {
               مایعات
             </span>
             <div className="mt-1 text-sm font-black text-slate-900 dark:text-slate-100">
-              {toPersianDigits(stats.waterToday)} <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">ورودی</span>
+              {stats.waterCount ? toPersianDigits(stats.waterToday) : "—"} <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">ورودی</span>
             </div>
             <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-              {toPersianDigits(stats.urineToday)} <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">ادرار</span>
+              {stats.urineCount ? toPersianDigits(stats.urineToday) : "—"} <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">ادرار</span>
             </div>
           </div>
 
@@ -1105,7 +1116,7 @@ export default function NurseTimelinePage() {
                           <div className="flex items-center gap-2 flex-wrap">
                             {item.legSide && (
                               <span className="px-2 py-0.5 rounded-md bg-teal-100 dark:bg-teal-950 text-teal-900 dark:text-teal-200 font-bold text-[11px]">
-                                {item.legSide === "left" ? "پای چپ" : item.legSide === "right" ? "پای راست" : "هر دو پا"}
+                                {item.legSide === "left" ? "پای چپ" : item.legSide === "right" ? "پای راست" : item.legSide === "both" ? "هر دو پا" : "سمت نامشخص"}
                               </span>
                             )}
                             {item.durationSeconds != null && (

@@ -8,6 +8,7 @@ import { PUT } from "../src/app/api/nurse/tasks/edit-log/route";
 import { POST as undo } from "../src/app/api/nurse/tasks/undo/route";
 import { POST as purchase } from "../src/app/api/nurse/medications/restock/route";
 import { GET } from "../src/app/api/nurse/timeline/route";
+import { GET as analytics } from "../src/app/api/admin/analytics/route";
 
 async function run() {
   const url = process.env.DATABASE_URL || "";
@@ -68,6 +69,31 @@ async function run() {
     assert.equal((await PUT(req("PUT",{taskLogId:taskLog.id,notes:"یادداشت جدید"}))).status,200);
     const item = await card(taskLog.id);
     assert(item.notes.includes(expected) && item.notes.includes("یادداشت جدید"));
+  }
+  const admin = await prisma.user.create({data:{ username:crypto.randomUUID(), fullName:"مدیر آزمایشی", role:"ADMIN", passwordHash:"unused" }});
+  const adminToken = await signToken({...admin,role:"ADMIN"},admin.updatedAt);
+  const description = "توضیح طولانی - متن دوم\nخط بعدی";
+  for (const body of [
+    {type:"water_intake",valueNum:0,extraData:{notes:description}},
+    {type:"blood_pressure",systolic:120,diastolic:80,extraData:{notes:description}},
+    {type:"blood_sugar",valueNum:120,valueText:description},
+    {type:"urine_output",valueNum:100,extraData:{color:"روشن",notes:description}},
+    {type:"food_log",extraData:{notes:description}},
+  ]) {
+    const response = await POST(req("POST",body));
+    assert.equal(response.status,200);
+    const {taskLog} = await response.json();
+    const item = await card(taskLog.id);
+    assert.equal(item.vitalNote,description);
+    assert.equal(item.notes.split(description).length,2);
+    assert.equal(item.measurement.valueNum,"valueNum" in body ? body.valueNum : null);
+    const data = await (await analytics(new NextRequest("http://localhost/api/admin/analytics?range=today&report=1",{headers:{cookie:"care_token="+adminToken}}))).json();
+    assert(data.activityLogs.some((log:{id:string;notes:string})=>log.id===taskLog.id && log.notes.includes(description)));
+    assert.equal((await PUT(req("PUT",{taskLogId:taskLog.id,notes:""}))).status,200);
+    assert.equal((await card(taskLog.id)).vitalNote,"");
+    assert.equal((await cancel(taskLog.id)).status,200);
+    const after = await (await analytics(new NextRequest("http://localhost/api/admin/analytics?range=today&report=1",{headers:{cookie:"care_token="+adminToken}}))).json();
+    assert(!after.activityLogs.some((log:{id:string})=>log.id===taskLog.id));
   }
   const timerId = crypto.randomUUID();
   const task = await prisma.taskLog.create({data:{nurseId:user.id,taskTitle:"DVT",timerId, recoveryReason:"بازبینی"}});

@@ -731,12 +731,10 @@ async function buildUnifiedItems(startDate: Date, endDate: Date): Promise<{
   const sessions = await loadCanonicalSessions(startDate, endDate);
 
   const referencedPhotoIds = new Set<string>();
-  const referencedTaskLogIds = new Set<string>();
   const userIds = new Set<string>();
 
   for (const s of sessions) {
     if (s.photoNoteId) referencedPhotoIds.add(s.photoNoteId);
-    if (s.taskLogId) referencedTaskLogIds.add(s.taskLogId);
     if (s.starterId) userIds.add(s.starterId);
     if (s.finisherId) userIds.add(s.finisherId);
     if (s.recoveredById) userIds.add(s.recoveredById);
@@ -767,7 +765,6 @@ async function buildUnifiedItems(startDate: Date, endDate: Date): Promise<{
         category: "dvt_leg",
         photoUrl: { not: null },
         deletedAt: null,
-        timerId: null,
         createdAt: { gte: startDate, lte: endDate },
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -788,11 +785,9 @@ async function buildUnifiedItems(startDate: Date, endDate: Date): Promise<{
     if (row.photoNoteId) allLinkedPhotoNoteIds.add(row.photoNoteId);
   }
 
-  const standaloneNotes = standaloneCandidateNotes.filter(
-    (n) =>
-      !allLinkedPhotoNoteIds.has(n.id) &&
-      (!n.taskLogId || !referencedTaskLogIds.has(n.taskLogId))
-  );
+  // A historical task/timer reference alone is not proof that a photo
+  // belongs to a canonical session. Retain its independent history item.
+  const standaloneNotes = standaloneCandidateNotes.filter(n => !allLinkedPhotoNoteIds.has(n.id));
 
   for (const n of standaloneNotes) {
     if (n.nurseId) userIds.add(n.nurseId);
@@ -1159,8 +1154,10 @@ export async function buildDvtSummary(params: {
     intensity: calendarIntensity(d.totalCount, d.combinedSeconds),
   }));
 
-  const totalDaysInRange = Math.max(1, dailyChart.length);
-  const activeDaysCount = dailyChart.filter((d) => d.totalCount > 0).length;
+  const totalDaysInRange = Math.max(1, spec.dayCount ?? (
+    parseTehranIsoDay(chartToIso).startOf("day").diff(parseTehranIsoDay(chartFromIso).startOf("day"), "days") + 1
+  ));
+  const activeDaysCount = dayBuckets.size;
   const frequencyPerDay = Math.round((combinedCount / totalDaysInRange) * 10) / 10;
 
   // Average gap between consecutive completed sessions' start times

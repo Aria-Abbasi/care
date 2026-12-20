@@ -22,6 +22,7 @@ import {
   formatJalaliDate,
   formatJalaliDateTime,
   toEnglishDigits,
+  tehranMoment,
   toPersianDigits,
 } from "@/lib/jalali";
 import {
@@ -166,9 +167,10 @@ export default function DvtMeasurementsSection({
 
     for (const m of filtered) {
       const jalaliDate = m.jalaliDate || formatJalaliDate(m.recordedAt);
-      const dayKey = m.recordedAt.slice(0, 10);
+      const dayKey: string = tehranMoment(m.recordedAt).locale("en").format("YYYY-MM-DD");
       const existing = byDay.get(dayKey) ?? { dayKey, jalaliDate };
       const cm = getMeasurementCm(m);
+      if (cm === null) continue;
       if (m.legSide === "right") existing.right = cm;
       if (m.legSide === "left") existing.left = cm;
       byDay.set(dayKey, existing);
@@ -185,10 +187,10 @@ export default function DvtMeasurementsSection({
     () => measurements.find((m) => m.site === chartSite && m.legSide === "left") ?? null,
     [measurements, chartSite]
   );
-  const latestDiff =
-    latestRight && latestLeft
-      ? Math.round((getMeasurementCm(latestRight) - getMeasurementCm(latestLeft)) * 10) / 10
-      : null;
+  const rightCm = latestRight ? getMeasurementCm(latestRight) : null;
+  const leftCm = latestLeft ? getMeasurementCm(latestLeft) : null;
+  const latestDiff = rightCm !== null && leftCm !== null
+    ? Math.round((rightCm - leftCm) * 10) / 10 : null;
 
   return (
     <div className="space-y-5">
@@ -359,7 +361,7 @@ export default function DvtMeasurementsSection({
               آخرین اندازه پای راست ({dvtSiteLabel(chartSite)})
             </div>
             <div className="text-xl font-black text-teal-700 dark:text-teal-300 mt-1">
-              {latestRight ? `${toPersianDigits(getMeasurementCm(latestRight))} سم` : "—"}
+              {rightCm !== null ? `${toPersianDigits(rightCm)} سم` : "—"}
             </div>
             <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
               {latestRight ? formatJalaliDateTime(latestRight.recordedAt) : "ثبت نشده"}
@@ -371,7 +373,7 @@ export default function DvtMeasurementsSection({
               آخرین اندازه پای چپ ({dvtSiteLabel(chartSite)})
             </div>
             <div className="text-xl font-black text-indigo-700 dark:text-indigo-300 mt-1">
-              {latestLeft ? `${toPersianDigits(getMeasurementCm(latestLeft))} سم` : "—"}
+              {leftCm !== null ? `${toPersianDigits(leftCm)} سم` : "—"}
             </div>
             <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
               {latestLeft ? formatJalaliDateTime(latestLeft.recordedAt) : "ثبت نشده"}
@@ -554,7 +556,7 @@ export default function DvtMeasurementsSection({
                       {m.siteLabelFa || dvtSiteLabel(m.site)}
                     </td>
                     <td className="py-2.5 px-3 font-black text-teal-700 dark:text-teal-300 whitespace-nowrap">
-                      {toPersianDigits(getMeasurementCm(m))} سانتی‌متر
+                      {getMeasurementCm(m) === null ? "—" : `${toPersianDigits(getMeasurementCm(m))} سانتی‌متر`}
                     </td>
                     <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                       {m.nurseName}

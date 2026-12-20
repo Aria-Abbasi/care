@@ -773,8 +773,8 @@ export default function AdminSchedulesPage() {
       showToast("لطفاً دارو را از لیست انتخاب کنید");
       return;
     }
-    if (mixedModes && formCategory === "medication" && (formRxReplacePrevious || !editingSchedule?.isActive)) {
-      showToast("برای نسخه جدید یک نوع زمان‌بندی برای همه نوبت‌ها انتخاب کنید");
+    if (mixedModes) {
+      showToast("برای همه نوبت‌ها یک نوع زمان‌بندی انتخاب کنید");
       return;
     }
     if (!formTitle.trim()) {
@@ -2744,7 +2744,7 @@ export default function AdminSchedulesPage() {
                   )}
                   {mixedModes && (
                     <p className="text-xs leading-6 text-amber-700 dark:text-amber-300">
-                      این فعالیت قدیمی ترکیبی است. برای حفظ تنظیمات قبلی نوع زمان‌بندی را تغییر ندهید. برای افزودن نوبت، یک نوع برای همه نوبت‌ها انتخاب کنید.
+                      این فعالیت قدیمی ترکیبی است. پیش از ذخیره، یک نوع زمان‌بندی برای همه نوبت‌ها انتخاب کنید.
                     </p>
                   )}
                 </fieldset>

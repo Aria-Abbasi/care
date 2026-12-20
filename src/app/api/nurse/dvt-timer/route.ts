@@ -2,16 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma, type ActiveTimer } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest, type AuthUser } from "@/lib/auth";
-import { DVT_TYPES, REVIEW_SECONDS, listTimers, secondsSince, serializeTimer } from "@/lib/timers";
+import { DVT_TYPES, REVIEW_SECONDS, listTimers, secondsSince, serializeTimer, timerLegSide, timerLegDescription } from "@/lib/timers";
 import { DVT_CANCEL_REASONS, formatDurationFa } from "@/lib/duration";
-import { tehranMoment } from "@/lib/jalali";
+import { scheduledOccurrence, OccurrenceConflict } from "@/lib/occurrences";
 
 class TimerError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
 }
 
 function failure(error: unknown) {
-  if (error instanceof TimerError) return NextResponse.json({ error: error.message }, { status: error.status });
+  if (error instanceof TimerError || error instanceof OccurrenceConflict) return NextResponse.json({ error: error.message }, { status: error.status });
   if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002", "P2034"].includes(error.code)) {
     return NextResponse.json({ error: "وضعیت تایمر تغییر کرده است؛ دوباره بررسی کنید" }, { status: 409 });
   }
@@ -39,7 +39,7 @@ function event(timer: ActiveTimer, actorId: string, action: "START" | "STOP" | "
   const { id, nurseId, startTime, taskTitle, scheduleId, templateId, occurrenceTime, photoNoteId, emergencyReason } = timer;
   return {
     timerId: id, starterId: nurseId, startedAt: startTime, actorId, action,
-    taskTitle, scheduleId, templateId, occurrenceTime, photoNoteId, emergencyReason, legSide: timer.legSide ?? "right",
+    taskTitle, scheduleId, templateId, occurrenceTime, photoNoteId, emergencyReason, legSide: timerLegSide(timer.legSide),
   };
 }
 
@@ -51,21 +51,18 @@ async function start(body: Record<string, unknown>, user: AuthUser) {
   if (legSide !== "right" && legSide !== "left") throw new TimerError("سمت پا نامعتبر است");
   const scheduleId = field(body.scheduleId);
   const templateId = field(body.templateId);
-  const occurrenceTime = field(body.occurrenceTime, 5);
+  let occurrenceTime = field(body.occurrenceTime, 5);
   if (scheduleId && templateId) throw new TimerError("منبع فعالیت نامعتبر است");
   if ((scheduleId && !occurrenceTime) || (occurrenceTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(occurrenceTime))) {
     throw new TimerError("ساعت نوبت نامعتبر است");
   }
   const taskTitle = field(body.taskTitle) || (legSide === "left" ? "مراقبت DVT پای چپ" : "مراقبت DVT پای راست");
-  const today = tehranMoment().startOf("day").toDate();
-  const occurrenceKey = JSON.stringify(scheduleId
-    ? ["schedule", scheduleId, today, occurrenceTime, legSide]
-    : templateId ? ["template", templateId, legSide] : ["manual", taskTitle, legSide]);
-
   const timer = await prisma.$transaction(async tx => {
+    const now = new Date();
+    const schedule = scheduleId ? await tx.schedule.findUnique({ where: { id: scheduleId } }) : null;
     if (scheduleId || templateId) {
       const source = scheduleId
-        ? await tx.schedule.findUnique({ where: { id: scheduleId } })
+        ? schedule
         : await tx.adhocSuggestion.findUnique({ where: { id: templateId! } });
       if (!source?.isActive || ![source.category, source.vitalType, "itemType" in source && source.itemType]
         .some(v => typeof v === "string" && DVT_TYPES.includes(v))) {
@@ -80,20 +77,34 @@ async function start(body: Record<string, unknown>, user: AuthUser) {
         );
       }
     }
-    if (scheduleId && await tx.taskLog.findFirst({ where: {
-      scheduleId, occurrenceTime, status: "DONE", legSide, startedAt: { gte: today },
-    } })) throw new TimerError("این نوبت قبلاً ثبت شده است", 409);
+    let occurrenceKey: string;
+    if (schedule) {
+      const slot = await scheduledOccurrence(tx, schedule, occurrenceTime, now);
+      occurrenceTime = slot.time;
+      const byDay = { gte: slot.dayStart, lt: slot.dayEnd };
+      const bySlot = slot.identity === "daily" ? {} : { occurrenceTime };
+      occurrenceKey = JSON.stringify(["schedule", schedule.id, slot.dayStart, slot.identity, legSide]);
+      if (await tx.taskLog.findFirst({ where: {
+        scheduleId, status: "DONE", legSide, startedAt: byDay, ...bySlot,
+      } })) throw new TimerError("این نوبت قبلاً ثبت شده است", 409);
+      if (await tx.activeTimer.findFirst({ where: {
+        scheduleId, timerType: { in: DVT_TYPES }, startTime: byDay, ...bySlot,
+        OR: [{ legSide }, { legSide: null }, { legSide: "unknown" }],
+      } })) throw new TimerError("تایمر این فعالیت در حال اجراست", 409);
+    } else {
+      occurrenceKey = JSON.stringify(templateId ? ["template", templateId, legSide] : ["manual", taskTitle, legSide]);
+      // Preserve legacy active timers lacking a side without assuming which leg.
+      if (!templateId && await tx.activeTimer.findFirst({ where: {
+        occurrenceKey: null, timerType: { in: DVT_TYPES }, scheduleId: null, taskTitle,
+        OR: [{ legSide }, { legSide: null }, { legSide: "unknown" }],
+      } })) throw new TimerError("تایمر این فعالیت در حال اجراست", 409);
+    }
     if (await tx.activeTimer.findUnique({ where: { occurrenceKey } })) {
       throw new TimerError("تایمر این فعالیت در حال اجراست", 409);
     }
-    // Legacy rows lack an occurrence key and correspond to the right leg.
-    if (legSide === "right" && !templateId && await tx.activeTimer.findFirst({ where: {
-      occurrenceKey: null, timerType: { in: DVT_TYPES }, scheduleId,
-      ...(scheduleId ? { startTime: { gte: today }, OR: [{ occurrenceTime }, { occurrenceTime: null }] } : { taskTitle }),
-    } })) throw new TimerError("تایمر این فعالیت در حال اجراست", 409);
 
     const row = await tx.activeTimer.create({ data: {
-      timerType: "dvt_care", nurseId: user.id, startTime: new Date(), occurrenceKey,
+      timerType: "dvt_care", nurseId: user.id, startTime: now, occurrenceKey,
       scheduleId, templateId, taskTitle, occurrenceTime, legSide, photoNoteId, emergencyReason,
     } });
     let photoUrl = null;
@@ -172,7 +183,7 @@ async function finish(body: Record<string, unknown>, user: AuthUser) {
         create: {
           timerId: id,
           status: "CANCELLED",
-          legSide: timer.legSide ?? "right",
+          legSide: timerLegSide(timer.legSide),
           taskTitle: timer.taskTitle || "مراقبت DVT",
           scheduleId: timer.scheduleId,
           templateId: timer.templateId,
@@ -207,14 +218,14 @@ async function finish(body: Record<string, unknown>, user: AuthUser) {
       elapsedSeconds = value;
     }
     const durationStr = formatDurationFa(elapsedSeconds);
-    const legSide = timer.legSide ?? "right";
+    const legSide = timerLegSide(timer.legSide);
     const now = new Date();
     const schedule = timer.scheduleId && await tx.schedule.findUnique({ where: { id: timer.scheduleId } });
     const taskLog = await tx.taskLog.create({ data: {
       timerId: timer.id, startedById: timer.nurseId, startedAt: timer.startTime, durationSeconds: elapsedSeconds,
       emergencyReason: timer.emergencyReason, legSide, scheduleId: schedule ? schedule.id : null,
       taskTitle: timer.taskTitle || "مراقبت DVT", nurseId: user.id, status: "DONE",
-      notes: "مراقبت DVT: " + durationStr + (legSide === "left" ? " بالا بردن پای چپ" : " بالا بردن پای راست"),
+      notes: "مراقبت DVT: " + durationStr + " " + timerLegDescription(legSide),
       completedAt: now, occurrenceTime: timer.occurrenceTime, templateId: timer.templateId,
     } });
     const vital = await tx.vitalLog.create({ data: {
@@ -222,7 +233,11 @@ async function finish(body: Record<string, unknown>, user: AuthUser) {
       extraData: JSON.stringify({ timerId: id, taskLogId: taskLog.id, legSide, startedById: timer.nurseId }),
     } });
     if (timer.photoNoteId) {
-      await tx.clinicalNote.update({ where: { timerId: id }, data: { taskLogId: taskLog.id } });
+      const linked = await tx.clinicalNote.updateMany({
+        where: { id: timer.photoNoteId, timerId: id, taskLogId: null, category: "dvt_leg" },
+        data: { taskLogId: taskLog.id },
+      });
+      if (linked.count !== 1) throw new TimerError("ارتباط تصویر با تایمر قابل تأیید نیست", 409);
     }
     await tx.timerEvent.create({ data: {
       ...event(timer, user.id, "STOP"), taskLogId: taskLog.id, vitalLogId: vital.id, durationSeconds: elapsedSeconds,

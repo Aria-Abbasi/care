@@ -271,8 +271,9 @@ export function getCalendarDayCount(day: DvtCalendarActivityDay): number {
   return Number(day.count ?? day.sessionCount ?? 0);
 }
 
-export function getMeasurementCm(m: DvtMeasurement): number {
-  return Number(m.valueCm ?? m.valueNum ?? 0);
+export function getMeasurementCm(m: DvtMeasurement): number | null {
+  const value = m.valueCm ?? m.valueNum;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 export const DVT_RANGE_OPTIONS: Array<{ id: DvtRange; label: string }> = [

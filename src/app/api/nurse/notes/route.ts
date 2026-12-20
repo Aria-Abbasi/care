@@ -1,3 +1,5 @@
+import { claimScheduledOccurrence, OccurrenceConflict } from "@/lib/occurrences";
+import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
@@ -70,7 +72,6 @@ export async function POST(request: NextRequest) {
     if (rawOccurrenceTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawOccurrenceTime)) {
       return badRequest("ساعت نوبت انتخاب‌شده نامعتبر است — قالب درست HH:mm است");
     }
-    const cleanOccurrenceTime = rawOccurrenceTime || null;
 
     if (noteText.length > MAX_NOTE_LENGTH) {
       return badRequest("متن یادداشت بیش از حد طولانی است");
@@ -101,18 +102,14 @@ export async function POST(request: NextRequest) {
     const photoUrl = saved?.url ?? null;
 
     const result = await prisma.$transaction(async (tx) => {
+      const completedAt = new Date();
+      let cleanOccurrenceTime = rawOccurrenceTime || null;
+      let occurrenceKey: string | null = null;
       let taskLog = null;
       if (markDone && (cleanScheduleId || cleanTemplateId || cleanTaskTitle)) {
         if (cleanScheduleId) {
           const schedule = await tx.schedule.findUnique({
             where: { id: cleanScheduleId },
-            select: {
-              id: true,
-              category: true,
-              itemType: true,
-              vitalType: true,
-              medicationId: true,
-            },
           });
           if (!schedule) {
             throw new NoteGuardError("برنامه مورد نظر یافت نشد", 404);
@@ -137,6 +134,9 @@ export async function POST(request: NextRequest) {
               409
             );
           }
+          const occurrence = await claimScheduledOccurrence(tx, schedule, cleanOccurrenceTime, completedAt);
+          cleanOccurrenceTime = occurrence.time;
+          occurrenceKey = occurrence.key;
         }
 
         if (cleanTemplateId) {
@@ -176,8 +176,9 @@ export async function POST(request: NextRequest) {
             nurseId: user.id,
             status: "DONE",
             notes: noteText || (photoUrl ? "ثبت تصویر بالینی" : "یادداشت بالینی"),
-            completedAt: new Date(),
+            completedAt,
             occurrenceTime: cleanOccurrenceTime,
+            occurrenceKey,
             templateId: cleanTemplateId,
           },
         });
@@ -207,9 +208,11 @@ export async function POST(request: NextRequest) {
       taskLog: result.taskLog,
     });
   } catch (error) {
-    if (error instanceof NoteGuardError) {
+    if (error instanceof NoteGuardError || error instanceof OccurrenceConflict) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002","P2034"].includes(error.code))
+      return NextResponse.json({ error: "ثبت هم‌زمان انجام شد. فهرست را به‌روز کنید." }, { status: 409 });
     console.error("Clinical note error:", error);
     return NextResponse.json({ error: "Failed to save note" }, { status: 500 });
   }

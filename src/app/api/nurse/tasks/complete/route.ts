@@ -1,6 +1,4 @@
-import { occurrencesForDay } from "@/lib/occurrences";
-import { displayMeal } from "@/lib/mealEngine";
-import { tehranMoment } from "@/lib/jalali";
+import { claimScheduledOccurrence, OccurrenceConflict } from "@/lib/occurrences";
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -62,7 +60,6 @@ export async function POST(request: NextRequest) {
     const cleanTemplateId = typeof templateId === "string" ? templateId.trim() || null : null;
     const log = await prisma.$transaction(async tx => {
         const completedAt = new Date();
-        const day = tehranMoment(completedAt).startOf("day");
         const schedule = cleanScheduleId ? await tx.schedule.findUnique({
           where: {id: cleanScheduleId}, include: {prescription:true}
         }) : null;
@@ -75,20 +72,10 @@ export async function POST(request: NextRequest) {
           throw new Conflict("داروی این نوبت پیدا نشد.");
         let cleanOccurrenceTime = rawOccurrenceTime || null;
         let occurrenceKey: string | null = null;
-        if (schedule && targetMedicationId) {
-          const meal = schedule.rulesJson ? displayMeal(schedule, await tx.mealTimeSlot.findMany()) : null;
-          const slots = occurrencesForDay(schedule, meal?.targetTime ?? schedule.targetTime, completedAt);
-          if (!cleanOccurrenceTime && slots.length === 1) cleanOccurrenceTime = slots[0];
-          if (!cleanOccurrenceTime || !slots.includes(cleanOccurrenceTime))
-            throw new Conflict("نوبت تغییر کرده یا برای امروز معتبر نیست. فهرست را به‌روز کنید.");
-          const hourly = schedule.intervalUnit === "HOURS";
-          occurrenceKey = JSON.stringify([schedule.id,day.valueOf(),hourly ? cleanOccurrenceTime : "daily"]);
-          // Check pre-migration logs too. A moved daily meal is still the same dose.
-          const previous = await tx.taskLog.findFirst({where:{
-            scheduleId:schedule.id, completedAt:{gte:day.toDate(),lt:day.clone().add(1,"day").toDate()},
-            ...(hourly ? {OR:[{occurrenceTime:cleanOccurrenceTime},{occurrenceTime:null}]} : {})
-          }});
-          if (previous) throw new Conflict("این نوبت قبلاً ثبت شده است.");
+        if (schedule) {
+          const occurrence = await claimScheduledOccurrence(tx, schedule, cleanOccurrenceTime, completedAt);
+          cleanOccurrenceTime = occurrence.time;
+          occurrenceKey = occurrence.key;
         }
         const stockDeducted = Boolean(targetMedicationId && status === "DONE");
         if (targetMedicationId) {
@@ -138,7 +125,7 @@ export async function POST(request: NextRequest) {
       });
     return NextResponse.json({ success: true, log });
   } catch (error) {
-    if (error instanceof Conflict) return NextResponse.json({error:error.message},{status:error.status});
+    if (error instanceof Conflict || error instanceof OccurrenceConflict) return NextResponse.json({error:error.message},{status:error.status});
     if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002","P2034"].includes(error.code))
       return NextResponse.json({error:"ثبت هم‌زمان انجام شد. فهرست را به‌روز کنید."},{status:409});
     console.error("Task completion failed");

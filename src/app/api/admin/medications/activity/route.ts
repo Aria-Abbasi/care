@@ -9,7 +9,6 @@ import {
   SCHEDULE_TIME_REGEX,
   findDuplicateTimingSignature,
   resolveTimingModePatch,
-  readMealTimingRules,
 } from "@/lib/scheduleForm";
 
 const INTERVAL_UNITS = ["ONCE", "HOURS", "DAYS", "WEEKS"];
@@ -361,10 +360,7 @@ export async function PUT(request: NextRequest) {
       });
       const existingById = new Map(existingActive.map((s) => [s.id, s]));
 
-      const legacyMixed = new Set(existingActive.map(row => Boolean(readMealTimingRules(row.rulesJson)))).size > 1;
-      const preserveModes = legacyMixed && scheduleItems.every(row => row.id && existingById.has(row.id) &&
-        Boolean(readMealTimingRules(existingById.get(row.id)?.rulesJson)) === Boolean(readMealTimingRules(row.rulesJson)));
-      await resolveScheduleTimings(tx, scheduleItems, !preserveModes);
+      await resolveScheduleTimings(tx, scheduleItems, true);
       if (findDuplicateTimingSignature(scheduleItems) !== null)
         throw new MealTimingError("دو نوبت با زمان و الگوی تکرار یکسان مجاز نیست.");
       for (const item of scheduleItems) {

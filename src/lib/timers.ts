@@ -4,6 +4,14 @@ import { prisma } from "@/lib/prisma";
 export const DVT_TYPES = ["dvt_care", "dvt_timer"];
 export const REVIEW_SECONDS = 4 * 60 * 60;
 
+export function timerLegSide(side: string | null | undefined): "right" | "left" | "unknown" {
+  return side === "right" || side === "left" ? side : "unknown";
+}
+
+export function timerLegDescription(side: string | null | undefined) {
+  return side === "right" ? "بالا بردن پای راست" : side === "left" ? "بالا بردن پای چپ" : "بالا بردن پا (سمت نامشخص)";
+}
+
 export function secondsSince(start: Date) {
   return Math.max(0, Math.floor((Date.now() - start.getTime()) / 1000));
 }
@@ -13,7 +21,7 @@ export function serializeTimer(timer: ActiveTimer, starterName: string | null, p
   return {
     id: timer.id, nurseId: timer.nurseId, starterName, startTime: timer.startTime.toISOString(),
     timerType: timer.timerType, taskTitle: timer.taskTitle, scheduleId: timer.scheduleId,
-    templateId: timer.templateId, occurrenceTime: timer.occurrenceTime, legSide: timer.legSide ?? "right",
+    templateId: timer.templateId, occurrenceTime: timer.occurrenceTime, legSide: timerLegSide(timer.legSide),
     photoUrl, photoNoteId: timer.photoNoteId, emergencyReason: timer.emergencyReason,
     elapsedSeconds, stale: elapsedSeconds > REVIEW_SECONDS,
   };

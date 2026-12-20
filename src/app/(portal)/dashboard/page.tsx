@@ -59,6 +59,8 @@ interface AnalyticsData {
     lastBowelDate?: string | null;
     lastBowelGrade?: string;
     bowelAlert: boolean;
+    intakeCount: number;
+    outputCount: number;
     todayIntake: number;
     todayOutput: number;
     retentionRisk: boolean;
@@ -310,7 +312,15 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     fetchAnalytics();
+    const refresh = () => { if (!document.hidden) void fetchAnalytics(); };
+    const interval = window.setInterval(refresh, 30000);
+    const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("care-meals");
+    if (channel) channel.onmessage = refresh;
+    document.addEventListener("visibilitychange", refresh);
     return () => {
+      window.clearInterval(interval);
+      channel?.close();
+      document.removeEventListener("visibilitychange", refresh);
       analyticsAbortRef.current?.abort();
     };
   }, [fetchAnalytics]);
@@ -349,14 +359,9 @@ export default function AdminDashboardPage() {
     !!data && bowelHours !== null && !(bowelHours === 0 && !data.kpi.lastBowelDate);
   const hasGlucoseData =
     !!data && ((data.glucoseChart?.length ?? 0) > 0 || (data.kpi.glucoseAvg ?? 0) > 0);
-  // Fluid cards need real volumes: for "today" the API returns padded zero slots,
-  // so chart length alone would wrongly render "۰ cc" instead of "—".
-  const hasFluidData =
-    !!data &&
-    (data.fluidBalanceChart?.some(
-      (d) => Number(d?.intake) > 0 || Number(d?.output) > 0
-    ) ??
-      false);
+  const hasIntake = (data?.kpi.intakeCount ?? 0) > 0;
+  const hasOutput = (data?.kpi.outputCount ?? 0) > 0;
+  const hasFluidData = hasIntake && hasOutput;
   const dvtSummary = data?.dvtSummary ?? null;
   const rangeLabelText = dvtRangeLabel(range, customFrom, customTo);
   const rightActiveTimer = getLegActiveTimer(dvtSummary, "right");
@@ -583,11 +588,11 @@ export default function AdminDashboardPage() {
             </span>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-2xl font-black text-sky-700 dark:text-sky-400 font-mono">
-                {hasFluidData && data ? toPersianDigits(data.kpi.todayIntake) : data ? "—" : pendingText}
+                {hasIntake && data ? toPersianDigits(data.kpi.todayIntake) : data ? "—" : pendingText}
               </span>
               <span className="text-xs text-slate-400">/</span>
               <span className="text-2xl font-black text-amber-700 dark:text-amber-400 font-mono">
-                {hasFluidData && data ? toPersianDigits(data.kpi.todayOutput) : data ? "—" : pendingText}
+                {hasOutput && data ? toPersianDigits(data.kpi.todayOutput) : data ? "—" : pendingText}
               </span>
               <span className="text-xs font-bold text-slate-500 dark:text-slate-400">cc</span>
             </div>
@@ -1107,7 +1112,7 @@ export default function AdminDashboardPage() {
                 }`}
               >
                 <div>
-                  <div className="font-black text-slate-900 dark:text-slate-100">{item.text}</div>
+                  <div className="font-black text-slate-900 dark:text-slate-100 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                     {item.jalaliDateTime}
                   </div>

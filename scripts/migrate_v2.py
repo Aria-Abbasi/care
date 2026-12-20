@@ -83,6 +83,7 @@ def migrate(path, backup_dir=None):
         db.execute('CREATE INDEX IF NOT EXISTS BackupDownload_jobId_idx ON BackupDownload(jobId)')
 
         # V2.1: Canonical DvtSession table + safe idempotent backfill
+        dvt_table_existed = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='DvtSession'").fetchone()
         db.execute("""CREATE TABLE IF NOT EXISTS "DvtSession" (
             "id" TEXT NOT NULL PRIMARY KEY,
             "timerId" TEXT,
@@ -131,7 +132,8 @@ def migrate(path, backup_dir=None):
         db.execute('CREATE INDEX IF NOT EXISTS "DvtSession_starterId_idx" ON "DvtSession"("starterId")')
         db.execute('CREATE INDEX IF NOT EXISTS "DvtSession_finisherId_idx" ON "DvtSession"("finisherId")')
 
-        _backfill_dvt_sessions(db)
+        if not dvt_table_existed:
+            _backfill_dvt_sessions(db)
         _migrate_medical_documents(db)
 
         if db.execute("PRAGMA foreign_key_check").fetchone():

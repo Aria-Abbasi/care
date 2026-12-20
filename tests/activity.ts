@@ -33,7 +33,7 @@ async function run() {
   assert.equal(update.status,200);
   const items = (await (await timeline(request(undefined,"GET"))).json()).schedules;
   assert.equal(items.length,1);
-  assert.equal(items[0].targetTime,"14:50");
+  assert.equal(items[0].targetTime,"13:30");
   assert.equal(items[0].isCompleted,true);
   assert.equal((await prisma.taskLog.findFirstOrThrow()).occurrenceTime,"13:30");
   assert.equal((await prisma.medication.findFirstOrThrow()).stockCount,9);

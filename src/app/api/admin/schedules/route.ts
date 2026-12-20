@@ -128,6 +128,7 @@ function prismaErrorResponse(error: unknown) {
     if (error.code === "P2025") {
       return NextResponse.json({ error: "رکورد مورد نظر یافت نشد." }, { status: 404 });
     }
+    if (error.code === "P2034") return NextResponse.json({ error: "برنامه هم‌زمان تغییر کرده است. فهرست را به‌روز کنید." }, { status: 409 });
     if (error.code === "P2002") {
       return NextResponse.json({ error: "رکورد تکراری است و امکان ذخیره وجود ندارد." }, { status: 400 });
     }
@@ -952,6 +953,12 @@ export async function PATCH(request: NextRequest) {
       }
 
       const groupSchedules = await prisma.$transaction(async (tx) => {
+        const currentRows = await tx.schedule.findMany({
+          where: existingSchedule.groupId ? { groupId: existingSchedule.groupId } : { id },
+        });
+        if (currentRows.length !== groupRows.length || currentRows.some(row =>
+          row.updatedAt.getTime() !== groupRowsById.get(row.id)?.updatedAt.getTime()))
+          throw new MealTimingError("برنامه هم‌زمان تغییر کرده است. فهرست را به‌روز کنید.", 409);
         if (targetMedId && targetIsActive) {
           const currentMed = await tx.medication.findUnique({ where: { id: targetMedId } });
           if (currentMed && !currentMed.isActive) {
@@ -965,8 +972,7 @@ export async function PATCH(request: NextRequest) {
           ...(block.id ? groupRowsById.get(block.id)! : createBase),
           ...data, ...block.data, targetTime: String(block.data.targetTime),
         }));
-        const modes = new Set(groupRows.map(row => Boolean(readMealTimingRules(row.rulesJson))));
-        await resolveScheduleTimings(tx, effective, modes.size === 1);
+        await resolveScheduleTimings(tx, effective, true);
         if (findDuplicateTimingSignature(effective) !== null)
           throw new MealTimingError("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد.");
         effective.forEach((row, i) => {
@@ -1025,7 +1031,7 @@ export async function PATCH(request: NextRequest) {
           );
         }
       }
-      if ("rulesJson" in data || "targetTime" in data || data.isActive) {
+      if (["rulesJson", "targetTime", "daysOfWeek", "intervalUnit", "intervalValue"].some(key => key in data) || data.isActive) {
         const current = await tx.schedule.findUniqueOrThrow({ where: { id } });
         const effective = { ...current, ...data };
         await resolveScheduleTimings(tx, [effective]);
@@ -1034,7 +1040,7 @@ export async function PATCH(request: NextRequest) {
         if (current.groupId) {
           const peers = await tx.schedule.findMany({ where: { groupId: current.groupId, id: { not: id } } });
           const isMeal = (row: {rulesJson: string | null}) => !!readMealTimingRules(row.rulesJson);
-          if (peers.some(row => isMeal(row) !== isMeal(effective)) && peers.every(row => isMeal(row) === isMeal(current)))
+          if (peers.some(row => isMeal(row) !== isMeal(effective)))
             throw new MealTimingError("نوع زمان‌بندی را برای کل فعالیت تغییر دهید.");
           if (findDuplicateTimingSignature([...peers, effective]) !== null)
             throw new MealTimingError("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد.");

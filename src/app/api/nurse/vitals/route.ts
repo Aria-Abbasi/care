@@ -1,8 +1,10 @@
+import { vitalSummary } from "@/lib/vitalNotes";
 import { digestiveText, isDigestive } from "@/lib/digestiveNotes";
+import { claimScheduledOccurrence, OccurrenceConflict } from "@/lib/occurrences";
+import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
-import { formatDurationFa } from "@/lib/duration";
 
 // Canonical VitalLog types (see prisma/schema.prisma comment). "dvt_care" is
 // the ad-hoc/UI alias of the "dvt_timer" VitalLog type (src/lib/adhoc-meta.ts).
@@ -32,10 +34,6 @@ const MEAL_TAGS = [
 const BOWEL_GRADES = ["partial", "1_plus", "2_plus", "3_plus", "normal"];
 
 const MAX_DVT_SECONDS = 4 * 60 * 60;
-
-function formatDuration(totalSeconds: number): string {
-  return formatDurationFa(totalSeconds);
-}
 
 function badRequest(error: string) {
   return NextResponse.json({ error }, { status: 400 });
@@ -90,7 +88,6 @@ export async function POST(request: NextRequest) {
     if (rawOccurrenceTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(rawOccurrenceTime)) {
       return badRequest("ساعت نوبت انتخاب‌شده نامعتبر است — قالب درست HH:mm است");
     }
-    const cleanOccurrenceTime = rawOccurrenceTime || null;
 
     const type =
       typeof rawType === "string" ? VITAL_TYPE_ALIASES[rawType.trim()] || rawType.trim() : "";
@@ -165,6 +162,22 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await prisma.$transaction(async tx => {
+      const recordedAt = new Date();
+      const cleanScheduleId =
+        scheduleId !== undefined && scheduleId !== null && String(scheduleId).trim()
+          ? String(scheduleId).split("_")[0]
+          : null;
+      let cleanOccurrenceTime = rawOccurrenceTime || null;
+      let occurrenceKey: string | null = null;
+      if (cleanScheduleId) {
+        const schedule = await tx.schedule.findUnique({ where: { id: cleanScheduleId } });
+        if (!schedule || schedule.medicationId || schedule.itemType === "medication" || schedule.category === "medication" ||
+          [schedule.category, schedule.itemType, schedule.vitalType].some(v => v === "dvt_care" || v === "dvt_timer"))
+          throw new OccurrenceConflict("ثبت این فعالیت از مسیر علائم حیاتی مجاز نیست.");
+        const occurrence = await claimScheduledOccurrence(tx, schedule, cleanOccurrenceTime, recordedAt);
+        cleanOccurrenceTime = occurrence.time;
+        occurrenceKey = occurrence.key;
+      }
       let metadata = extraData;
       if (typeof metadata === "string") {
         try { metadata = JSON.parse(metadata); } catch { metadata = { text: metadata }; }
@@ -172,7 +185,7 @@ export async function POST(request: NextRequest) {
       const vital = await tx.vitalLog.create({
         data: {
           nurseId: user.id,
-          recordedAt: new Date(),
+          recordedAt,
           type,
           valueNum: num,
           valueText: typeof valueText === "string" && valueText.trim() ? valueText.trim() : null,
@@ -185,22 +198,8 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      const cleanScheduleId =
-        scheduleId !== undefined && scheduleId !== null && String(scheduleId).trim()
-          ? String(scheduleId).split("_")[0]
-          : null;
-      let valueSummary = "";
-      if (type === "blood_sugar") valueSummary = `قند خون: ${num} mg/dL${mealTag ? ` (${mealTag})` : ""}`;
-      else if (type === "blood_pressure") valueSummary = `فشار خون: ${sys}/${dia} mmHg`;
-      else if (type === "water_intake") valueSummary = `مصرف مایعات: ${num} cc`;
-      else if (type === "dvt_timer") valueSummary = `مراقبت DVT: ${formatDuration(num as number)} بالا بردن پا`;
-      else if (type === "urine_output") {
-        const color = typeof metadata?.color === "string" ? metadata.color.trim() : "";
-        const detail = color && vital.valueText?.startsWith("تخلیه ادرار ") ? color : vital.valueText || color;
-        valueSummary = `تخلیه ادرار: ${num} cc${detail ? ` (${detail})` : ""}`;
-      }
-      else if (isDigestive(type)) valueSummary = digestiveText(vital, undefined).summary;
-      else if (type === "weight") valueSummary = `وزن: ${num} kg`;
+      const description = isDigestive(type) ? digestiveText(vital, undefined) : vitalSummary(vital);
+      const valueSummary = description.summary;
 
       const defaultTitles: Record<string, string> = {
         blood_sugar: "ثبت قند خون",
@@ -226,8 +225,9 @@ export async function POST(request: NextRequest) {
           nurseId: user.id,
           status: "DONE",
           notes: valueSummary || valueText || null,
-          completedAt: new Date(),
+          completedAt: recordedAt,
           occurrenceTime: cleanOccurrenceTime,
+          occurrenceKey,
           templateId:
             templateId !== undefined && templateId !== null && String(templateId).trim()
               ? String(templateId).trim()
@@ -238,7 +238,7 @@ export async function POST(request: NextRequest) {
       const linked = await tx.vitalLog.update({
         where: { id: vital.id },
         data: { valueText: isDigestive(type) ? valueSummary : undefined, extraData: JSON.stringify({
-          ...(metadata && typeof metadata === "object" ? metadata : {}),
+          ...description.metadata,
           taskLogId: taskLog.id, scheduleId: cleanScheduleId || undefined,
           adhocTemplateId: templateId || undefined, adhocCategory: category || undefined,
         }) },
@@ -247,6 +247,10 @@ export async function POST(request: NextRequest) {
     });
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
+    if (error instanceof OccurrenceConflict)
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ["P2002","P2034"].includes(error.code))
+      return NextResponse.json({ error: "ثبت هم‌زمان انجام شد. فهرست را به‌روز کنید." }, { status: 409 });
     console.error("Vital log error:", error);
     return NextResponse.json({ error: "Failed to log vitals" }, { status: 500 });
   }

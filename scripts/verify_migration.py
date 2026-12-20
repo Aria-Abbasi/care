@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from migrate_v2 import migrate
 
 # Tables where additive backfill/seed rows are intentionally inserted when absent
-SEED_OR_BACKFILL_TABLES = {"DvtSession", "MedicalDocumentType", "BodyPart"}
+SEED_OR_BACKFILL_TABLES = {"MedicalDocumentType", "BodyPart"}
 
 
 def snapshot_tables(con, tables):
