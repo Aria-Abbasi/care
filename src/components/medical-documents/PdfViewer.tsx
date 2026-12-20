@@ -186,26 +186,16 @@ export default function PdfViewer({
   }, [url, initialPage, reloadNonce]);
 
   // Render active page to canvas
-  const renderPage = useCallback(async () => {
+  const renderPage = useCallback(async (signal: AbortSignal) => {
     const doc = pdfDocRef.current;
     const canvas = canvasRef.current;
     if (!doc || !canvas || numPages <= 0) return;
 
-    if (renderTaskRef.current) {
-      try {
-        renderTaskRef.current.cancel();
-      } catch {
-        // ignore
-      }
-      renderTaskRef.current = null;
-    }
-
-    let cancelled = false;
     setRenderingPage(true);
 
     try {
       const page = await doc.getPage(pageNumber);
-      if (cancelled) return;
+      if (signal.aborted) return;
 
       const baseViewport = page.getViewport({ scale: 1 });
       let effectiveScale = zoom;
@@ -238,26 +228,29 @@ export default function PdfViewer({
       ) {
         return;
       }
-      if (!cancelled) {
+      if (!signal.aborted) {
         console.error("PdfViewer render error:", err);
         setError("خطا در رندر صفحه PDF. لطفاً دوباره تلاش کنید یا فایل را دانلود نمایید.");
       }
     } finally {
-      if (!cancelled) {
+      if (!signal.aborted) {
         setRenderingPage(false);
       }
     }
-
-    return () => {
-      cancelled = true;
-    };
   }, [numPages, pageNumber, zoom, fitWidth, containerWidth]);
 
   useEffect(() => {
     if (!loadingDoc && !error && numPages > 0) {
-      renderPage();
+      // Register cleanup synchronously, including while getPage is pending.
+      const controller = new AbortController();
+      void renderPage(controller.signal);
+      return () => {
+        controller.abort();
+        renderTaskRef.current?.cancel();
+        renderTaskRef.current = null;
+      };
     }
-  }, [loadingDoc, error, numPages, renderPage]);
+  }, [url, initialPage, reloadNonce, loadingDoc, error, numPages, renderPage]);
 
   function goToPage(nextPage: number) {
     if (numPages <= 0) return;
@@ -443,15 +436,15 @@ export default function PdfViewer({
       {/* Canvas Stage */}
       <div
         ref={containerRef}
-        className="relative flex-1 overflow-auto p-4 min-h-[380px] max-h-[75vh] flex items-start justify-center"
+        className="relative flex-1 overflow-auto p-4 min-h-[380px] max-h-[75vh] flex items-start"
       >
         {loadingDoc ? (
-          <div className="w-full max-w-xl my-6 space-y-3 animate-pulse">
+          <div className="w-full max-w-xl mx-auto my-6 space-y-3 animate-pulse">
             <div className="h-5 w-40 mx-auto rounded-lg bg-slate-200 dark:bg-slate-800" />
             <div className="aspect-[3/4] w-full rounded-2xl bg-slate-200 dark:bg-slate-800" />
           </div>
         ) : error ? (
-          <div className="my-auto max-w-md w-full rounded-2xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 p-5 text-center space-y-3">
+          <div className="m-auto max-w-md w-full rounded-2xl border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 p-5 text-center space-y-3">
             <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
             <p className="text-sm font-bold text-rose-700 dark:text-rose-300 leading-relaxed">
               {error}
@@ -476,7 +469,7 @@ export default function PdfViewer({
             </div>
           </div>
         ) : (
-          <div className="relative inline-flex flex-col items-center">
+          <div className="relative mx-auto shrink-0 inline-flex flex-col items-center">
             {renderingPage && (
               <div className="absolute inset-0 z-10 flex items-center justify-center bg-slate-900/15 dark:bg-slate-950/35 rounded-xl backdrop-blur-[1px]">
                 <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 shadow text-xs font-bold text-slate-700 dark:text-slate-200">

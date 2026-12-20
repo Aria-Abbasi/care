@@ -48,10 +48,16 @@ async function main() {
   // Malformed JSON on restock returns 400
   assert.equal((await restock(req(nurseA.token, "POST", "{bad-json"))).status, 400);
 
-  // Purchase 12 -> stock 20 -> 32
-  const buyRes = await restock(req(nurseA.token, "POST", {
-    medicationId: medA.id, amount: 12, pharmacy: "داروخانه تست", notes: "نسخه جدید",
-  }));
+  const requestKey=crypto.randomUUID();
+  const purchase=(amount:unknown)=>{
+    const request=req(nurseA.token,"POST",{medicationId:medA.id,amount,pharmacy:"داروخانه تست",notes:"نسخه جدید"});
+    request.headers.set("Idempotency-Key",requestKey);
+    return restock(request);
+  };
+  assert.equal((await purchase(true)).status,400);
+  const buyRes=await purchase(12);
+  assert.equal((await (await purchase(12)).json()).replayed,true);
+  assert.equal((await purchase(13)).status,409);
   assert.equal(buyRes.status, 200);
   const bought = await buyRes.json();
   assert.equal(await getStock(medA.id), 32);
@@ -226,7 +232,10 @@ async function main() {
     action: "START", legSide: "left", photoNoteId: photo1.id, taskTitle: "DVT پای چپ",
   }))).json();
   const stop1 = await (await timerAction(req(nurseA.token, "POST", { action: "STOP", timerId: start1.timer.id }))).json();
-  assert.equal((await editLog(req(nurseA.token, "PUT", { taskLogId: stop1.taskLog.id, valueNum: 600, notes: "ویرایش جلسه" }))).status, 200);
+  const correction={taskLogId: stop1.taskLog.id,valueNum:600,notes:"ویرایش جلسه"};
+  const proposed=await editLog(req(nurseA.token,"PUT",correction));
+  assert.equal(proposed.status,409);
+  assert.equal((await editLog(req(nurseA.token,"PUT",{...correction,confirmStart:(await proposed.json()).confirmStart}))).status,200);
   assert.equal((await undoTask(req(nurseA.token, "POST", { taskLogId: stop1.taskLog.id }))).status, 200);
   const undoneSession = await prisma.dvtSession.findUniqueOrThrow({ where: { timerId: start1.timer.id } });
   assert.equal(undoneSession.status, "UNDONE");

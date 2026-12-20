@@ -30,11 +30,12 @@ async function main() {
     data: { username: uname, fullName: "کاربر تست", role: "NURSE", passwordHash: await hashPassword(goodPass) },
   });
 
+  process.env.CARE_TRUST_PROXY = "1";
   const makeLogin = (ip: string, password: string) =>
     loginPost(
       new NextRequest("http://localhost/api/auth/login", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-forwarded-for": ip },
+        headers: { "Content-Type": "application/json", "x-real-ip": ip, "x-forwarded-for": crypto.randomUUID() },
         body: JSON.stringify({ username: uname, password }),
       })
     );

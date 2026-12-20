@@ -22,6 +22,7 @@ import { JalaliDatePicker } from "@/components/JalaliDatePicker";
 import {
   formatJalaliDate,
   formatJalaliDateTime,
+  isoToJalali,
   toPersianDigits,
 } from "@/lib/jalali";
 import {
@@ -177,8 +178,8 @@ export default function MedicalDocumentReports({
 
   function pdfBlocks() {
     const filters = groupBy === "selected" ? [] : [
-      docDateFrom && "از " + formatJalaliDate(docDateFrom),
-      docDateTo && "تا " + formatJalaliDate(docDateTo),
+      docDateFrom && "از " + isoToJalali(docDateFrom),
+      docDateTo && "تا " + isoToJalali(docDateTo),
       status && STATUS_META[status]?.label,
       references.types.find(t => t.id === typeId)?.name,
       references.doctors.find(d => d.id === doctorId)?.name,
@@ -267,7 +268,7 @@ export default function MedicalDocumentReports({
               <Printer className="w-4 h-4" />
               چاپ
             </button>
-            <ReportPdfButton roles={["ADMIN", "VIEWER"]} title="گزارش خلاصه اسناد پزشکی" file="care-medical-documents.pdf"
+            <ReportPdfButton roles={["ADMIN"]} title="گزارش خلاصه اسناد پزشکی" file="care-medical-documents.pdf"
               disabled={loading || !!error || total === 0} blocks={pdfBlocks} />
           </div>
         </div>
@@ -391,8 +392,8 @@ export default function MedicalDocumentReports({
                 <span>
                   {" "}
                   • بازه:{" "}
-                  {docDateFrom ? formatJalaliDate(docDateFrom) : "ابتدا"} تا{" "}
-                  {docDateTo ? formatJalaliDate(docDateTo) : "اکنون"}
+                  {docDateFrom ? isoToJalali(docDateFrom) : "ابتدا"} تا{" "}
+                  {docDateTo ? isoToJalali(docDateTo) : "اکنون"}
                 </span>
               )}
             </p>

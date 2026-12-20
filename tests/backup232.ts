@@ -79,6 +79,14 @@ async function run(work: string) {
   await prisma.clinicalNote.create({ data: {
     nurseId: nurse.id, noteText: "عکس آزمایشی", category: "general", photoUrl: "/api/photos/" + filename,
   } });
+  const { storage, cleanup } = await import("../src/lib/backups");
+  assert((await storage()).disk.required >= (await storage("database")).disk.required + 2*photo.length);
+  const stalled = await prisma.backupJob.create({data:{ownerId:admin.id, actor:"test", lock:"active", kind:"full",
+    status:"running", createdAt:new Date(Date.now()-15*60000), expiresAt:new Date(Date.now()+3600000)}});
+  await cleanup();
+  const afterCleanup=await prisma.backupJob.findUniqueOrThrow({where:{id:stalled.id}});
+  assert.equal(afterCleanup.status,"failed");
+  assert.equal(afterCleanup.lock,null);
   const started = await POST(req(admin.token, "POST", credentials));
   assert.equal(started.status, 202);
   const deadline = Date.now() + 45_000;
@@ -97,6 +105,11 @@ async function run(work: string) {
   assert.equal(file.status, 200);
   assert.match(file.headers.get("content-disposition") || "", /attachment/i);
   assert.match(file.headers.get("cache-control") || "", /no-store/i);
+  assert.equal(file.headers.get("x-content-type-options"),"nosniff");
+  const native = await download(new NextRequest(endpoint+"/"+job.id+"/download",{
+    method:"POST",headers:{cookie:"care_token="+admin.token},body:new URLSearchParams({password:"wrong"})}),
+    {params:Promise.resolve({id:job.id})});
+  assert.equal(native.status,403);
   const ciphertext = Buffer.from(await file.arrayBuffer());
   assert.equal(ciphertext.length, job.bytes);
   assert(!ciphertext.includes(photo));

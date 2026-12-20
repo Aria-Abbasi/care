@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Decrypt, verify, and extract a Care encrypted backup to a target directory (default: safe staging dir).
-# Never overwrites production live DB automatically without explicit --target.
+# Only accepts a fresh destination.
 set -euo pipefail
 umask 077
 
@@ -25,19 +25,9 @@ done
 [[ -f "$ENC_FILE" ]] || { echo "Encrypted backup not found: $ENC_FILE" >&2; exit 1; }
 [[ -f "$KEY_FILE" ]] || { echo "Key file not found: $KEY_FILE" >&2; exit 1; }
 
-if [[ -f "${ENC_FILE}.sha256" ]]; then
-  sha256sum -c "${ENC_FILE}.sha256"
-fi
-
 if [[ -z "$TARGET_DIR" ]]; then
-  TARGET_DIR=$(mktemp -d /tmp/care-restore-verify.XXXXXXXX)
-else
-  mkdir -p "$TARGET_DIR"
+  TARGET_DIR="$(mktemp -d /tmp/care-restore-verify.XXXXXXXX)/verified"
 fi
-chmod 700 "$TARGET_DIR"
-
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$KEY_FILE" -in "$ENC_FILE" | tar -C "$TARGET_DIR" -xzf -
-(cd "$TARGET_DIR" && sha256sum -c SHA256SUMS >/dev/null)
-python3 -c 'import sqlite3,sys; c=sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True); assert c.execute("PRAGMA integrity_check").fetchall()==[("ok",)]; assert c.execute("PRAGMA foreign_key_check").fetchall()==[]; c.close()' "$TARGET_DIR/care.db"
-
+mkdir -p "$(dirname "$TARGET_DIR")"
+python3 -B "$(dirname "$0")/server_archive.py" restore "$ENC_FILE" "$TARGET_DIR" "$KEY_FILE"
 echo "RESTORE_VERIFIED_DIR=$TARGET_DIR"

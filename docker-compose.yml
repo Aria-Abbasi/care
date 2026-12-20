@@ -12,6 +12,8 @@ services:
       - PORT=8080
       - HOSTNAME=0.0.0.0
       - TZ=Asia/Tehran
+      - CARE_PUBLIC_ORIGIN=${CARE_PUBLIC_ORIGIN:-}
+      - CARE_TRUST_PROXY=${CARE_TRUST_PROXY:-0}
       - DATABASE_URL=file:/app/data/care.db
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET}
     volumes:

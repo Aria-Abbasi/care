@@ -1,5 +1,6 @@
 import type { MealTimeSlot, Prisma } from "@prisma/client";
 import {
+  normalizeDaysOfWeekKey, timingSignature, type TimingSignatureInput, SCHEDULE_WEEK_DAY_IDS, loadSelectedWeekDays,
   computeMealRelativeTargetTime, findMealSlot, MEAL_RELATION_DIRECTIONS,
   SCHEDULE_TIME_REGEX, type MealTimingRules, readMealTimingRules,
 } from "./scheduleForm";
@@ -9,7 +10,7 @@ export class MealTimingError extends Error {
 }
 
 type Slot = Pick<MealTimeSlot, "name" | "labelFa" | "defaultTime" | "isActive">;
-type Timing = { rulesJson?: string | null; targetTime?: string };
+type Timing = { rulesJson?: string | null; targetTime?: string; daysOfWeek?: string | null; intervalUnit?: string | null; intervalValue?: number | null };
 
 function parseRules(raw: string): MealTimingRules | null {
   let rules;
@@ -54,18 +55,51 @@ export function displayMeal(row: Timing, slots: Slot[]) {
 }
 
 export async function resolveScheduleTimings(tx: Prisma.TransactionClient, rows: Timing[], requireSingleMode = false) {
-  if (!rows.some(row => row.rulesJson)) return;
-  const slots = await tx.mealTimeSlot.findMany();
+  const slots = rows.some(row => row.rulesJson) ? await tx.mealTimeSlot.findMany() : [];
   let mealCount = 0;
   for (const row of rows) {
+    if (row.daysOfWeek != null) {
+      const days = loadSelectedWeekDays(row.daysOfWeek);
+      if (!days.length || days.some(day => !SCHEDULE_WEEK_DAY_IDS.includes(day)))
+        throw new MealTimingError("روزهای هفته نامعتبر هستند.");
+      row.daysOfWeek = normalizeDaysOfWeekKey(row.daysOfWeek);
+    }
     const meal = resolveMeal(row.rulesJson, slots);
     if (!meal) continue;
+    if ((row.intervalUnit || "DAYS") !== "DAYS" || (row.intervalValue ?? 1) !== 1)
+      throw new MealTimingError("زمان‌بندی وعده‌محور فقط با فاصله روزانه مجاز است.");
     row.targetTime = meal.targetTime;
     row.rulesJson = meal.rulesJson;
     mealCount++;
   }
   if (requireSingleMode && mealCount && mealCount !== rows.length)
     throw new MealTimingError("برای همه نوبت‌های فعالیت یک نوع زمان‌بندی انتخاب کنید.");
+}
+
+type DatedTiming = TimingSignatureInput & {
+  startDate?: Date | null;
+  endDate?: Date | null;
+  rulesJson?: string | null;
+};
+
+function sameTiming(a: DatedTiming, b: DatedTiming) {
+  if (a.endDate && b.startDate && a.endDate < b.startDate) return false;
+  if (b.endDate && a.startDate && b.endDate < a.startDate) return false;
+  return timingSignature(a) === timingSignature(b);
+}
+
+export async function assertMedicationTimings(
+  tx: Prisma.TransactionClient, medicationId: string, rows: DatedTiming[], excludeIds: string[] = [],
+) {
+  if (!rows.length) return;
+  const existing = await tx.schedule.findMany({
+    where: { medicationId, isActive: true, id: { notIn: excludeIds },
+      OR: [{endDate: null}, {endDate: {gte: new Date()}}] },
+  });
+  for (const row of rows) {
+    if (existing.some(peer => sameTiming(peer, row)))
+      throw new MealTimingError("این زمان‌بندی برای دارو از قبل فعال است.", 409);
+  }
 }
 
 export async function mealDependencies(tx: Prisma.TransactionClient) {
@@ -90,7 +124,8 @@ export async function mealDependencies(tx: Prisma.TransactionClient) {
 // A detach freezes the time calculated from the last valid meal definition.
 export async function syncMeal(
   tx: Prisma.TransactionClient, slot: Slot,
-  action: "update" | "delete" | "detach" | Slot = "update"
+  action: "update" | "delete" | "detach" | Slot = "update",
+  batch?: Set<string>
 ) {
   const rows = (await mealDependencies(tx)).get(slot.name.toLowerCase()) || [];
   if (!rows.length) return 0;
@@ -115,5 +150,25 @@ export async function syncMeal(
       data: { targetTime: meal.targetTime, rulesJson: action === "detach" ? null : meal.rulesJson },
     });
   }
+  const changed = batch ?? new Set<string>();
+  for (const row of rows) changed.add(row.id);
+  if (!batch) await assertMealChanges(tx, changed);
   return rows.length;
+}
+
+// Check the resulting state once per transaction so swapping two meals
+// does not create a false conflict halfway through a bulk edit.
+export async function assertMealChanges(tx: Prisma.TransactionClient, changed: Set<string>) {
+  if (!changed.size) return;
+  const active = await tx.schedule.findMany({
+    where: { isActive: true, OR: [{endDate: null}, {endDate: {gte: new Date()}}] },
+  });
+  for (const row of active) {
+    if (!changed.has(row.id)) continue;
+    if (active.some(peer => peer.id !== row.id &&
+        ((row.groupId && peer.groupId === row.groupId) ||
+         (row.medicationId && row.medicationId === peer.medicationId)) &&
+        sameTiming(row, peer)))
+      throw new MealTimingError("این تغییر باعث تکرار نوبت در برنامه می‌شود. ابتدا زمان‌بندی فعالیت را بررسی کنید.", 409);
+  }
 }

@@ -47,7 +47,7 @@ async function start(body: Record<string, unknown>, user: AuthUser) {
   const photoNoteId = field(body.photoNoteId);
   const emergencyReason = field(body.emergencyReason, 500);
   if (!!photoNoteId === !!emergencyReason) throw new TimerError("عکس پا یا دلیل شروع اضطراری را ثبت کنید");
-  const legSide = body.legSide ?? "right";
+  const legSide = body.legSide;
   if (legSide !== "right" && legSide !== "left") throw new TimerError("سمت پا نامعتبر است");
   const scheduleId = field(body.scheduleId);
   const templateId = field(body.templateId);
@@ -99,6 +99,9 @@ async function start(body: Record<string, unknown>, user: AuthUser) {
         OR: [{ legSide }, { legSide: null }, { legSide: "unknown" }],
       } })) throw new TimerError("تایمر این فعالیت در حال اجراست", 409);
     }
+    // An occurrence key alone does not cover starts from a different schedule or template.
+    if (await tx.activeTimer.findFirst({where:{timerType:{in:DVT_TYPES},legSide},select:{id:true}}))
+      throw new TimerError("برای همین پا یک تایمر فعال است. ابتدا آن را بررسی کنید.",409);
     if (await tx.activeTimer.findUnique({ where: { occurrenceKey } })) {
       throw new TimerError("تایمر این فعالیت در حال اجراست", 409);
     }
@@ -152,7 +155,7 @@ function validateCancelReason(body: Record<string, unknown>): string {
     }
     return `سایر: ${detail}`;
   }
-  if (!DVT_CANCEL_REASONS.includes(reason as (typeof DVT_CANCEL_REASONS)[number]) && reason.length < 2) {
+  if (!DVT_CANCEL_REASONS.includes(reason as (typeof DVT_CANCEL_REASONS)[number])) {
     throw new TimerError("دلیل لغو تایمر نامعتبر است", 400);
   }
   return detail ? `${reason} — ${detail}` : reason;

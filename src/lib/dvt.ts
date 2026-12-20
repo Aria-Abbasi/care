@@ -195,6 +195,10 @@ export interface DvtSummaryResponse {
   dailyChart: DvtDailyPoint[];
   calendarActivity: DvtCalendarDay[];
   recentItems: DvtHistoryItem[];
+  reportSessions?: Array<{
+    id: string; startedAt: string; legSide: DvtLegSideNormalized; seconds: number;
+    status: string; isManual: boolean; isLegacy: boolean; startsInRange: boolean;
+  }>;
 }
 
 export interface DvtHistoryQueryParams {
@@ -962,6 +966,7 @@ export async function buildDvtSummary(params: {
   to?: string | null;
   legSide?: string | null;
   status?: string | null;
+  includeReport?: boolean;
 } = {}): Promise<DvtSummaryResponse> {
   const spec = resolveTehranDateRange(params.range, params.from, params.to, "7d");
 
@@ -1017,6 +1022,7 @@ export async function buildDvtSummary(params: {
   let uniqueInsufficientCount = 0;
 
   const completedSessions: SessionLike[] = [];
+  const reportSessions: DvtSummaryResponse["reportSessions"] = params.includeReport ? [] : undefined;
 
   // Bucket per Tehran calendar day
   const dayBuckets = new Map<
@@ -1048,7 +1054,8 @@ export async function buildDvtSummary(params: {
     if (!COMPLETED_DVT_STATUSES.has(s.status)) continue;
 
     const leg = normalizeLegSide(s.legSide);
-    completedSessions.push(s);
+    const startsInRange = s.startedAt >= spec.startDate && s.startedAt <= spec.endDate;
+    if (startsInRange) completedSessions.push(s);
     const iv = intervalInRange(s, spec.startDate, spec.endDate);
     if (iv) {
       validIntervals.push(iv);
@@ -1057,7 +1064,8 @@ export async function buildDvtSummary(params: {
       uniqueInsufficientCount++;
     }
 
-    // A session can contribute time to multiple days but is one range-level execution.
+    // Every overlapping day receives its duration, only the start day receives a count.
+    const startDay = formatTehranIsoDay(s.startedAt);
     let sec = 0;
     for (const part of splitByDay(s, spec.startDate, spec.endDate)) {
       const bucket = dayBuckets.get(part.day) ?? {
@@ -1066,20 +1074,24 @@ export async function buildDvtSummary(params: {
         intervals: [],
       };
       bucket[`${leg}Seconds`] += part.seconds;
-      bucket[`${leg}Count`]++;
+      if (part.day === startDay) bucket[`${leg}Count`]++;
       if (part.interval) bucket.intervals.push(part.interval);
       dayBuckets.set(part.day, bucket);
       sec += part.seconds;
     }
+    reportSessions?.push({
+      id: s.id, startedAt: s.startedAt.toISOString(), legSide: leg, seconds: sec,
+      status: s.status, isManual: s.isManual, isLegacy: s.isLegacy, startsInRange,
+    });
     if (leg === "right") {
       rightSeconds += sec;
-      rightCount++;
+      if (startsInRange) rightCount++;
     } else if (leg === "left") {
       leftSeconds += sec;
-      leftCount++;
+      if (startsInRange) leftCount++;
     } else {
       unknownSeconds += sec;
-      unknownCount++;
+      if (startsInRange) unknownCount++;
     }
   }
 
@@ -1209,11 +1221,11 @@ export async function buildDvtSummary(params: {
     for (const part of splitByDay(s, yesterdaySpec.startDate, todaySpec.endDate)) {
       if (part.day === todayIsoKey) {
         todaySeconds += part.seconds;
-        todayCount++;
+        if (formatTehranIsoDay(s.startedAt) === todayIsoKey) todayCount++;
         if (part.interval) todayIntervals.push(part.interval);
       } else if (part.day === yesterdayIsoKey) {
         yesterdaySeconds += part.seconds;
-        yesterdayCount++;
+        if (formatTehranIsoDay(s.startedAt) === yesterdayIsoKey) yesterdayCount++;
         if (part.interval) yesterdayIntervals.push(part.interval);
       }
     }
@@ -1280,6 +1292,7 @@ export async function buildDvtSummary(params: {
     dailyChart,
     calendarActivity,
     recentItems: items.slice(0, 5),
+    reportSessions,
   };
 }
 

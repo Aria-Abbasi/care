@@ -120,7 +120,12 @@ async function main() {
   const starterEdit = await putEdit(authReq("/api/nurse/tasks/edit-log", nurse1.token, "PUT", {
     taskLogId: rStop.taskLog.id, valueNum: 180, notes: "تصحیح توسط شروع‌کننده",
   }));
-  eq(starterEdit.status, 200, "starter nurse can edit cross-user DVT completion");
+  eq(starterEdit.status, 409, "longer duration needs confirmation");
+  const {confirmStart} = await starterEdit.json();
+  const confirmedEdit = await putEdit(authReq("/api/nurse/tasks/edit-log", nurse1.token, "PUT", {
+    taskLogId: rStop.taskLog.id, valueNum: 180, notes: "تصحیح توسط شروع‌کننده", confirmStart,
+  }));
+  eq(confirmedEdit.status, 200, "starter nurse can edit cross-user DVT completion");
   const starterUndo = await postUndo(authReq("/api/nurse/tasks/undo", nurse1.token, "POST", {
     taskLogId: rStop.taskLog.id,
   }));

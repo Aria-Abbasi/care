@@ -25,7 +25,7 @@ type Summary = {
   disk: { total: number; free: number };
   healthy: boolean;
 };
-type SavePicker = (options: { suggestedName: string }) => Promise<FileSystemFileHandle>;
+
 
 const card = "min-w-0 space-y-4 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6";
 const input = "min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 text-base dark:border-slate-600";
@@ -49,38 +49,38 @@ async function mutate(path: string, body: object, method = "POST") {
   return response;
 }
 
-async function download(row: Backup, password: string, report: (n: number) => void) {
-  const name = `care-${row.kind}-${row.createdAt.slice(0, 19).replaceAll(":", "-")}.carebak`;
-  const picker = (window as Window & { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
-  const file = picker ? await picker.call(window, { suggestedName: name }) : null;
-  const response = await mutate(endpoint + "/" + encodeURIComponent(row.id) + "/download", { password });
-  if (!response.body) throw new Error("پاسخ دانلود خالی است.");
-  const total = Number(response.headers.get("Content-Length")) || row.bytes;
-  let received = 0;
-  const stream = typeof TransformStream === "undefined" ? response.body : response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      received += chunk.byteLength;
-      if (total) report(Math.min(99, Math.floor(received / total * 100)));
-      controller.enqueue(chunk);
-    },
-    flush() {
-      if (!received || (total && received !== total)) throw new Error("فایل کامل دریافت نشد. دانلود را تکرار کنید.");
-    },
-  }));
-  if (file) {
-    await stream.pipeTo(await file.createWritable());
-  } else {
-    const blob = await new Response(stream).blob();
-    if (!blob.size || (total && blob.size !== total)) throw new Error("دریافت فایل کامل نشد.");
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = name;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-  }
-  return file ? "فایل ذخیره شد." : "فایل دریافت شد. ذخیره شدن آن را در دانلودهای مرورگر بررسی کنید.";
+// Let the browser stream the authenticated attachment directly to disk.
+// Invalid credentials yield a same-origin JSON error in the hidden frame.
+function download(row:Backup, password:string) {
+  const frame=document.createElement("iframe");
+  frame.hidden=true;
+  frame.name="backup-"+crypto.randomUUID();
+  const form=document.createElement("form");
+  form.method="POST";
+  form.target=frame.name;
+  form.action=endpoint+"/"+encodeURIComponent(row.id)+"/download";
+  const field=document.createElement("input");
+  field.type="hidden";
+  field.name="password";
+  field.value=password;
+  form.append(field);
+  document.body.append(frame,form);
+  return new Promise<string>((resolve,reject)=>{
+    const timer=window.setTimeout(()=>{
+      resolve("درخواست دانلود ارسال شد. پایان دانلود را در مرورگر بررسی کنید.");
+      window.setTimeout(()=>frame.remove(),60000);
+    },5000);
+    frame.onload=()=>{
+      if(frame.contentWindow?.location.href==="about:blank") return;
+      window.clearTimeout(timer);
+      let message="دانلود انجام نشد. دوباره تلاش کنید.";
+      try { message=JSON.parse(frame.contentDocument?.body.innerText || "{}").error || message; } catch {}
+      frame.remove();
+      reject(new Error(message));
+    };
+    form.submit();
+    form.remove();
+  });
 }
 
 function Password() {
@@ -95,7 +95,7 @@ export default function BackupPanel() {
   const [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState("");
   const [selected, setSelected] = useState("");
-  const [percent, setPercent] = useState(0);
+
   const [notice, setNotice] = useState({ message: "", error: false });
   const current = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
@@ -141,9 +141,9 @@ export default function BackupPanel() {
         await mutate(endpoint, { reminderDays: Number(fields.get("days")) }, "PATCH");
         message = "تنظیم یادآوری ذخیره شد.";
       } else if (row) {
-        setPercent(0);
+
         form.reset();
-        message = await download(row, password, setPercent);
+        message = await download(row, password);
         setSelected("");
       } else {
         const passphrase = String(fields.get("passphrase"));
@@ -179,7 +179,7 @@ export default function BackupPanel() {
       {loadError && <p role="alert">دریافت وضعیت ممکن نشد. صفحه را به‌روز کنید.</p>}
       {!data && !loadError && <p role="status">در حال دریافت وضعیت…</p>}
       {notice.message && <div role={notice.error ? "alert" : "status"}
-        className={`sticky top-32 z-20 rounded-xl px-4 py-2 text-white shadow-lg xl:top-20 ${notice.error ? "bg-rose-800" : "bg-emerald-800"}`}>
+        className={`sticky top-16 z-20 rounded-xl px-4 py-2 text-white shadow-lg lg:top-3 ${notice.error ? "bg-rose-800" : "bg-emerald-800"}`}>
         <button className="float-left px-2" aria-label="بستن پیام" onClick={() => setNotice({ error: false, message: "" })}>×</button>
         {notice.message}
       </div>}
@@ -252,7 +252,7 @@ export default function BackupPanel() {
                       <button className={action} disabled={!!busy || loadError}><Download size={16} /> تأیید و دانلود</button>
                       <button type="button" disabled={!!busy} onClick={() => setSelected("")}>انصراف</button>
                     </div>
-                    {busy === "download" && <Progress label="دانلود" percent={percent} />}
+                    {busy === "download" && <p role="status">در حال ارسال درخواست دانلود…</p>}
                   </form>
                   : <button disabled={!!busy || loadError} className={action} onClick={() => setSelected(row.id)}><Download size={16} /> دانلود</button>
                 )}

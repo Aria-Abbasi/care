@@ -1,75 +1,10 @@
-import { resolveScheduleTimings, MealTimingError } from "@/lib/mealEngine";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { buildMedicationReactivatedNarrative } from "@/lib/medicationHistory";
 import { formatMedName } from "@/lib/medicationCode";
-import { getTehranTodayStart, tehranMoment } from "@/lib/jalali";
 
-/**
- * فعال‌سازی مجدد دارو (P2).
- *
- * The client decision is deliberately conservative: old prescriptions are NOT
- * reopened. Only the medication itself plus its related schedules from the
- * latest prescription are re-enabled. Everything else stays as it was and can
- * be edited manually afterwards.
- */
-
-function readScheduleIdsFromDetails(detailsJson: string | null | undefined): string[] {
-  if (!detailsJson) return [];
-  try {
-    const parsed = JSON.parse(detailsJson);
-    if (!Array.isArray(parsed?.scheduleIds)) return [];
-    return parsed.scheduleIds
-      .map((value: unknown) => (typeof value === "string" ? value.trim() : ""))
-      .filter((value: string) => value.length > 0);
-  } catch {
-    return [];
-  }
-}
-
-function normalizeRequestedScheduleIds(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return Array.from(
-    new Set(
-      value
-        .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
-        .filter((entry) => entry.length > 0)
-    )
-  );
-}
-
-/**
- * A ONCE schedule whose start instant has already passed is moved to the next
- * runnable instant: today at its target time when that time is still ahead,
- * otherwise tomorrow at the same target time.
- */
-function clampOnceStart(targetTime: string, now: Date): Date {
-  const [rawHour, rawMinute] = String(targetTime || "08:00")
-    .split(":")
-    .map((part) => Number(part));
-  const hour = Number.isFinite(rawHour) ? rawHour : 8;
-  const minute = Number.isFinite(rawMinute) ? rawMinute : 0;
-  const dayStart = tehranMoment(now).startOf("day");
-  const todayTarget = dayStart
-    .clone()
-    .hour(hour)
-    .minute(minute)
-    .second(0)
-    .millisecond(0);
-  if (todayTarget.toDate().getTime() > now.getTime()) {
-    return todayTarget.toDate();
-  }
-  return dayStart
-    .clone()
-    .add(1, "day")
-    .hour(hour)
-    .minute(minute)
-    .second(0)
-    .millisecond(0)
-    .toDate();
-}
-
+// Reactivation restores catalog availability only. Prescribing is a separate action.
 // POST /api/admin/medications/reactivate
 export async function POST(request: NextRequest) {
   try {
@@ -108,14 +43,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "تاریخ فعال‌سازی نامعتبر است" }, { status: 400 });
     }
 
-    const reasonText = (reason && String(reason).trim()) || "به دستور پزشک معالج";
+    const reasonText = (reason && String(reason).trim()) || "فعال‌سازی دارو بدون بازگشایی نسخه";
     const notesText = notes && String(notes).trim() ? String(notes).trim() : null;
     const requestedDoctor = doctorName && String(doctorName).trim();
-    const hasExplicitScheduleSelection = Array.isArray(scheduleIds);
-    const requestedScheduleIds = normalizeRequestedScheduleIds(scheduleIds);
+    // Older clients may submit schedule ids. Never reuse a stopped prescription.
+    const skippedOutOfScopeScheduleIds = Array.isArray(scheduleIds)
+      ? scheduleIds.filter((value): value is string => typeof value === "string" && !!value.trim())
+      : [];
+    const reactivatedScheduleIds: string[] = [];
+    const clampedScheduleIds: string[] = [];
 
-    // Reactivation is one atomic unit: medication state, schedules and the
-    // REACTIVATED history entry must change together.
     const result = await prisma.$transaction(async (tx) => {
       // Atomic inactive -> active transition so two concurrent requests cannot
       // both succeed and create duplicate REACTIVATED events.
@@ -141,103 +78,6 @@ export async function POST(request: NextRequest) {
 
       const current = await tx.medication.findUniqueOrThrow({ where: { id } });
 
-      const latestPrescription = await tx.prescription.findFirst({
-        where: { medicationId: id },
-        orderBy: [{ prescribedAt: "desc" }, { createdAt: "desc" }],
-        select: { id: true },
-      });
-
-      // Scope: schedules belonging to the latest prescription only. Schedules
-      // of older prescriptions are never included. If the latest prescription
-      // has no linked schedules at all, fall back to unattached legacy
-      // schedules (created before prescriptions were linked to schedules).
-      let scopeSchedules = await tx.schedule.findMany({
-        where: latestPrescription
-          ? { medicationId: id, prescriptionId: latestPrescription.id }
-          : { medicationId: id },
-        select: {
-          id: true,
-          title: true,
-          targetTime: true, rulesJson: true,
-          startDate: true,
-          endDate: true,
-          intervalUnit: true,
-        },
-        orderBy: { targetTime: "asc" },
-      });
-      if (latestPrescription && scopeSchedules.length === 0) {
-        scopeSchedules = await tx.schedule.findMany({
-          where: { medicationId: id, prescriptionId: null },
-          select: {
-            id: true,
-            title: true,
-            targetTime: true, rulesJson: true,
-            startDate: true,
-            endDate: true,
-            intervalUnit: true,
-          },
-          orderBy: { targetTime: "asc" },
-        });
-      }
-
-      // Explicit scheduleIds are authoritative (including an empty array `[]`,
-      // which means reactivate the medication with NO schedules selected).
-      // When omitted, only the exact IDs captured by the last STOPPED event
-      // within the latest-prescription scope are restored; unrelated schedules
-      // are never reactivated automatically.
-      const latestStop = await tx.medicationHistory.findFirst({
-        where: { medicationId: id, actionType: "STOPPED" },
-        orderBy: { createdAt: "desc" },
-        select: { detailsJson: true },
-      });
-      const stoppedScheduleIds = readScheduleIdsFromDetails(latestStop?.detailsJson);
-      const scopeIds = new Set(scopeSchedules.map((s) => s.id));
-
-      let selectedIds: Set<string>;
-      let skippedOutOfScopeScheduleIds: string[] = [];
-      if (hasExplicitScheduleSelection) {
-        selectedIds = new Set(requestedScheduleIds.filter((scheduleId) => scopeIds.has(scheduleId)));
-        skippedOutOfScopeScheduleIds = requestedScheduleIds.filter((scheduleId) => !scopeIds.has(scheduleId));
-      } else {
-        selectedIds = new Set(stoppedScheduleIds.filter((scheduleId) => scopeIds.has(scheduleId)));
-      }
-
-      const chosenSchedules = scopeSchedules.filter((s) => selectedIds.has(s.id));
-
-      // Expired schedules are never reactivated, even if explicitly requested.
-      const now = new Date();
-      const todayStart = getTehranTodayStart();
-      const expiredSchedules = chosenSchedules.filter(
-        (s) => Boolean(s.endDate && s.endDate.getTime() < todayStart.getTime())
-      );
-      const runnableSchedules = chosenSchedules.filter(
-        (s) => !(s.endDate && s.endDate.getTime() < todayStart.getTime())
-      );
-      await resolveScheduleTimings(tx, runnableSchedules);
-      const reactivatedScheduleIds = runnableSchedules.map((s) => s.id);
-
-      if (reactivatedScheduleIds.length > 0) {
-        await tx.schedule.updateMany({
-          where: { id: { in: reactivatedScheduleIds } },
-          data: { isActive: true },
-        });
-      }
-
-      // One-off schedules whose start instant passed are clamped to today or
-      // tomorrow instead of being silently reactivated in the past.
-      const clampedScheduleIds: string[] = [];
-      for (const schedule of runnableSchedules) {
-        if (schedule.rulesJson) await tx.schedule.update({ where: { id: schedule.id }, data: { targetTime: schedule.targetTime, rulesJson: schedule.rulesJson } });
-        if (String(schedule.intervalUnit || "").toUpperCase() !== "ONCE") continue;
-        if (!schedule.startDate || schedule.startDate.getTime() >= now.getTime()) continue;
-        const clampedStart = clampOnceStart(schedule.targetTime, now);
-        await tx.schedule.update({
-          where: { id: schedule.id },
-          data: { startDate: clampedStart },
-        });
-        clampedScheduleIds.push(schedule.id);
-      }
-
       // Collect clinically relevant warnings without blocking reactivation.
       const warnings: string[] = [];
       if (current.replacedById) {
@@ -250,7 +90,7 @@ export async function POST(request: NextRequest) {
         }
       }
       if (skippedOutOfScopeScheduleIds.length > 0) {
-        warnings.push("برخی از زمان‌بندی‌های انتخاب‌شده متعلق به آخرین نسخه این دارو نبودند و فعال نشدند.");
+        warnings.push("زمان‌بندی قبلی بازگردانده نشد. برای شروع مصرف، نسخه جدید ثبت کنید.");
       }
       const warning = warnings.length > 0 ? warnings.join(" ") : null;
 
@@ -258,16 +98,16 @@ export async function POST(request: NextRequest) {
 
       const displayName = formatMedName(current);
       const doctorText =
-        requestedDoctor || current.doctorName || user.fullName || "سرپرست پرونده";
+        requestedDoctor || null;
 
       const detailsJson = JSON.stringify({
         reason: reasonText,
         notes: notesText,
         doctorName: doctorText,
         reactivationDate: reactivationDate.toISOString(),
-        prescriptionId: latestPrescription?.id ?? null,
+        prescriptionId: null,
         scheduleIds: reactivatedScheduleIds,
-        skippedExpiredScheduleIds: expiredSchedules.map((s) => s.id),
+        skippedExpiredScheduleIds: [],
         skippedOutOfScopeScheduleIds,
         clampedScheduleIds,
         warning,
@@ -284,14 +124,14 @@ export async function POST(request: NextRequest) {
             notes: notesText,
             date: reactivationDate,
             reactivatedSchedulesCount: reactivatedScheduleIds.length,
-            skippedExpiredCount: expiredSchedules.length,
+            skippedExpiredCount: 0,
             clampedSchedulesCount: clampedScheduleIds.length,
           }),
           reason: reasonText,
           doctorName: doctorText,
           performedBy: user.fullName || "سرپرست پرونده",
           detailsJson,
-          createdAt: reactivationDate,
+          createdAt: new Date(),
         },
       });
 
@@ -300,7 +140,7 @@ export async function POST(request: NextRequest) {
         medication: updated,
         historyEntry,
         scheduleIds: reactivatedScheduleIds,
-        skippedExpired: expiredSchedules.map((s) => s.id),
+        skippedExpired: [],
         skippedOutOfScope: skippedOutOfScopeScheduleIds,
         clampedScheduleIds,
         warning,
@@ -329,7 +169,6 @@ export async function POST(request: NextRequest) {
       warning: result.warning,
     });
   } catch (error) {
-    if (error instanceof MealTimingError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error("Reactivate medication error:", error);
     return NextResponse.json({ error: "خطا در فعال‌سازی مجدد دارو" }, { status: 500 });
   }

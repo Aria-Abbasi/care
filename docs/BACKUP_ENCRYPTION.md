@@ -1,9 +1,10 @@
 # Care Encrypted Backup & Key Management Procedure
 
 ## Encryption Standard
-- Cipher: `AES-256-CBC` with `PBKDF2` (`200,000` iterations) and random per-archive salt via OpenSSL.
+- Requires Python 3.10+ with cryptography. New server archives use the existing portable backup AES-GCM/Scrypt writer with a separate server format. These archives include secrets and are distinct from administrator downloads.
+- Only restore older CBC archives from trusted storage with their original checksum sidecar. Their checksum does not authenticate the source. Always specify a new target directory.
 - Integrity: `SHA256SUMS` inside the archive + `.sha256` sidecar file + SQLite `PRAGMA integrity_check` & `PRAGMA foreign_key_check`.
-- Scope: Consistent SQLite backup (`care.db`), clinical photos (`uploads/`), medical document attachments (`uploads/medical-documents/`), `docker-compose.yml`, `.env`, and `.care-release`.
+- Scope: Consistent SQLite backup (`care.db`), clinical photos (`uploads/` and legacy `public/uploads/`), medical document attachments (`uploads/medical-documents/`), `docker-compose.yml`, `.env`, and `.care-release`.
 
 ## Key Management Rules
 1. **Never store the decryption key inside `/root/care-backups/` or Git.**

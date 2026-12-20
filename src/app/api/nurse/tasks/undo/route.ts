@@ -70,11 +70,14 @@ export async function POST(request: NextRequest) {
         // Never guess purchase quantities or treat unlinked legacy purchases as consumption.
         throw new TaskLinkError("این خرید قدیمی به سند خرید متصل نیست. مدیر باید موجودی را بررسی کند.");
       } else if (taskLog.status === "DONE" && taskLog.medicationId && taskLog.stockDeducted !== false) {
-        // updateMany is a no-op when the medication was deleted, so undo never 500s.
-        await tx.medication.updateMany({
+        if (taskLog.stockDeducted !== true) {
+          throw new TaskLinkError("کسر موجودی برای این ثبت قدیمی مشخص نیست. لغو انجام نشد؛ مدیر باید سابقه را بررسی کند.");
+        }
+        const restored = await tx.medication.updateMany({
           where: { id: taskLog.medicationId },
           data: { stockCount: { increment: 1 } },
         });
+        if (restored.count !== 1) throw new TaskLinkError("داروی مرتبط یافت نشد. لغو انجام نشد.");
       }
 
       if (vital) await tx.vitalLog.delete({ where: { id: vital.id } });

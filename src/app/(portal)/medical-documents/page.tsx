@@ -527,7 +527,7 @@ export default function MedicalDocumentsPage() {
         <div
           role="status"
           aria-live="polite"
-          className={`no-print fixed bottom-5 left-5 z-[90] max-w-sm rounded-2xl border px-4 py-3 shadow-xl flex items-center gap-2.5 text-xs font-bold ${
+          className={`no-print fixed top-[calc(5rem+env(safe-area-inset-top))] md:top-auto md:bottom-5 left-5 max-md:right-5 z-[90] max-w-sm rounded-2xl border px-4 py-3 shadow-xl flex items-center gap-2.5 text-xs font-bold ${
             toast.tone === "success"
               ? "bg-emerald-900 text-emerald-50 border-emerald-700"
               : "bg-rose-900 text-rose-50 border-rose-700"

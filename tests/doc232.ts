@@ -5,6 +5,9 @@ import { prisma } from "../src/lib/prisma";
 import { signToken, type AuthUser } from "../src/lib/auth";
 import { GET, POST } from "../src/app/api/medical-documents/route";
 import { GET as detail } from "../src/app/api/medical-documents/[id]/route";
+import { GET as report } from "../src/app/api/medical-documents/reports/route";
+import { parseTehranBoundaryDate } from "../src/lib/medicalDocuments";
+import { isoToJalali } from "../src/lib/jalali";
 
 async function run() {
   const url = process.env.DATABASE_URL || "";
@@ -31,6 +34,21 @@ async function run() {
   assert.equal((await GET(request("deleted=true", "VIEWER"))).status, 403);
   assert.equal((await GET(request("", "VIEWER"))).status, 403);
   assert.equal((await POST(request("", "VIEWER"))).status, 403);
+  assert.equal((await report(request("", "VIEWER"))).status, 403);
+  assert.equal(isoToJalali("2026-10-01"), "۱۴۰۵/۰۷/۰۹");
+  for (const input of ["2026-10-01", "۱۴۰۵/۰۷/۰۹", "1405-07-09"]) {
+    assert.equal(parseTehranBoundaryDate(input, "start")?.toISOString(), "2026-09-30T20:30:00.000Z");
+    assert.equal(parseTehranBoundaryDate(input, "end")?.toISOString(), "2026-10-01T20:29:59.999Z");
+  }
+  for (const handler of [GET, report]) {
+    for (const query of [
+      "docDateFrom=1404/12/31", "docDateTo=1404-12-31", "createdFrom=2026-02-29",
+      "updatedTo=garbage", "createdFrom=2026-12-12&createdTo=2026-11-12",
+    ]) {
+      assert.equal((await handler(request(query))).status, 400, query);
+    }
+    assert.equal((await handler(request("docDateFrom=2026-10-01&docDateTo=۱۴۰۵/۰۷/۰۹"))).status, 200);
+  }
 
   await prisma.medicalDocumentType.create({ data: { id: "type", name: "گزارش", slug: "report" } });
   const date = new Date();

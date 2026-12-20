@@ -9,7 +9,7 @@
  * needs.
  */
 
-import { formatJalaliDate, isValidDate, tehranMoment, toPersianDigits } from "@/lib/jalali";
+import { normalizePersianText, toEnglishDigits, formatJalaliDate, isValidDate, tehranMoment, toPersianDigits } from "@/lib/jalali";
 
 /** Interval units the form can express. */
 export type ScheduleIntervalUnit = "HOURS" | "DAYS" | "WEEKS";
@@ -303,14 +303,12 @@ export function resolveTimingModePatch(source: Record<string, unknown>): TimingM
     return { ok: false, error: "وعده غذایی مبنا برای نوبت وعده‌محور الزامی است." };
   }
 
-  const relationRaw = String(source.mealOffsetRelation ?? source.relation ?? "AFTER")
+  const relationRaw = String(source.mealOffsetRelation ?? source.relation ?? "")
     .trim()
     .toUpperCase();
-  const relation: MealRelationDirection = MEAL_RELATION_DIRECTIONS.includes(
-    relationRaw as MealRelationDirection
-  )
-    ? (relationRaw as MealRelationDirection)
-    : "AFTER";
+  if (!MEAL_RELATION_DIRECTIONS.includes(relationRaw as MealRelationDirection))
+    return { ok: false, error: "رابطه با وعده غذایی نامعتبر است." };
+  const relation = relationRaw as MealRelationDirection;
 
   const directOffset = Number(source.offsetMinutes);
   const offsetMinutes =
@@ -454,10 +452,16 @@ export function resolveDaysOfWeek(selectedDays: string[]): string {
 export function loadSelectedWeekDays(daysOfWeek: string | null | undefined): string[] {
   const raw = String(daysOfWeek || "").trim();
   if (!raw || raw.toUpperCase() === "ALL") return [...SCHEDULE_WEEK_DAY_IDS];
-  const parts = raw.split(",").map((day) => day.trim()).filter(Boolean);
+  const parts = raw.split(",").map(day => {
+    const key = toEnglishDigits(normalizePersianText(day)).toUpperCase();
+    const index = SCHEDULE_WEEK_DAY_IDS.findIndex((id, i) =>
+      normalizePersianText(id) === key || String((i + 6) % 7) === key ||
+      ["SATURDAY", "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"][i] === key);
+    return index < 0 ? key : SCHEDULE_WEEK_DAY_IDS[index];
+  }).filter(Boolean);
   const stored = new Set(parts);
   if (SCHEDULE_WEEK_DAY_IDS.every((id) => stored.has(id))) return [...SCHEDULE_WEEK_DAY_IDS];
-  return parts;
+  return [...stored];
 }
 
 /** Valid HH:mm clock time, shared by the forms and the API. */
@@ -857,7 +861,11 @@ export function timingSignature(input: TimingSignatureInput): string {
   const unit = rawUnit === "ONCE" ? "ONCE" : rawUnit || "DAYS";
   const value =
     unit === "ONCE" ? 1 : Math.max(1, Math.round(Number(input.intervalValue) || 1));
-  return `${time}|${days}|${unit}:${value}`;
+  // Subdaily intervals dividing a day share the same slots for all anchors
+  // in one phase, e.g. 08:00 and 14:00 every six hours.
+  const [h, m] = time.split(":").map(Number);
+  const phase = unit === "HOURS" && 24 % value === 0 ? (h % value) * 60 + m : time;
+  return `${phase}|${days}|${unit}:${value}`;
 }
 
 /**

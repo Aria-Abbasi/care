@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { prisma } from "../src/lib/prisma";
 import { signToken } from "../src/lib/auth";
 import { buildDvtSummary, queryDvtHistory, resolveTehranDateRange } from "../src/lib/dvt";
+import { GET as analytics } from "../src/app/api/admin/analytics/route";
 import { POST } from "../src/app/api/dvt/sessions/route";
 import { POST as recover } from "../src/app/api/dvt/sessions/[id]/recover/route";
 
@@ -52,7 +53,34 @@ async function main() {
   assert.equal(firstOnly.combined.seconds, 1800);
   assert.equal(firstOnly.uniquePatientSeconds, 900);
   const secondOnly = await buildDvtSummary(second);
-  assert.equal(secondOnly.combined.count, 2);
+  assert.equal(secondOnly.combined.count, 0); // carry-over seconds, no new starts
+  assert.deepEqual(both.dailyChart.map(d => d.totalCount), [3, 0]);
+  const report = async (from = range.to, auth = token) => {
+    const response = await analytics(new NextRequest(
+      "http://localhost/api/admin/analytics?range=custom&report=1&from=" + from + "&to=" + range.to,
+      { headers: { Authorization: "Bearer " + auth } },
+    ));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const record = (type: string, valueNum: number) => prisma.vitalLog.create({ data: {
+    nurseId: user.id, type, recordedAt: at(7200), valueNum,
+  } });
+  await record("water_intake", 1100.4);
+  await record("water_intake", 100.4);
+  const incomplete = await report();
+  assert.equal(incomplete.fluidBalanceChart.length, 12);
+  assert.deepEqual(incomplete.fluidBalanceChart.map((d: any) => d.intake).slice(0,4), [null,1201,null,null]);
+  assert.equal(incomplete.kpi.retentionRisk, false);
+  assert.equal(incomplete.kpi.outputCount, 0);
+  assert.equal(incomplete.dvtSummary.reportSessions.length, 2);
+  assert.equal(incomplete.dvtSummary.reportSessions.reduce((sum: number, s: any) => sum + s.seconds, 0), 900);
+  await record("urine_output", 0);
+  const complete = await report();
+  assert.equal(complete.fluidBalanceChart[1].output, 0);
+  assert.equal(complete.kpi.outputCount, 1);
+  assert.equal(complete.kpi.retentionRisk, true);
+  assert.equal((await report(range.from)).kpi.retentionRisk, false);
   assert.equal(secondOnly.combined.seconds, 900);
   assert.equal(secondOnly.uniquePatientSeconds, 600);
   assert.equal(secondOnly.cancelledCount, 0);
@@ -77,6 +105,8 @@ async function main() {
     durationSeconds: 60, legSide: "right", status: "COMPLETED",
   } });
   const comparison = (await buildDvtSummary({range: "today"})).previousDayComparison;
+  assert.equal(comparison.todayCount, 0);
+  assert.equal(comparison.yesterdayCount, 1);
   assert.equal(comparison.todaySeconds, 30);
   assert.equal(comparison.yesterdaySeconds, 30);
   assert.equal(comparison.todayUniqueSeconds, 30);

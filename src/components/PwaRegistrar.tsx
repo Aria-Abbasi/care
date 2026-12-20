@@ -75,7 +75,7 @@ export default function PwaRegistrar() {
   if (!showBanner || !installPrompt) return null;
 
   return (
-    <div className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-4 right-4 sm:left-auto sm:right-6 sm:max-w-sm z-50 bg-slate-900/95 backdrop-blur-md text-white p-3.5 rounded-3xl shadow-2xl border border-slate-700/60 flex items-center justify-between gap-3 animate-in slide-in-from-bottom-5 duration-300">
+    <div className="fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] max-md:[body:has(.admin-bottom-nav)_&]:bottom-[calc(5rem+env(safe-area-inset-bottom))] left-4 right-4 sm:left-auto sm:right-6 sm:max-w-sm z-50 bg-slate-900/95 backdrop-blur-md text-white p-3.5 rounded-3xl shadow-2xl border border-slate-700/60 flex items-center justify-between gap-3 animate-in slide-in-from-bottom-5 duration-300">
       <div className="flex items-center gap-3 min-w-0">
         <div className="w-11 h-11 rounded-2xl bg-care-600 flex items-center justify-center flex-shrink-0 shadow-md shadow-care-600/30">
           <Download className="w-5 h-5 text-white" />

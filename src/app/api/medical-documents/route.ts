@@ -14,7 +14,7 @@ import {
   normalizeMedicalSearch,
   parseMedicalDate,
   parseOptionalBoolParam,
-  parseTehranBoundaryDate,
+  medicalDateFilters,
   requireMedicalDocUser,
   serializeDocument,
   VALID_MEDICAL_DOC_STATUSES,
@@ -50,12 +50,11 @@ export async function GET(request: NextRequest) {
   const q = sp.get("q")?.trim() || "";
   const regNo = sp.get("regNo")?.trim() || "";
 
-  const docDateFrom = parseTehranBoundaryDate(sp.get("docDateFrom"), "start");
-  const docDateTo = parseTehranBoundaryDate(sp.get("docDateTo"), "end");
-  const createdFrom = parseTehranBoundaryDate(sp.get("createdFrom"), "start");
-  const createdTo = parseTehranBoundaryDate(sp.get("createdTo"), "end");
-  const updatedFrom = parseTehranBoundaryDate(sp.get("updatedFrom"), "start");
-  const updatedTo = parseTehranBoundaryDate(sp.get("updatedTo"), "end");
+  const dates = medicalDateFilters(sp);
+  if (!dates) {
+    return NextResponse.json({ error: "تاریخ یا بازه زمانی نامعتبر است." }, { status: 400 });
+  }
+  const { docDateFrom, docDateTo, createdFrom, createdTo, updatedFrom, updatedTo } = dates;
 
   const typeIds = splitCsv(sp.get("typeId") || sp.get("documentTypeId"));
   const doctorIds = splitCsv(sp.get("doctorId"));

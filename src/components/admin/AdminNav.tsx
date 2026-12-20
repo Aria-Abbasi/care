@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Activity, CalendarClock, DatabaseBackup, Ellipsis, FileText, FolderHeart,
-  HeartPulse, LayoutDashboard, LogOut, Menu, PanelRightClose, PanelRightOpen,
+  HeartPulse, LayoutDashboard, LogOut, ChevronDown, ListChecks,
   Pill, Stethoscope, Timer, Users, UtensilsCrossed, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -32,6 +32,7 @@ const navigation = [
     { href: "/medical-documents", label: "اسناد پزشکی", icon: FolderHeart, adminOnly: true },
   ] },
   { label: "مدیریت سامانه", items: [
+    { href: "/performance", label: "گزارش عملکرد", icon: ListChecks, adminOnly: true },
     { href: "/users", label: "کاربران", icon: Users, adminOnly: true },
     { href: "/backups", label: "پشتیبان‌گیری", icon: DatabaseBackup, adminOnly: true },
     { href: "/system-health", label: "سلامت سامانه", icon: Activity, adminOnly: true },
@@ -47,7 +48,12 @@ interface NavItem {
   adminOnly?: boolean;
 }
 
-const COLLAPSE_KEY = "care_admin_sidebar_collapsed";
+const subtitles:Record<string,string> = {
+  "/dvt":"جلسات، تصاویر و تایمرها", "/schedules":"برنامه‌ها و زمان‌بندی", "/medications":"موجودی و نسخه‌ها",
+  "/recipes":"رژیم و دستورهای غذایی", "/report":"گزارش بالینی بیمار", "/medical-documents":"آزمایش‌ها و تصویربرداری",
+  "/performance":"فعالیت‌ها به تفکیک کاربر", "/users":"حساب‌ها و نقش‌ها", "/backups":"تهیه و دریافت نسخه پشتیبان",
+  "/system-health":"وضعیت سرویس و ذخیره‌سازی",
+};
 const actionStyle = "min-h-11 min-w-11 rounded-xl inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600";
 
 export default function AdminNav({ user, children }: { user: NavUser; children: ReactNode }) {
@@ -64,8 +70,9 @@ export default function AdminNav({ user, children }: { user: NavUser; children: 
 
 function ResponsiveAdminNav({ user, children }: { user: NavUser; children: ReactNode }) {
   const pathname = usePathname();
-  const [collapsed, setCollapsed] = useState(false);
-  const [panel, setPanel] = useState<"drawer" | "more" | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const header = useRef<HTMLElement>(null);
+  const [panel, setPanel] = useState<"more" | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const groups = navigation.map(group => ({
     ...group,
@@ -77,16 +84,34 @@ function ResponsiveAdminNav({ user, children }: { user: NavUser; children: React
   const isActive = (href: string) => pathname === href || pathname.startsWith(href + "/");
 
   useEffect(() => {
-    try { setCollapsed(localStorage.getItem(COLLAPSE_KEY) === "true"); } catch {}
-  }, []);
-
-  useEffect(() => {
+    setOpen(null);
     setPanel(null);
   }, [pathname]);
 
   useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (!header.current?.contains(event.target as Node)) setOpen(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        header.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.focus();
+        setOpen(null);
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+
+  useEffect(() => {
     if (!panel) return;
-    const media = window.matchMedia(panel === "drawer" ? "(min-width: 768px) and (max-width: 1023px)" : "(max-width: 767px)");
+    const media = window.matchMedia("(max-width: 767px)");
     const onChange = () => { if (!media.matches) setPanel(null); };
     media.addEventListener("change", onChange);
     onChange();
@@ -105,47 +130,20 @@ function ResponsiveAdminNav({ user, children }: { user: NavUser; children: React
     };
   }, [panel]);
 
-  function toggleSidebar() {
-    const next = !collapsed;
-    setCollapsed(next);
-    try { localStorage.setItem(COLLAPSE_KEY, String(next)); } catch {}
-  }
-
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
     window.location.href = "/login";
   }
 
-  function navLink(item: NavItem, variant: "expanded" | "collapsed" | "mobile" | "grid") {
-    const Icon = item.icon;
-    const active = isActive(item.href);
-    const stacked = variant === "mobile" || variant === "grid";
-    const label = variant === "mobile" ? item.mobileLabel || item.label : item.label;
-    return (
-      <Link key={item.href} href={item.href} aria-current={active ? "page" : undefined}
-        aria-label={item.label} onClick={() => setPanel(null)}
-        title={variant === "collapsed" ? item.label : undefined}
-        className={`relative group flex min-w-0 items-center justify-center gap-2 rounded-xl text-xs font-bold min-h-11 px-2.5 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600
-          ${stacked ? "flex-col gap-1 min-h-14 text-center" : variant === "collapsed" ? "min-w-11" : "justify-start"}
-          ${active ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200" : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"}`}>
-        <Icon className="w-5 h-5 shrink-0" aria-hidden="true" />
-        {variant !== "collapsed" && <span className={variant === "mobile" ? "text-[10px] leading-tight" : "leading-relaxed"}>{label}</span>}
-        {active && !stacked && <span className="absolute right-0 top-2 bottom-2 w-1 bg-emerald-600 rounded-l-full" aria-hidden="true" />}
-        {variant === "collapsed" && (
-          <span aria-hidden="true" className="pointer-events-none fixed right-[72px] mt-0 z-50 whitespace-nowrap rounded-lg bg-slate-900 px-3 py-2 text-white opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 shadow-lg">{item.label}</span>
-        )}
-      </Link>
-    );
-  }
-
-  function groupedLinks(compact: boolean) {
-    return groups.map(group => (
-      <div key={group.label} className="space-y-1">
-        {compact ? <div className="border-t border-slate-200 dark:border-slate-800 mx-2" /> :
-          <p className="text-[11px] font-bold px-3 text-slate-500 dark:text-slate-400">{group.label}</p>}
-        {group.items.map(item => navLink(item, compact ? "collapsed" : "expanded"))}
-      </div>
-    ));
+  function navLink(item: NavItem, variant:"mobile"|"grid") {
+    const Icon=item.icon;
+    const active=isActive(item.href);
+    return <Link key={item.href} href={item.href} aria-current={active?"page":undefined}
+      aria-label={item.label} onClick={()=>setPanel(null)}
+      className={`flex min-w-0 items-center justify-center gap-1 rounded-xl font-bold min-h-14 px-2 py-2 flex-col text-center ${variant==="mobile"?"text-[10px]":"text-xs"} ${active?"bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-200":"text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"}`}>
+      <Icon className="w-5 h-5 shrink-0" aria-hidden />
+      <span>{variant==="mobile"?item.mobileLabel||item.label:item.label}</span>
+    </Link>;
   }
 
   function brand(compact = false) {
@@ -171,30 +169,40 @@ function ResponsiveAdminNav({ user, children }: { user: NavUser; children: React
   }
 
   return (
-    <div className="admin-shell min-h-screen flex bg-slate-50 dark:bg-slate-950">
-      <aside aria-label="ناوبری مدیریت" className={`no-print hidden lg:flex sticky top-0 z-30 h-[100dvh] shrink-0 flex-col border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 ${collapsed ? "w-[72px] p-2" : "w-[230px] p-3"}`}>
-        <div className={`flex items-center gap-1.5 py-2 ${collapsed ? "flex-col" : "justify-between"}`}>
-          {brand(collapsed)}
-          <button type="button" onClick={toggleSidebar} title={collapsed ? "باز کردن نوار کناری" : "جمع کردن نوار کناری"} aria-label={collapsed ? "باز کردن نوار کناری" : "جمع کردن نوار کناری"} aria-expanded={!collapsed} className={actionStyle}>
-            {collapsed ? <PanelRightOpen className="w-5 h-5" /> : <PanelRightClose className="w-5 h-5" />}
-          </button>
-        </div>
-        <nav aria-label="بخش‌های مدیریت" className={`space-y-4 flex-1 min-h-0 py-4 ${collapsed ? "admin-collapsed-links" : "overflow-y-auto"}`}>{groupedLinks(collapsed)}</nav>
-        <div className="border-t border-slate-200 dark:border-slate-800 pt-2">
-          {!collapsed && <p className="text-xs font-bold truncate px-2 mb-1">{user.fullName}</p>}
-          {accountActions(collapsed)}
-        </div>
-      </aside>
-
-      <div className="min-w-0 flex-1">
-        <header className="no-print lg:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-3 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-2 min-w-0">
-            <button type="button" aria-label="باز کردن منو" aria-haspopup="dialog" aria-expanded={panel === "drawer"} onClick={() => setPanel("drawer")} className={actionStyle + " hidden md:inline-flex"}><Menu className="w-6 h-6" /></button>
-            {brand()}
-          </div>
-          {accountActions()}
-        </header>
-
+    <div className="admin-shell min-h-screen bg-slate-50 dark:bg-slate-950">
+      <header className="no-print sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1 px-3 xl:px-7 py-2">
+        <div className="md:hidden lg:block min-w-0">{brand()}</div>
+        <div className="hidden md:block lg:hidden">{brand(true)}</div>
+        <nav ref={header} aria-label="بخش‌های مدیریت" className="hidden md:flex items-center gap-1 xl:gap-2">
+          {groups.map((group,index)=>{
+            const active=group.items.some(i=>isActive(i.href));
+            const shown=open===group.label;
+            const style=`inline-flex items-center justify-center whitespace-nowrap gap-1 min-h-11 px-2 lg:px-3 xl:px-4 text-xs xl:text-sm font-bold rounded-full transition-colors ${shown||active ? "bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300":"text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"}`;
+            if (index===0) return <Link key={group.label} className={style} onClick={()=>setOpen(null)} href="/dashboard" aria-current={active?"page":undefined}>نمای کلی</Link>;
+            return <div key={group.label} className="lg:relative">
+              <button className={style} aria-expanded={shown} aria-controls={shown?"nav-"+index:undefined}
+                onClick={()=>setOpen(shown?null:group.label)}>{group.label}<ChevronDown className={`size-4 ${shown?"rotate-180":""}`} /></button>
+              {shown && <div id={"nav-"+index} className={`absolute top-full mt-2 w-[460px] p-2 rounded-3xl shadow-xl shadow-slate-900/10 border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-lg grid gap-1 max-h-[70dvh] overflow-auto left-1/2 -translate-x-1/2 ${group.items.length===1?"grid-cols-1":"grid-cols-2"} ${index===1?"lg:left-auto lg:right-0 lg:translate-x-0":index===3?"lg:left-0 lg:translate-x-0":""}`}>
+                {group.items.map((item,i)=>{
+                  const Icon=item.icon;
+                  return <Link key={item.href} href={item.href} aria-current={isActive(item.href)?"page":undefined}
+                    onClick={()=>setOpen(null)} className="flex gap-3 items-center rounded-2xl p-3 hover:bg-slate-50 dark:hover:bg-slate-800 aria-[current=page]:bg-emerald-50 dark:aria-[current=page]:bg-emerald-950">
+                    <span className={`rounded-xl p-2.5 shrink-0 ${[
+                      "bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-200",
+                      "bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-200",
+                      "bg-violet-100 text-violet-800 dark:bg-violet-900/50 dark:text-violet-200",
+                      "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200",
+                    ][i%4]}`}><Icon className="size-5" /></span>
+                    <span className="space-y-1"><strong className="block text-sm">{item.label}</strong><span className="block text-[11px] text-slate-500 dark:text-slate-400">{subtitles[item.href]}</span></span>
+                  </Link>;
+                })}
+              </div>}
+            </div>;
+          })}
+        </nav>
+        <div className="flex items-center gap-2 shrink-0"><span className="hidden xl:block max-w-32 truncate text-xs font-bold">{user.fullName}</span>{accountActions()}</div>
+      </header>
+      <div className="min-w-0">
         <main className="admin-content min-w-0 w-full p-3 sm:p-5 xl:p-7">{children}</main>
       </div>
 
@@ -206,16 +214,16 @@ function ResponsiveAdminNav({ user, children }: { user: NavUser; children: React
       </nav>
 
       {panel && (
-        <dialog ref={dialogRef} aria-label={panel === "drawer" ? "منوی مدیریت" : "بخش‌های بیشتر"} onCancel={event => { event.preventDefault(); setPanel(null); }}
+        <dialog ref={dialogRef} aria-label="بخش‌های بیشتر" onCancel={event => { event.preventDefault(); setPanel(null); }}
           onClick={event => { if (event.target === event.currentTarget) setPanel(null); }}
-          className={`no-print admin-nav-dialog fixed m-0 p-0 border-0 bg-transparent text-slate-900 dark:text-slate-100 max-w-none max-h-none ${panel === "drawer" ? "inset-y-0 right-0 left-auto w-[min(340px,90vw)] h-[100dvh]" : "inset-x-0 bottom-0 top-auto w-full"}`}>
-          <div className={`bg-white dark:bg-slate-900 shadow-xl border-slate-200 dark:border-slate-700 flex flex-col ${panel === "drawer" ? "h-full border-l p-4" : "rounded-t-3xl border-t px-4 pt-3 pb-5 max-h-[80dvh] admin-more-panel"}`}>
+          className="no-print admin-nav-dialog fixed m-0 p-0 border-0 bg-transparent text-slate-900 dark:text-slate-100 max-w-none max-h-none inset-x-0 bottom-0 top-auto w-full">
+          <div className="bg-white dark:bg-slate-900 shadow-xl flex flex-col rounded-t-3xl px-4 pt-3 pb-5 max-h-[80dvh] admin-more-panel">
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-              <h2 className="font-black text-sm">{panel === "drawer" ? "منوی مدیریت" : "بخش‌های بیشتر"}</h2>
+              <h2 className="font-black text-sm">بخش‌های بیشتر</h2>
               <button type="button" autoFocus aria-label="بستن منو" onClick={() => setPanel(null)} className={actionStyle}><X className="w-5 h-5" /></button>
             </div>
-            <nav aria-label="بخش‌های بیشتر مدیریت" className={panel === "drawer" ? "min-h-0 flex-1 overflow-y-auto py-4 space-y-4" : "overflow-y-auto grid grid-cols-2 min-[400px]:grid-cols-3 gap-2 pt-3"}>
-              {panel === "drawer" ? groupedLinks(false) : moreItems.map(item => navLink(item, "grid"))}
+            <nav aria-label="بخش‌های بیشتر مدیریت" className="overflow-y-auto grid grid-cols-2 min-[400px]:grid-cols-3 gap-2 pt-3">
+              {moreItems.map(item => navLink(item, "grid"))}
             </nav>
           </div>
         </dialog>

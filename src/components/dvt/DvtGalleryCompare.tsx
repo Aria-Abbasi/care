@@ -268,31 +268,36 @@ export default function DvtGalleryCompare({
       });
       if (legFilter !== "all") params.set("legSide", legFilter);
 
-      const res = await fetch(`/api/dvt/sessions?${params.toString()}`, {
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || "دریافت گالری تصاویر DVT ناموفق بود.");
-      }
-      const json: DvtSessionsResponse = await res.json();
-      // Deduplicate strictly by photoNoteId or id and exclude deleted photos
       const seen = new Set<string>();
       const unique: DvtHistoryItem[] = [];
-      for (const item of json.items || []) {
-        if (!item.photoUrl || item.photoDeleted) continue;
-        const key = item.photoNoteId || item.id;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        unique.push(item);
+      for (let page = 1; ; page++) {
+        params.set("page", String(page));
+        const res = await fetch(`/api/dvt/sessions?${params.toString()}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body.error || "دریافت گالری تصاویر DVT ناموفق بود.");
+        }
+        const json: DvtSessionsResponse = await res.json();
+        // Deduplicate strictly by photoNoteId or id and exclude deleted photos
+        for (const item of json.items || []) {
+          if (!item.photoUrl || item.photoDeleted) continue;
+          const key = item.photoNoteId || item.id;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          unique.push(item);
+        }
+        if (page >= json.totalPages || !json.items.length || json.hasNext === false) break;
       }
+      if (controller.signal.aborted) return;
       setItems(unique);
     } catch (err) {
       if ((err as { name?: string })?.name === "AbortError") return;
       setError((err as Error).message || "بارگذاری گالری ناموفق بود.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [legFilter]);
 

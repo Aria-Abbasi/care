@@ -66,8 +66,7 @@ export async function POST(request: NextRequest) {
         notes: typeof notes === "string" ? notes : null,
       });
 
-      // 2. Snapshot the active schedules before deactivating them, so a later
-      // reactivation can scope itself precisely to these rows.
+      // 2. Record which schedules were stopped for audit purposes.
       const activeSchedules = await tx.schedule.findMany({
         where: { medicationId: id, isActive: true },
         select: { id: true },
@@ -104,7 +103,7 @@ export async function POST(request: NextRequest) {
             stoppedByDoctor: doctorText,
             scheduleIds: stoppedScheduleIds,
           }),
-          createdAt: stopDate,
+          createdAt: new Date(),
         },
       });
 

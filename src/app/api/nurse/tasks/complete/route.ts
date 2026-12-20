@@ -1,3 +1,4 @@
+import { isDrugSource, measurementType } from "@/lib/clinicalSource";
 import { claimScheduledOccurrence, OccurrenceConflict } from "@/lib/occurrences";
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
@@ -22,6 +23,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "کاربر با نقش مشاهده‌گر اجازه ثبت انجام فعالیت ندارد" }, { status: 403 });
     }
 
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      throw new Conflict("بدنه درخواست نامعتبر است", 400);
     const {
       scheduleId,
       taskTitle,
@@ -33,7 +37,10 @@ export async function POST(request: NextRequest) {
       medicationId,
       templateId,
       occurrenceTime,
-    } = await request.json();
+    } = body;
+    if ([taskTitle, adhocTitle, category, notes, scheduleId, templateId, medicationId]
+          .some(v => v != null && (typeof v !== "string" || v.length > 5000)))
+      throw new Conflict("اطلاعات فعالیت نامعتبر است", 400);
     const rawTitle = (taskTitle || adhocTitle || "").trim();
 
     if (!rawTitle) {
@@ -65,11 +72,22 @@ export async function POST(request: NextRequest) {
         }) : null;
         if (cleanScheduleId && (!schedule?.isActive || (schedule.prescription && (!schedule.prescription.isActive || schedule.prescription.medicationId !== schedule.medicationId))))
           throw new Conflict("این برنامه یا نسخه دیگر فعال نیست. فهرست را به‌روز کنید.");
-        if (explicit && schedule && schedule.medicationId !== explicit)
+        if (cleanScheduleId && cleanTemplateId)
+          throw new Conflict("برنامه و قالب را هم‌زمان ارسال نکنید.");
+        const template = cleanTemplateId ? await tx.adhocSuggestion.findUnique({where: {id: cleanTemplateId}}) : null;
+        if (cleanTemplateId && !template?.isActive)
+          throw new Conflict("فعالیت پرتکرار تغییر کرده است. فهرست را به‌روز کنید.");
+        const source = schedule ?? template;
+        if (status === "DONE" && source && measurementType(source))
+          throw new Conflict("این فعالیت باید از فرم اختصاصی ثبت شود.");
+        if (explicit && source && source.medicationId !== explicit)
           throw new Conflict("دارو با نوبت انتخابی مطابقت ندارد.");
-        const targetMedicationId = schedule?.medicationId ?? explicit;
-        if (!targetMedicationId && (schedule?.category === "medication" || schedule?.itemType === "medication"))
+        const targetMedicationId = source?.medicationId ?? explicit;
+        if (!targetMedicationId && ((source && isDrugSource(source)) || category === "medication"))
           throw new Conflict("داروی این نوبت پیدا نشد.");
+        // Do not silently choose a drug for a stale or incomplete template submission.
+        if (template?.medicationId && !explicit)
+          throw new Conflict("داروی قالب را تأیید کنید و دوباره ثبت کنید.");
         let cleanOccurrenceTime = rawOccurrenceTime || null;
         let occurrenceKey: string | null = null;
         if (schedule) {

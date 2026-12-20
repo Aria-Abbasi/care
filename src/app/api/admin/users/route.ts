@@ -35,16 +35,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = (await request.json().catch(() => null)) ?? {};
     const { username, password, fullName, role = "NURSE" } = body;
 
-    if (!username || !password || !fullName) {
+    if (typeof username !== "string" || !username.trim() || typeof fullName !== "string" || !fullName.trim() || typeof password !== "string" || !password.trim() || !["ADMIN","NURSE","VIEWER"].includes(role)) {
       return NextResponse.json(
         { error: "نام کاربری، رمز عبور و نام کامل الزامی است" },
         { status: 400 }
       );
     }
 
+    if (password.trim().length < 4) {
+      return NextResponse.json({ error: "رمز عبور باید حداقل ۴ کاراکتر باشد" }, { status: 400 });
+    }
     const existing = await prisma.user.findUnique({
       where: { username: username.trim().toLowerCase() },
     });
@@ -87,11 +90,14 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await request.json();
+    const body = (await request.json().catch(() => null)) ?? {};
     const { id, fullName, password, isActive, role } = body;
 
-    if (!id) {
-      return NextResponse.json({ error: "شناسه کاربر الزامی است" }, { status: 400 });
+    if (typeof id !== "string" || !id.trim() ||
+        (fullName !== undefined && (typeof fullName !== "string" || !fullName.trim())) ||
+        (role !== undefined && !["ADMIN","NURSE","VIEWER"].includes(role)) ||
+        (isActive !== undefined && typeof isActive !== "boolean")) {
+      return NextResponse.json({ error: "اطلاعات کاربر نامعتبر است" }, { status: 400 });
     }
 
     const dataToUpdate: any = {};
@@ -100,14 +106,22 @@ export async function PUT(request: NextRequest) {
     if (role && ["ADMIN", "NURSE", "VIEWER"].includes(role)) {
       dataToUpdate.role = role;
     }
-    if (password) {
+    if (password !== undefined) {
       if (typeof password !== "string" || password.trim().length < 4) {
         return NextResponse.json({ error: "رمز عبور جدید باید حداقل ۴ کاراکتر باشد" }, { status: 400 });
       }
-      dataToUpdate.passwordHash = await hashPassword(password.trim());
+      dataToUpdate.passwordHash = await hashPassword(password);
     }
 
-    const updated = await prisma.user.update({
+    const updated = await prisma.$transaction(async tx => {
+      const target = await tx.user.findUnique({where:{id}});
+      if (!target) return "missing";
+      if (target.role === "ADMIN" && target.isActive &&
+          (isActive === false || (role !== undefined && role !== "ADMIN"))) {
+        const remaining = await tx.user.count({where:{role:"ADMIN",isActive:true,id:{not:id}}});
+        if (!remaining) return "last";
+      }
+      return tx.user.update({
       where: { id },
       data: dataToUpdate,
       select: {
@@ -117,8 +131,10 @@ export async function PUT(request: NextRequest) {
         role: true,
         isActive: true,
       },
+      });
     });
-
+    if (updated === "missing") return NextResponse.json({error:"کاربر یافت نشد"}, {status:404});
+    if (updated === "last") return NextResponse.json({error:"حداقل یک مدیر فعال باید باقی بماند."}, {status:409});
     return NextResponse.json({ success: true, user: updated });
   } catch (error) {
     console.error("Update user error:", error);

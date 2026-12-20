@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statfsSync, statSync } from "node:fs";
 import path from "node:path";
+import { backupDirectory } from "@/lib/backups";
 import { prisma } from "@/lib/prisma";
 import packageJson from "../../../../package.json";
 
@@ -17,14 +18,21 @@ function checkJwtConfigured(): boolean {
   return !/super-secret-care-key|change-in-production/i.test(secret);
 }
 
-function checkUploadsWritable(): boolean {
+function volume(dir: string, mayCreate = false) {
+  // Upload subfolders and the backup folder are created lazily.
   try {
-    const dir = path.resolve(process.env.CARE_UPLOAD_DIR || "uploads");
-    accessSync(dir, constants.R_OK | constants.W_OK);
-    return true;
-  } catch {
-    return false;
-  }
+    let parent=dir;
+    while (true) {
+      try { if (!statSync(parent).isDirectory()) throw Error(); break; }
+      catch (e) {
+        if (!mayCreate || (e as NodeJS.ErrnoException).code !== "ENOENT" || parent===path.dirname(parent)) throw e;
+        parent=path.dirname(parent);
+      }
+    }
+    accessSync(parent, constants.R_OK | constants.W_OK | constants.X_OK);
+    const { bavail,bsize }=statfsSync(parent);
+    return { writable: true, free: bavail*bsize };
+  } catch { return { writable: false, free: 0 }; }
 }
 
 export async function GET() {
@@ -44,14 +52,20 @@ export async function GET() {
     await prisma.$queryRaw`SELECT status FROM DvtSession LIMIT 1`;
     await prisma.$queryRaw`SELECT registrationNumber FROM MedicalDocument LIMIT 1`;
     const jwtOk = checkJwtConfigured();
-    const uploadsOk = checkUploadsWritable();
+    const dir = path.resolve(process.env.CARE_UPLOAD_DIR || "uploads");
+    const uploads = volume(dir);
+    const docs = volume(path.resolve(process.env.CARE_MEDICAL_DOCS_DIR || path.join(dir, "medical-documents")),true);
+    const backups = volume(backupDirectory(),true);
+    const uploadsOk = uploads.writable;
+    const storage = { uploadsWritable: uploadsOk, documentsWritable: docs.writable, backupsWritable: backups.writable,
+      spaceAvailable: Math.min(uploads.free, docs.free, backups.free) > 100*1024**2 };
     await prisma.$queryRaw`SELECT occurrenceKey, stockDeducted, restockHistoryId FROM TaskLog LIMIT 1`;
     await prisma.$queryRaw`SELECT status FROM BackupJob LIMIT 1`;
     await prisma.$queryRaw`SELECT jobId FROM BackupDownload LIMIT 1`;
     await prisma.$queryRaw`SELECT reminderDays FROM BackupPreference LIMIT 1`;
     if (!jwtOk || !uploadsOk) {
       return NextResponse.json(
-        { ...base, status: "error", auth: { configured: jwtOk }, storage: { uploadsWritable: uploadsOk } },
+        { ...base, status: "error", auth: { configured: jwtOk }, storage },
         { status: 503, headers: NO_STORE_HEADERS }
       );
     }
@@ -60,7 +74,7 @@ export async function GET() {
         ...base,
         status: "ok",
         db: { status: "up", latencyMs: Date.now() - startedAt },
-        storage: { uploadsWritable: uploadsOk },
+        storage,
       },
       { headers: NO_STORE_HEADERS }
     );

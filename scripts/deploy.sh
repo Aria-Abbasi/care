@@ -110,9 +110,13 @@ rollback() {
   cp "$backup/docker-compose.yml" docker-compose.yml
   if [[ -f "$backup/.env" ]]; then cp "$backup/.env" .env; chmod 600 .env; else rm -f .env; fi
   printf 'services:\n  care-app:\n    image: care-rollback:%s\n    user: "%s:%s"\n' "$sha" "$run_uid" "$run_gid" > "$backup/rollback.yml"
-  docker compose -f docker-compose.yml -f "$backup/rollback.yml" up -d --no-build --wait --wait-timeout 90 care-app || true
-  curl -fsS --max-time 10 http://127.0.0.1:8080/api/health || true
-  echo "Restored previous image with additive schema. Review $backup before further changes." >&2
+  if docker compose -f docker-compose.yml -f "$backup/rollback.yml" up -d --no-build --wait --wait-timeout 90 care-app &&
+     [[ "$(docker inspect -f '{{.Image}}' care-web-app)" == "$previous" ]] &&
+     curl -fsS --max-time 10 http://127.0.0.1:8080/api/health | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("status")!="ok")'; then
+    echo "Restored previous image with additive schema. Review $backup before further changes." >&2
+  else
+    echo "Rollback health or image verification failed. Manual intervention required. Backup: $backup" >&2
+  fi
   exit 1
 }
 trap rollback ERR HUP INT TERM

@@ -3,9 +3,8 @@ import { verifyToken } from "@/lib/session";
 
 function buildRedirectUrl(request: NextRequest, path: string): URL {
   const hostHeader = request.headers.get("host")?.trim();
-  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const isForwardedNonLocal = Boolean(forwardedHost && !/^localhost(?::\d+)?$/i.test(forwardedHost));
-  const host = isForwardedNonLocal ? forwardedHost : (hostHeader || forwardedHost);
+  if (process.env.CARE_PUBLIC_ORIGIN) return new URL(path, process.env.CARE_PUBLIC_ORIGIN);
+  const host = hostHeader;
   const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
   const rawProto = forwardedProto || request.nextUrl.protocol.replace(/:$/, "").toLowerCase();
   const proto = rawProto === "https" ? "https" : "http";
@@ -70,9 +69,9 @@ export async function middleware(request: NextRequest) {
   }
   if (/^\/users(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect("/dashboard");
   if (/^\/backups(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect(home);
-  if (/^\/api\/admin\/backups(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return NextResponse.json({error:"Forbidden"},{status:403});
+  if (/^\/api\/admin\/(?:backups|performance)(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return NextResponse.json({error:"Forbidden"},{status:403});
   // Medical documents and system administration are restricted to administrators.
-  if (/^\/(?:medical-documents|system-health)(?:\/|$)/.test(pathname) && user.role !== "ADMIN") {
+  if (/^\/(?:medical-documents|system-health|performance)(?:\/|$)/.test(pathname) && user.role !== "ADMIN") {
     return redirect(home);
   }
   if (/^\/api\/medical-documents(?:\/|$)/.test(pathname) && user.role !== "ADMIN") {

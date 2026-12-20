@@ -4,7 +4,10 @@ import { authorize, archive, error } from "@/lib/backups";
 import { prisma } from "@/lib/prisma";
 
 export async function POST(request:NextRequest,{params}:{params:Promise<{id:string}>}) {
-  const user=await authorize(request,(await request.json().catch(()=>null))?.password);
+  const native=request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded");
+  const password=native ? (await request.formData().catch(()=>null))?.get("password")
+    : (await request.json().catch(()=>null))?.password;
+  const user=await authorize(request,password);
   if(user instanceof NextResponse) return user;
   const {id}=await params;
   const job=await prisma.backupJob.findFirst({where:{id,ownerId:user.id,status:"ready",expiresAt:{gt:new Date()}}});
@@ -25,15 +28,18 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
       if(bytes!==job.bytes) throw Error("Incomplete file");
       if(!request.signal.aborted) {
         const downloadedAt = new Date();
-        await prisma.$transaction([
+        const audit=()=>prisma.$transaction([
           prisma.backupJob.update({where:{id},data:{downloadedAt}}),
           prisma.backupDownload.create({data:{jobId:id,ownerId:user.id,actor:user.fullName,downloadedAt}})
         ]);
+        // Logging must not turn a complete file transfer into a stream error.
+        try { await audit(); }
+        catch { console.error("Backup download audit write failed"); }
       }
       controller.close();
     },
     cancel(){source.destroy();}
   });
   return new Response(stream,{headers:{"Content-Type":"application/octet-stream","Cache-Control":"private, no-store",
-    "Content-Length":String(job.bytes),"Content-Disposition":'attachment; filename="care-'+job.kind+'-'+id+'.carebak"'}});
+    "X-Content-Type-Options":"nosniff","Content-Length":String(job.bytes),"Content-Disposition":'attachment; filename="care-'+job.kind+'-'+id+'.carebak"'}});
 }

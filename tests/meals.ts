@@ -54,6 +54,11 @@ async function run() {
   assert.equal(mealRes.status,200);
   const mealRows=(await mealRes.json()).schedules;
   assert.deepEqual(mealRows.map((row:any)=>row.targetTime),["13:15","19:30","07:10"]);
+  assert.equal((await PUT(request("PUT","",{id:lunch.id,defaultTime:"19:15"}))).status,409);
+  assert.equal((await prisma.mealTimeSlot.findUniqueOrThrow({where:{id:lunch.id}})).defaultTime,"13:00");
+  assert.equal((await create("ساعتی",mealBlocks,{intervalUnit:"HOURS",intervalValue:3})).status,400);
+  assert.equal((await create("گذشته",fixedBlocks,{intervalUnit:"ONCE"})).status,400);
+  assert.equal((await create("فردا",fixedBlocks,{intervalUnit:"ONCE",startDate:tehranMoment().add(1,"day").startOf("day").toISOString()})).status,200);
   const fixedRes=await create("فشار خون",fixedBlocks);
   assert.equal(fixedRes.status,200);
   const fixedRows=(await fixedRes.json()).schedules;

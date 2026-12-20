@@ -27,7 +27,7 @@ function hasField(body: Record<string, unknown>, key: string): boolean {
 async function validateMedication(medicationId: string | null) {
   if (!medicationId) return true;
   const medication = await prisma.medication.findUnique({
-    where: { id: medicationId },
+    where: { id: medicationId, isActive: true },
     select: { id: true },
   });
   return Boolean(medication);
@@ -259,10 +259,11 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "شناسه فعالیت پرتکرار الزامی است." }, { status: 400 });
     }
 
-    await prisma.adhocSuggestion.delete({
+    const removed = await prisma.adhocSuggestion.deleteMany({
       where: { id },
     });
 
+    if (!removed.count) return NextResponse.json({error:"فعالیت یافت نشد"}, {status:404});
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error("DELETE adhoc suggestion error:", error);

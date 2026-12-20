@@ -1,5 +1,6 @@
 "use client";
 
+import type { DvtSummaryResponse } from "@/lib/dvt";
 import { formatDurationFa } from "@/lib/duration";
 import { TimerDetails, type TimerRecord } from "@/components/admin/TimerRecord";
 import { useEffect, useState } from "react";
@@ -47,7 +48,8 @@ interface ReportData {
   }>;
   activityLogs?: Array<{ id: string; title: string; date: string; status: string; nurse: string; notes: string | null }>;
   bowelTimeline?: Array<{ id: string; jalaliDateTime: string; text: string }>;
-  dvtTotals?: Array<{ label: string; seconds: number }>;
+  dvtTotals?: Array<{ side: string; label: string; seconds: number }>;
+  sessions?: DvtSummaryResponse["reportSessions"];
   timerEvents?: TimerRecord[];
   dvtMeasurements?: Array<{ date: string; value: number; desc: string | null }>;
   recentIncidents: Array<{
@@ -69,17 +71,6 @@ const REPORT_PATIENT = {
     "سابقه DVT پای راست، دیابت ملیتوس نوع ۲، تحت درمان آنتی‌کواگولان (آپیکسابان)، انسولین و رژیم هیدراتاسیون",
 };
 
-const EMPTY_METRICS: ReportData["metrics"] = {
-  period: REPORT_PERIOD,
-  glucoseAvg: null,
-  glucoseMin: null,
-  glucoseMax: null,
-  glucoseSpikes: null,
-  dailyAvgIntake: null,
-  dailyAvgOutput: null,
-  dvtAvgDailyMinutes: null,
-};
-
 // When the API has no data we render «—» instead of any fabricated clinical number.
 function dash(v: number | null | undefined): string {
   return v === null || v === undefined || !Number.isFinite(v) ? "—" : toPersianDigits(v);
@@ -93,7 +84,7 @@ function buildMetrics(analytics: any): ReportData["metrics"] {
 
   const totalIntake = Number(kpi.todayIntake) || 0;
   const totalOutput = Number(kpi.todayOutput) || 0;
-  const totalDvtMinutes = Number(kpi.totalDvtMinutes) || 0;
+  const totalDvtMinutes = Number(kpi.uniqueDvtMinutes) || 0;
   const glucoseAvg = Number(kpi.glucoseAvg) || 0;
 
   return {
@@ -110,7 +101,7 @@ function buildMetrics(analytics: any): ReportData["metrics"] {
       ? Math.round(totalOutput / REPORT_DAYS)
       : null,
     // DVT daily average = period total / 30 days (was wrongly divided by 14).
-    dvtAvgDailyMinutes: totalDvtMinutes > 0 ? Math.round(totalDvtMinutes / REPORT_DAYS) : null,
+    dvtAvgDailyMinutes: analytics?.dvtSummary?.uniqueIntervalCount > 0 ? Math.round(totalDvtMinutes / REPORT_DAYS) : null,
   };
 }
 
@@ -127,8 +118,9 @@ export default function DoctorReportPage() {
           fetch(`/api/admin/analytics?range=${REPORT_RANGE}&report=1`),
           fetch("/api/admin/medications"),
         ]);
-        const analytics = res.ok ? await res.json().catch(() => null) : null;
-        const medsJson = medsRes.ok ? await medsRes.json().catch(() => null) : null;
+        if (!res.ok || !medsRes.ok) throw new Error("Report unavailable");
+        const [analytics, medsJson] = await Promise.all([res.json(), medsRes.json()]);
+        if (!analytics?.kpi || !Array.isArray(medsJson?.medications)) throw new Error("Incomplete report");
 
         const allMeds = Array.isArray(medsJson?.medications) ? medsJson.medications : [];
         const activeMeds = allMeds.filter((m: any) => m.isActive);
@@ -145,10 +137,11 @@ export default function DoctorReportPage() {
           activityLogs: analytics?.activityLogs,
           bowelTimeline: analytics?.bowelTimeline,
           dvtTotals: analytics?.dvtSummary ? [
-            { label: "پای راست", seconds: analytics.dvtSummary.right.seconds },
-            { label: "پای چپ", seconds: analytics.dvtSummary.left.seconds },
-            { label: "سمت نامشخص", seconds: analytics.dvtSummary.unknown.seconds },
+            { side: "right", label: "پای راست", seconds: analytics.dvtSummary.right.seconds },
+            { side: "left", label: "پای چپ", seconds: analytics.dvtSummary.left.seconds },
+            { side: "unknown", label: "سمت نامشخص", seconds: analytics.dvtSummary.unknown.seconds },
           ] : undefined,
+          sessions: analytics?.dvtSummary?.reportSessions,
           timerEvents: analytics?.timerEvents,
           dvtMeasurements: analytics?.dvtMeasurements,
           activeMedications: activeMeds,
@@ -162,15 +155,7 @@ export default function DoctorReportPage() {
         });
       } catch (err) {
         console.error("Report load error:", err);
-        // Never leave the report stuck on the loading screen: render «—» for every metric.
-        setData({
-          patient: REPORT_PATIENT,
-          metrics: EMPTY_METRICS,
-          activeMedications: [],
-          discontinuedMedications: [],
-          medicationHistory: [],
-          recentIncidents: [],
-        });
+        setData(null);
       } finally {
         setLoading(false);
       }
@@ -182,7 +167,13 @@ export default function DoctorReportPage() {
     window.print();
   }
 
-  if (loading || !data) {
+  if (!loading && !data) return (
+    <div role="alert" className="p-8 text-center">
+      گزارش کامل دریافت نشد.
+      <button className="mr-3 underline" onClick={() => window.location.reload()}>تلاش دوباره</button>
+    </div>
+  );
+  if (!data) {
     return (
       <div className="p-12 text-center text-slate-500 font-bold">
         در حال آماده‌سازی و استخراج گزارش بالینی پزشک...
@@ -191,11 +182,12 @@ export default function DoctorReportPage() {
   }
 
   const visibleEvents = data.timerEvents?.filter(e =>
-    (side === "all" || e.legSide === side) && (includeStarts || e.action !== "START")
+    (side === "all" || (e.legSide ?? "unknown") === side) && (includeStarts || e.action !== "START")
   );
 
-  const completedEvents = visibleEvents?.filter(e => e.action === "STOP" && !e.undone) || [];
-  const totalSeconds = completedEvents.reduce((sum, e) => sum + (e.currentSeconds ?? e.durationSeconds ?? 0), 0);
+  const sessions = data.sessions?.filter(s => side === "all" || s.legSide === side) ?? [];
+  const count = sessions.filter(s => s.startsInRange).length;
+  const totalSeconds = sessions.reduce((sum, s) => sum + s.seconds, 0);
 
   return (
     <div className="space-y-6">
@@ -299,7 +291,7 @@ export default function DoctorReportPage() {
             </div>
 
             <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80">
-              <span className="text-xs text-slate-500 dark:text-slate-400 block">بالا بردن پاها (DVT):</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400 block">زمان یکتای مراقبت پاها (DVT):</span>
               <span className="text-xl font-black text-teal-700 dark:text-teal-400 font-mono">
                 {dash(data.metrics.dvtAvgDailyMinutes)} <span className="text-xs">دقیقه/روز</span>
               </span>
@@ -468,15 +460,23 @@ export default function DoctorReportPage() {
           <div className="flex flex-wrap gap-3 items-center">
             <label>نمایش
               <select value={side} onChange={e => setSide(e.target.value)} className="mr-2 rounded-lg p-2 bg-slate-100 dark:bg-slate-800">
-                <option value="all">همه</option><option value="right">پای راست</option><option value="left">پای چپ</option>
+                <option value="all">همه</option><option value="right">پای راست</option><option value="left">پای چپ</option><option value="unknown">نامشخص</option>
               </select>
             </label>
             <label><input type="checkbox" checked={includeStarts} onChange={e => setIncludeStarts(e.target.checked)} /> نمایش رویدادهای شروع</label>
           </div>
-          {data.dvtTotals?.map(total => <p key={total.label}>{total.label} · {formatDurationFa(total.seconds)}</p>)}
-          {!!completedEvents.length && (
-            <p className="font-bold">تایمرهای پایان‌یافتهٔ معتبر در این فهرست — {toPersianDigits(completedEvents.length)} مورد · {formatDurationFa(totalSeconds)}</p>
-          )}
+          {data.dvtTotals?.filter(total => side === "all" || side === total.side).map(total => <p key={total.label}>{total.label} · {formatDurationFa(total.seconds)}</p>)}
+          <p className="font-bold">تعداد جلسات شروع‌شده و تکمیل‌شده بر اساس روز شروع: {toPersianDigits(count)} · مجموع زمان پاها در بازه: {formatDurationFa(totalSeconds)}</p>
+          {sessions.map(s => (
+            <p key={s.id}>
+              {formatJalaliDateTime(s.startedAt)} · {s.legSide === "right" ? "راست" : s.legSide === "left" ? "چپ" : "نامشخص"} · {formatDurationFa(s.seconds)}
+              {!s.startsInRange && " · ادامه از قبل بازه"}
+              {s.status === "RECOVERED" && " · بازیابی‌شده"}
+              {s.isManual && " · دستی"}
+              {s.isLegacy && " · قدیمی"}
+            </p>
+          ))}
+          <h4 className="font-bold">رویدادهای تایمر به تفکیک زمان ثبت</h4>
           {!visibleEvents ? <p>دریافت تاریخچه ناموفق بود.</p> : !visibleEvents.length ? (
             <p>رویدادی با این فیلتر ثبت نشده است.</p>
           ) : (

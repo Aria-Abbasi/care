@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
       include: {
         medication: {
           select: {
-            isActive: true, boxNumber: true,
+            id: true, isActive: true, boxNumber: true,
             instructions: true,
             timeConstraints: true,
             stockCount: true,
@@ -291,24 +291,9 @@ export async function GET(request: NextRequest) {
       const m = timeParts.find((p) => p.type === "minute")?.value || "00";
       const timeStr = `${h}:${m}`;
 
-      // Detect vitalType for adhoc / bedside quick tasks (use explicit DVT fields before title heuristics)
-      let detectedVitalType: string | null = vitalById.get(tl.id)?.type ?? null;
-      const t = tl.taskTitle;
-      if (detectedVitalType) { /* Prefer the explicitly linked measurement. */ } else if (tl.timerId || tl.legSide || tl.durationSeconds != null || t.includes("DVT") || t.includes("بالا بردن پا") || t.includes("dvt_timer")) {
-        detectedVitalType = "dvt_timer";
-      } else if (t.includes("قند خون") || t.includes("blood_sugar")) {
-        detectedVitalType = "blood_sugar";
-      } else if (t.includes("فشار خون") || t.includes("blood_pressure")) {
-        detectedVitalType = "blood_pressure";
-      } else if (t.includes("مصرف مایعات") || t.includes("آب") || t.includes("water_intake")) {
-        detectedVitalType = "water_intake";
-      } else if (t.includes("تخلیه ادرار") || t.includes("ادرار") || t.includes("urine_output")) {
-        detectedVitalType = "urine_output";
-      } else if (t.includes("کارکرد روده") || t.includes("اجابت مزاج")) {
-        detectedVitalType = "bowel_movement";
-      } else if (t.includes("ملین")) {
-        detectedVitalType = "laxative";
-      }
+      // Unlinked legacy titles may mention water, medication or a measurement incidentally.
+      const detectedVitalType = vitalById.get(tl.id)?.type ??
+        (tl.timerId || tl.durationSeconds != null ? "dvt_timer" : null);
 
       const unusedLogItem = {
         ...details(tl),
@@ -317,7 +302,7 @@ export async function GET(request: NextRequest) {
         occurrenceTime: tl.occurrenceTime || null,
         title: tl.taskTitle.replace("[موردی] ", ""),
         targetTime: tl.occurrenceTime || timeStr,
-        category: detectedVitalType ? "vital" : "routine",
+        category: detectedVitalType ? "vital" : tl.medicationId && !tl.restockHistoryId ? "medication" : "routine",
         itemType: "routine_task",
         vitalType: detectedVitalType,
         isCompleted: tl.status === "DONE",

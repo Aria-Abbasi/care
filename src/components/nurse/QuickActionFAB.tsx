@@ -35,6 +35,7 @@ export type QuickModalType =
 
 export interface ActiveActionTrigger {
   modal: QuickModalType;
+  vitalType?: string | null;
   scheduleId?: string;
   taskTitle?: string;
   mealRelation?: string | null;
@@ -81,7 +82,7 @@ export default function QuickActionFAB({
       } else if (activeAction.mealRelation === "AFTER_MEAL") {
         setSelectedTag("2h_breakfast");
       }
-      if (activeAction.taskTitle?.includes("ملین") || activeAction.taskTitle?.includes("شیاف") || activeAction.taskTitle?.includes("پیدرولاکس")) {
+      if (activeAction.vitalType === "laxative") {
         setBowelMode("LAXATIVE");
       } else if (activeAction.modal === "BOWEL") {
         setBowelMode("BOWEL");
@@ -247,6 +248,11 @@ export default function QuickActionFAB({
     setAdhocCategoryFilter("all");
     setActiveModal(null);
     onCloseAction?.();
+  }
+
+  function returnToList() {
+    resetForm();
+    setActiveModal("ADHOC");
   }
 
   // Title used by the vital sub-forms: recurring activity title wins, then external trigger title.
@@ -657,7 +663,7 @@ export default function QuickActionFAB({
 
       {/* Bottom sheet: recurring activities list (opened by +) */}
       {activeModal === "ADHOC" && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] sm:p-4 animate-in fade-in duration-200">
           <div className="w-full max-w-xl bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[88vh] flex flex-col overflow-hidden transition-colors">
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -675,7 +681,7 @@ export default function QuickActionFAB({
               </div>
               <button
                 type="button"
-                onClick={() => setActiveModal(null)}
+                onClick={resetForm}
                 className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               >
                 <X className="w-5 h-5" />
@@ -808,7 +814,7 @@ export default function QuickActionFAB({
 
       {/* Sheet: confirm a simple recurring activity */}
       {activeModal === "ADHOC_CONFIRM" && selectedAdhocSuggestion && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] sm:p-4 animate-in fade-in duration-200">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -826,7 +832,7 @@ export default function QuickActionFAB({
               </div>
               <button
                 type="button"
-                onClick={() => setActiveModal("ADHOC")}
+                onClick={returnToList}
                 className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               >
                 <X className="w-5 h-5" />
@@ -868,7 +874,7 @@ export default function QuickActionFAB({
             <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
               <button
                 type="button"
-                onClick={() => setActiveModal("ADHOC")}
+                onClick={returnToList}
                 className="px-4 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-700 transition"
               >
                 انصراف
@@ -889,7 +895,7 @@ export default function QuickActionFAB({
 
       {/* Sheet: free action (kept as the only manual entry path) */}
       {activeModal === "ADHOC_FREE" && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] sm:p-4 animate-in fade-in duration-200">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
             <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
               <div className="flex items-center gap-2.5">
@@ -907,7 +913,7 @@ export default function QuickActionFAB({
               </div>
               <button
                 type="button"
-                onClick={() => setActiveModal("ADHOC")}
+                onClick={returnToList}
                 className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
               >
                 <X className="w-5 h-5" />
@@ -945,7 +951,7 @@ export default function QuickActionFAB({
             <div className="p-4 sm:p-5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 bg-slate-50/80 dark:bg-slate-800/80 flex-shrink-0">
               <button
                 type="button"
-                onClick={() => setActiveModal("ADHOC")}
+                onClick={returnToList}
                 className="px-4 py-2.5 rounded-xl text-slate-600 dark:text-slate-300 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-700 transition"
               >
                 انصراف
@@ -966,14 +972,14 @@ export default function QuickActionFAB({
 
       {/* Modal: Water Intake */}
       {activeModal === "WATER" && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] sm:p-4">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 border border-slate-100 dark:border-slate-800 transition-colors">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
               <div className="flex items-center gap-2">
                 <Droplets className="w-6 h-6 text-sky-500 dark:text-sky-400" />
                 <h3 className="font-black text-base text-slate-900 dark:text-slate-100">ثبت مصرف آب و مایعات</h3>
               </div>
-              <button onClick={() => setActiveModal("ADHOC")} className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">
+              <button onClick={returnToList} className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1032,14 +1038,14 @@ export default function QuickActionFAB({
 
       {/* Modal: Urine Output */}
       {activeModal === "URINE" && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] sm:p-4">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 border border-slate-100 dark:border-slate-800 transition-colors">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
               <div className="flex items-center gap-2">
                 <Activity className="w-6 h-6 text-amber-500 dark:text-amber-400" />
                 <h3 className="font-black text-base text-slate-900 dark:text-slate-100">تخلیه ادرار سوند</h3>
               </div>
-              <button onClick={() => setActiveModal("ADHOC")} className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">
+              <button onClick={returnToList} className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1110,14 +1116,14 @@ export default function QuickActionFAB({
 
       {/* Modal: Blood Glucose */}
       {activeModal === "GLUCOSE" && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] sm:p-4">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 border border-slate-100 dark:border-slate-800 transition-colors">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-3">
               <div className="flex items-center gap-2">
                 <Heart className="w-6 h-6 text-rose-500 dark:text-rose-400" />
                 <h3 className="font-black text-base text-slate-900 dark:text-slate-100">ثبت قند خون</h3>
               </div>
-              <button onClick={() => setActiveModal("ADHOC")} className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">
+              <button onClick={returnToList} className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1207,14 +1213,14 @@ export default function QuickActionFAB({
 
       {/* Modal: Blood Pressure */}
       {activeModal === "BP" && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] sm:p-4">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 border border-slate-100 dark:border-slate-800 transition-colors">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
               <div className="flex items-center gap-2">
                 <Stethoscope className="w-6 h-6 text-violet-500 dark:text-violet-400" />
                 <h3 className="font-black text-base text-slate-900 dark:text-slate-100">ثبت فشار خون</h3>
               </div>
-              <button onClick={() => setActiveModal("ADHOC")} className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">
+              <button onClick={returnToList} className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1257,14 +1263,14 @@ export default function QuickActionFAB({
 
       {/* Modal: Bowel Movement */}
       {activeModal === "BOWEL" && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] sm:p-4">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 border border-slate-100 dark:border-slate-800 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
               <div className="flex items-center gap-2">
                 <Smile className="w-6 h-6 text-orange-500" />
                 <h3 className="font-black text-base text-slate-900 dark:text-slate-100">ثبت کارکرد روده و ملین</h3>
               </div>
-              <button onClick={() => setActiveModal("ADHOC")} className="p-1 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300">
+              <button onClick={returnToList} className="p-1 text-slate-400 dark:text-slate-500 hover:text-slate-600 dark:hover:text-slate-300">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1389,7 +1395,7 @@ export default function QuickActionFAB({
 
       {/* Modal: Clinical Note & Photo */}
       {activeModal === "NOTE" && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm pb-[env(safe-area-inset-bottom)] sm:p-4">
           <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl p-5 border border-slate-100 dark:border-slate-800 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
               <div className="flex items-center gap-2">

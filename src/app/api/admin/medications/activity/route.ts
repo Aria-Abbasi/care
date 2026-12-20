@@ -1,3 +1,4 @@
+import { assertMedicationTimings } from "@/lib/mealEngine";
 import { resolveScheduleTimings, MealTimingError } from "@/lib/mealEngine";
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
@@ -100,24 +101,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "شناسه دارو الزامی است" }, { status: 400 });
     }
 
-    const medication = await prisma.medication.findUnique({
-      where: { id: medicationId },
-    });
-
-    if (!medication) {
-      return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
-    }
-
     const rawScheduleItems: any[] = Array.isArray(blocks)
       ? blocks
       : (Array.isArray(schedules) ? schedules : []);
-
-    if (!medication.isActive && rawScheduleItems.length > 0) {
-      return NextResponse.json(
-        { error: "امکان ثبت یا فعال‌سازی فعالیت برای داروی غیرفعال وجود ندارد. ابتدا وضعیت دارو را به فعال تغییر دهید." },
-        { status: 400 }
-      );
-    }
 
     const hasPrescribedAt =
       prescribedAt !== undefined &&
@@ -144,9 +130,19 @@ export async function POST(request: NextRequest) {
     // Every write of this registration commits together: a failure must not
     // leave a prescription without its schedules, or a stop without its history.
     const { prescription, createdSchedules } = await prisma.$transaction(async (tx) => {
+      const medication = await tx.medication.findUnique({ where: { id: medicationId } });
+      if (!medication) throw new MealTimingError("دارو یافت نشد", 404);
+      if (!medication.isActive) throw new MealTimingError("برای ثبت نسخه ابتدا دارو را فعال کنید.");
+      if (!Array.isArray(discontinueMedIds) || discontinueMedIds.some(id => typeof id !== "string" || id === medication.id))
+        throw new MealTimingError("داروی جاری را نمی‌توان با خودش جایگزین کرد.");
       await resolveScheduleTimings(tx, scheduleItems, true);
       if (findDuplicateTimingSignature(scheduleItems) !== null)
         throw new MealTimingError("دو نوبت با زمان و الگوی تکرار یکسان مجاز نیست.");
+      if (!replacePreviousPrescription && scheduleItems.length) {
+        await assertMedicationTimings(tx, medicationId, scheduleItems.map(s => ({
+          ...s, startDate: s.startDateValue, endDate: s.endDateValue,
+        })));
+      }
       // 1. If replacing previous prescription of THIS medication:
       // Deactivate previous active prescriptions and ALL active schedules of this medication
       if (replacePreviousPrescription) {
@@ -317,24 +313,9 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "شناسه دارو الزامی است" }, { status: 400 });
     }
 
-    const medication = await prisma.medication.findUnique({
-      where: { id: medicationId },
-    });
-
-    if (!medication) {
-      return NextResponse.json({ error: "دارو یافت نشد" }, { status: 404 });
-    }
-
     const rawScheduleItems: any[] = Array.isArray(blocks)
       ? blocks
       : (Array.isArray(schedules) ? schedules : []);
-
-    if (!medication.isActive && rawScheduleItems.length > 0) {
-      return NextResponse.json(
-        { error: "امکان ثبت یا فعال‌سازی فعالیت برای داروی غیرفعال وجود ندارد. ابتدا وضعیت دارو را به فعال تغییر دهید." },
-        { status: 400 }
-      );
-    }
 
     const hasPrescribedAt =
       prescribedAt !== undefined &&
@@ -354,6 +335,11 @@ export async function PUT(request: NextRequest) {
     const scheduleItems = validated.items;
 
     const result = await prisma.$transaction(async (tx) => {
+      const medication = await tx.medication.findUnique({ where: { id: medicationId } });
+      if (!medication) throw new MealTimingError("دارو یافت نشد", 404);
+      if (!medication.isActive) throw new MealTimingError("برای ثبت نسخه ابتدا دارو را فعال کنید.");
+      if (!Array.isArray(discontinueMedIds) || discontinueMedIds.some(id => typeof id !== "string" || id === medication.id))
+        throw new MealTimingError("داروی جاری را نمی‌توان با خودش جایگزین کرد.");
       const existingActive = await tx.schedule.findMany({
         where: { medicationId, isActive: true },
         select: { id: true, groupId: true, title: true, rulesJson: true },
@@ -647,16 +633,18 @@ async function discontinueOtherMedications(
     performedBy: string;
   }
 ) {
-  const { medication, discontinueMedIds, discontinueReason, docName, rxDate, performedBy } = params;
+  const { medication, discontinueMedIds: requestedIds, discontinueReason, docName, rxDate, performedBy } = params;
   const reasonText =
     discontinueReason || `به دستور پزشک متوقف و داروی ${formatMedName(medication)} جایگزین شد`;
 
   const discMeds = await tx.medication.findMany({
-    where: { id: { in: discontinueMedIds } },
+    where: { id: { in: requestedIds }, isActive: true },
   });
+  if (!discMeds.length) return;
+  const discontinueMedIds = discMeds.map((row: { id: string }) => row.id);
 
   await tx.medication.updateMany({
-    where: { id: { in: discontinueMedIds } },
+    where: { id: { in: discontinueMedIds }, isActive: true },
     data: {
       isActive: false,
       discontinuedAt: rxDate,
@@ -721,8 +709,9 @@ async function discontinueOtherMedications(
           replacedById: medication.id,
           source: "ACTIVITY_REPLACEMENT",
           prescribedAt: rxDate,
+          stopDate: rxDate,
         }),
-        createdAt: rxDate,
+        createdAt: new Date(),
       },
     });
   }

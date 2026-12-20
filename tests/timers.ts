@@ -37,10 +37,10 @@ async function main() {
   };
   eq((await get("")).status, 401, "GET anonymous");
   await post("", {}, 401);
-  const start = { action: "START", emergencyReason: "test", taskTitle: suffix };
+  const start = { action: "START", legSide: "right", emergencyReason: "test", taskTitle: suffix };
   for (const invalid of [
     null, [], { action: "DELETE" }, { action: "CANCEL" }, { action: "STOP" }, { action: "START" },
-    { ...start, legSide: "both" }, { ...start, taskTitle: 3 }, { ...start, taskTitle: "a".repeat(201) },
+    { ...start, legSide: undefined }, { ...start, legSide: "both" }, { ...start, taskTitle: 3 }, { ...start, taskTitle: "a".repeat(201) },
     { ...start, emergencyReason: " " }, { ...start, emergencyReason: "a".repeat(501) },
     { ...start, photoNoteId: "x" }, { ...start, occurrenceTime: "24:00" }, { ...start, occurrenceTime: "00:60" },
     { ...start, scheduleId: suffix }, { ...start, scheduleId: suffix, templateId: suffix, occurrenceTime: "20:01" },
@@ -51,7 +51,7 @@ async function main() {
   const note = async (category = "dvt_leg", deletedAt: Date | null = null, photoUrl: string | null = "/uploads/example.jpg") =>
     prisma.clinicalNote.create({ data: { nurseId: a.id, noteText: suffix, category, deletedAt, photoUrl } });
   const photo = await note();
-  const withPhoto = { action: "START", taskTitle: suffix, photoNoteId: photo.id };
+  const withPhoto = { action: "START", legSide: "right", taskTitle: suffix, photoNoteId: photo.id };
   await post(b.token, withPhoto, 409);
   for (const bad of [await note("pain"), await note("dvt_leg", new Date()), await note("dvt_leg", null, null)]) {
     await post(a.token, { ...withPhoto, photoNoteId: bad.id }, 409);
@@ -61,7 +61,7 @@ async function main() {
   await post(a.token, { ...withPhoto, photoNoteId: mismatched.id }, 409);
   eq(await prisma.activeTimer.count({ where: { taskTitle: suffix } }), 0, "bad uploads roll back");
   const right = (await post(a.token, withPhoto, 200)).timer;
-  eq(right.legSide, "right", "right default");
+  eq(right.legSide, "right", "explicit right");
   eq(right.photoUrl, photo.photoUrl, "photo preview");
   await post(c.token, start, 409);
   await post(a.token, { ...withPhoto, legSide: "left" }, 409);
@@ -90,12 +90,19 @@ async function main() {
   eq((await prisma.clinicalNote.findUniqueOrThrow({ where: { id: photo.id } })).taskLogId, done.taskLog.id, "photo linked to log");
   await post(a.token, stop, 409);
   await post(a.token, withPhoto, 409);
-  const correction = (method: string, valueNum?: number) => new NextRequest(endpoint, {
+  const correction = (method: string, valueNum?: number, confirmStart?: unknown) => new NextRequest(endpoint, {
     method, headers: { Authorization: "Bearer " + c.token },
-    body: JSON.stringify({ taskLogId: done.taskLog.id, valueNum }),
+    body: JSON.stringify({ taskLogId: done.taskLog.id, valueNum, confirmStart }),
   });
   eq((await edit(correction("PUT", 14401))).status, 400, "duration bound");
-  eq((await edit(correction("PUT", 125))).status, 200, "correct duration");
+  const proposed = await edit(correction("PUT", 125));
+  eq(proposed.status,409,"earlier start requires confirmation");
+  const {confirmStart}=await proposed.json();
+  eq((await edit(correction("PUT",125,{...confirmStart,start:"stale"}))).status,409,"wrong proposal rejected");
+  eq((await edit(correction("PUT",125,confirmStart))).status,200,"correct duration");
+  const corrected=await prisma.dvtSession.findUniqueOrThrow({where:{timerId:right.id}});
+  eq(corrected.endedAt!.getTime()-corrected.startedAt.getTime(),125000,"actual end anchored");
+  eq(JSON.parse(corrected.editHistoryJson!)[0].previousStartedAt,confirmStart.previous,"preserve original start");
   eq((await prisma.taskLog.findUniqueOrThrow({ where: { id: done.taskLog.id } })).durationSeconds, 125, "duration updated");
   eq((await prisma.vitalLog.findUniqueOrThrow({ where: { id: done.vital.id } })).valueNum, 125, "vital updated");
   eq((await undo(correction("POST"))).status, 200, "undo timer completion");
@@ -127,7 +134,9 @@ async function main() {
   eq(starts.map(r => r.status).sort(), [200, 409], "concurrent start");
   const timed = (await starts.find(r => r.ok)!.json()).timer;
   await post(c.token, { ...scheduled, taskTitle: "new" }, 409);
-  const next = (await post(a.token, { ...scheduled, occurrenceTime: "01:00" }, 200)).timer;
+  await post(a.token, { ...scheduled, occurrenceTime:"01:00" },409);
+  await post(a.token, { ...start, taskTitle:"manual same leg" },409);
+  const next = (await post(a.token, { ...scheduled, legSide:"left", occurrenceTime: "01:00" }, 200)).timer;
   const race = await Promise.all([a, b].map(person => POST(new NextRequest(endpoint, {
     method: "POST", headers: { Authorization: "Bearer " + person.token }, body: JSON.stringify({ ...stop, timerId: timed.id }),
   }))));

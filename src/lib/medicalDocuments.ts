@@ -459,15 +459,6 @@ export function parseMedicalDate(
     return fallbackToToday ? new Date(`${tehranTodayISO()}T12:00:00+03:30`) : null;
   }
 
-  // Gregorian YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-    const m = tehranMoment(`${raw}T12:00:00+03:30`);
-    if (!m.isValid() || m.locale("en").format("YYYY-MM-DD") !== raw) {
-      throw new MedicalDocumentValidationError("تاریخ میلادی نامعتبر است.", 400);
-    }
-    return m.toDate();
-  }
-
   // Jalali YYYY/MM/DD or YYYY-MM-DD (year 1300-1599)
   const jMatch = raw.match(/^(1[345]\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
   if (jMatch) {
@@ -476,6 +467,15 @@ export function parseMedicalDate(
       throw new MedicalDocumentValidationError("تاریخ شمسی نامعتبر است.", 400);
     }
     return new Date(`${iso}T12:00:00+03:30`);
+  }
+
+  // Gregorian YYYY-MM-DD
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const m = tehranMoment(`${raw}T12:00:00+03:30`);
+    if (!m.isValid() || m.locale("en").format("YYYY-MM-DD") !== raw) {
+      throw new MedicalDocumentValidationError("تاریخ میلادی نامعتبر است.", 400);
+    }
+    return m.toDate();
   }
 
   const parsed = new Date(raw);
@@ -491,22 +491,41 @@ export function parseTehranBoundaryDate(
 ): Date | null {
   if (!input || !input.trim()) return null;
   const raw = toEnglishDigits(input).trim();
-  let iso: string | null = null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-    iso = raw;
-  } else {
-    const jMatch = raw.match(/^(1[345]\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
-    if (jMatch) {
-      iso = jalaliToISO(Number(jMatch[1]), Number(jMatch[2]), Number(jMatch[3])) || null;
+  // A calendar filter is a Tehran day, independent of the browser's zone.
+  // Never let Date.parse reinterpret an invalid Jalali date as Gregorian.
+  if (/^(?:1[345]\d{2}[/-]\d{1,2}[/-]\d{1,2}|\d{4}-\d{2}-\d{2})$/.test(raw)) {
+    try {
+      const m = tehranMoment(parseMedicalDate(raw));
+      return (boundary === "start" ? m.startOf("day") : m.endOf("day")).toDate();
+    } catch (error) {
+      if (error instanceof MedicalDocumentValidationError) return null;
+      throw error;
     }
   }
-  if (iso) {
-    const m = tehranMoment(`${iso}T12:00:00+03:30`);
-    if (!m.isValid()) return null;
-    return (boundary === "start" ? m.startOf("day") : m.endOf("day")).toDate();
+  // Retain support for clients supplying an exact ISO instant.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(raw)) return null;
+  const instant = tehranMoment(raw);
+  return instant.isValid() ? instant.toDate() : null;
+}
+
+export function medicalDateFilters(sp: URLSearchParams) {
+  const dates = {
+    docDateFrom: parseTehranBoundaryDate(sp.get("docDateFrom"), "start"),
+    docDateTo: parseTehranBoundaryDate(sp.get("docDateTo"), "end"),
+    createdFrom: parseTehranBoundaryDate(sp.get("createdFrom"), "start"),
+    createdTo: parseTehranBoundaryDate(sp.get("createdTo"), "end"),
+    updatedFrom: parseTehranBoundaryDate(sp.get("updatedFrom"), "start"),
+    updatedTo: parseTehranBoundaryDate(sp.get("updatedTo"), "end"),
+  };
+  for (const [key, date] of Object.entries(dates)) {
+    if (sp.get(key) && !date) return null;
   }
-  const d = new Date(raw);
-  return Number.isNaN(d.getTime()) ? null : d;
+  for (const key of ["docDate", "created", "updated"] as const) {
+    const from = dates[(key + "From") as keyof typeof dates];
+    const to = dates[(key + "To") as keyof typeof dates];
+    if (from && to && from > to) return null;
+  }
+  return dates;
 }
 
 export async function ensureInitialMedicalReferences(): Promise<void> {

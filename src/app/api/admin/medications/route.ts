@@ -1,8 +1,9 @@
+import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getUserFromRequest } from "@/lib/auth";
 import { buildMedicationStoppedNarrative } from "@/lib/medicationHistory";
-import { formatMedName, nextMedicationCode } from "@/lib/medicationCode";
+import { formatMedName, nextMedicationCode, normalizeDigits } from "@/lib/medicationCode";
 
 /**
  * Medication master data («ثبت داروی جدید»).
@@ -11,12 +12,31 @@ import { formatMedName, nextMedicationCode } from "@/lib/medicationCode";
  * Prescriptions and dose schedules («ثبت فعالیت دارو») live in ./activity/route.ts.
  */
 
+function parseThreshold(raw: unknown) {
+  const n = typeof raw === "string" && /^\d+$/.test(normalizeDigits(raw.trim()))
+    ? Number(normalizeDigits(raw.trim())) : raw;
+  return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 2147483647 ? n : null;
+}
+
 export async function GET(request: NextRequest) {
   try {
     const user = await getUserFromRequest(request);
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    const cursor = request.nextUrl.searchParams.get("historyCursor");
+    const history = await prisma.medicationHistory.findMany({
+      where: user.role === "ADMIN" ? {} : { actionType: { in: ["CREATED", "SCHEDULE_CHANGED", "STOPPED", "REACTIVATED"] } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...(cursor && { cursor: { id: cursor }, skip: 1 }),
+      take: 101,
+    });
+    const page = {
+      history: history.slice(0, 100),
+      historyCursor: history.length > 100 ? history[99].id : null,
+    };
+    if (cursor) return NextResponse.json(page);
 
     const medications = await prisma.medication.findMany({
       include: {
@@ -80,20 +100,15 @@ export async function GET(request: NextRequest) {
     // Sort by numeric code (stored as text) so کد ۲ comes before کد ۱۰
     medications.sort((a, b) => {
       if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
-      const na = parseInt(a.boxNumber || "", 10);
-      const nb = parseInt(b.boxNumber || "", 10);
+      const na = parseInt(normalizeDigits(a.boxNumber), 10);
+      const nb = parseInt(normalizeDigits(b.boxNumber), 10);
       if (isNaN(na) && isNaN(nb)) return 0;
       if (isNaN(na)) return 1;
       if (isNaN(nb)) return -1;
       return na - nb;
     });
 
-    const history = await prisma.medicationHistory.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 100,
-    });
-
-    return NextResponse.json({ medications, history });
+    return NextResponse.json({ medications, ...page });
   } catch (error) {
     console.error("Medications error:", error);
     return NextResponse.json({ error: "Failed to fetch medications" }, { status: 500 });
@@ -115,35 +130,50 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "نام دارو الزامی است" }, { status: 400 });
     }
 
-    const code = await nextMedicationCode(prisma);
-    const medication = await prisma.medication.create({
-      data: {
-        nameFa: String(nameFa).trim(),
-        nameEn: nameEn || null,
-        dosage: dosage || null,
-        unit,
-        boxNumber: code,
-        stockCount: 0, // stock is only added through the purchase form
-        lowStockThreshold: Number(lowStockThreshold) || 15,
-        timeConstraints: timeConstraints ? String(timeConstraints).trim() : null, // تداخل دارویی
-        doctorOrderNotes: doctorOrderNotes ? String(doctorOrderNotes).trim() : null, // توضیحات اختصاصی دارو
-        isActive: true,
-      },
-    });
+    const threshold = parseThreshold(lowStockThreshold);
+    if (threshold === null)
+      return NextResponse.json({ error: "آستانه باید عدد صحیح صفر یا بیشتر باشد." }, { status: 400 });
 
-    const displayName = formatMedName(medication);
-    await prisma.medicationHistory.create({
-      data: {
-        medicationId: medication.id,
-        medicationName: displayName,
-        actionType: "CREATED",
-        description: `داروی ${displayName} به سیستم معرفی شد.`,
-        performedBy: user.fullName || "سرپرست پرونده",
-        createdAt: new Date(),
-      },
-    });
+    // Allocate the code and write its history together. Retry only rolled-back races.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const created = await prisma.$transaction(async tx => {
+          const code = await nextMedicationCode(tx);
+          const medication = await tx.medication.create({
+            data: {
+              nameFa: String(nameFa).trim(),
+              nameEn: nameEn || null,
+              dosage: dosage || null,
+              unit,
+              boxNumber: code,
+              stockCount: 0, // stock is only added through the purchase form
+              lowStockThreshold: threshold,
+              timeConstraints: timeConstraints ? String(timeConstraints).trim() : null, // تداخل دارویی
+              doctorOrderNotes: doctorOrderNotes ? String(doctorOrderNotes).trim() : null, // توضیحات اختصاصی دارو
+              isActive: true,
+            },
+          });
 
-    return NextResponse.json({ success: true, medication });
+          const displayName = formatMedName(medication);
+          await tx.medicationHistory.create({
+            data: {
+              medicationId: medication.id,
+              medicationName: displayName,
+              actionType: "CREATED",
+              description: `داروی ${displayName} به سیستم معرفی شد.`,
+              performedBy: user.fullName || "سرپرست پرونده",
+              createdAt: new Date(),
+            },
+          });
+          return medication;
+        });
+        return NextResponse.json({ success: true, medication: created });
+      } catch (error) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) ||
+            !["P2002", "P2034"].includes(error.code)) throw error;
+      }
+    }
+    return NextResponse.json({ error: "تداخل در ثبت دارو. دوباره تلاش کنید." }, { status: 409 });
   } catch (error) {
     console.error("Create medication error:", error);
     return NextResponse.json({ error: "Failed to create medication" }, { status: 500 });
@@ -167,6 +197,12 @@ export async function PUT(request: NextRequest) {
     if (!id) {
       return NextResponse.json({ error: "شناسه دارو الزامی است" }, { status: 400 });
     }
+
+    const threshold = data.lowStockThreshold === undefined ? undefined : parseThreshold(data.lowStockThreshold);
+    if (threshold === null)
+      return NextResponse.json({ error: "آستانه باید عدد صحیح صفر یا بیشتر باشد." }, { status: 400 });
+    if (data.discontinuedAt != null && (typeof data.discontinuedAt !== "string" || !Number.isFinite(Date.parse(data.discontinuedAt))))
+      return NextResponse.json({ error: "تاریخ توقف نامعتبر است." }, { status: 400 });
 
     // Purchase / restock or explicit inventory adjustment (فرم خرید یا اصلاح موجودی دارو)
     if (stockDelta !== undefined) {
@@ -386,7 +422,7 @@ export async function PUT(request: NextRequest) {
         dosage: data.dosage,
         unit: data.unit,
         boxNumber: code,
-        lowStockThreshold: data.lowStockThreshold !== undefined ? Number(data.lowStockThreshold) : undefined,
+        lowStockThreshold: threshold,
         timeConstraints: data.timeConstraints !== undefined ? data.timeConstraints || null : undefined,
         doctorOrderNotes: data.doctorOrderNotes !== undefined ? data.doctorOrderNotes || null : undefined,
         discontinuedReason: data.discontinuedReason,
@@ -430,7 +466,7 @@ export async function PUT(request: NextRequest) {
             where: { medicationId: id, isActive: true },
             data: {
               isActive: false,
-              endedAt: new Date(),
+              endedAt: med.discontinuedAt,
               endedReason: stopReason,
             },
           });
@@ -451,6 +487,7 @@ export async function PUT(request: NextRequest) {
                 reason: stopReason,
                 scheduleIds: stoppedScheduleIds,
                 source: "PUT_CASCADE",
+                stopDate: med.discontinuedAt,
               }),
               createdAt: new Date(),
             },

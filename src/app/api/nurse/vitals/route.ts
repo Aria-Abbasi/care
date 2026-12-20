@@ -1,3 +1,4 @@
+import { isDrugSource, measurementType } from "@/lib/clinicalSource";
 import { vitalSummary } from "@/lib/vitalNotes";
 import { digestiveText, isDigestive } from "@/lib/digestiveNotes";
 import { claimScheduledOccurrence, OccurrenceConflict } from "@/lib/occurrences";
@@ -40,7 +41,7 @@ function badRequest(error: string) {
 }
 
 function toFiniteNumber(value: unknown): number | null {
-  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "number" && !(typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value.trim()))) return null;
   const num = Number(value);
   return Number.isFinite(num) ? num : null;
 }
@@ -66,6 +67,8 @@ export async function POST(request: NextRequest) {
       return badRequest("بدنه درخواست نامعتبر است");
     }
 
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      return badRequest("بدنه درخواست نامعتبر است");
     const {
       type: rawType,
       valueNum,
@@ -118,6 +121,8 @@ export async function POST(request: NextRequest) {
       return badRequest("نوبت سنجش قند نامعتبر است");
     }
 
+    if (valueNum != null && toFiniteNumber(valueNum) === null)
+      return badRequest("مقدار عددی نامعتبر است");
     // Per-type validation: whitelist + finite numbers + physiologic ranges.
     let num: number | null = null;
     let sys: number | null = null;
@@ -132,6 +137,7 @@ export async function POST(request: NextRequest) {
       dia = toFiniteNumber(diastolic);
       if (!inRange(sys, 50, 300)) return badRequest("مقدار سیستول باید بین ۵۰ تا ۳۰۰ باشد");
       if (!inRange(dia, 20, 200)) return badRequest("مقدار دیاستول باید بین ۲۰ تا ۲۰۰ باشد");
+      if (!Number.isInteger(sys) || !Number.isInteger(dia)) return badRequest("فشار خون باید عدد صحیح باشد");
       if ((sys as number) <= (dia as number)) {
         return badRequest("سیستول باید بزرگ‌تر از دیاستول باشد");
       }
@@ -169,11 +175,17 @@ export async function POST(request: NextRequest) {
           : null;
       let cleanOccurrenceTime = rawOccurrenceTime || null;
       let occurrenceKey: string | null = null;
+      const cleanTemplateId = templateId == null ? "" : String(templateId).trim();
+      if (cleanTemplateId) {
+        if (cleanScheduleId) throw new OccurrenceConflict("برنامه و قالب هم‌زمان مجاز نیستند.");
+        const template = await tx.adhocSuggestion.findUnique({where: {id: cleanTemplateId}});
+        if (!template?.isActive || isDrugSource(template) || measurementType(template) !== type || type === "dvt_timer")
+          throw new OccurrenceConflict("نوع ثبت با قالب فعالیت مطابقت ندارد.");
+      }
       if (cleanScheduleId) {
         const schedule = await tx.schedule.findUnique({ where: { id: cleanScheduleId } });
-        if (!schedule || schedule.medicationId || schedule.itemType === "medication" || schedule.category === "medication" ||
-          [schedule.category, schedule.itemType, schedule.vitalType].some(v => v === "dvt_care" || v === "dvt_timer"))
-          throw new OccurrenceConflict("ثبت این فعالیت از مسیر علائم حیاتی مجاز نیست.");
+        if (!schedule || isDrugSource(schedule) || measurementType(schedule) !== type || type === "dvt_timer")
+          throw new OccurrenceConflict("نوع ثبت با برنامه فعالیت مطابقت ندارد.");
         const occurrence = await claimScheduledOccurrence(tx, schedule, cleanOccurrenceTime, recordedAt);
         cleanOccurrenceTime = occurrence.time;
         occurrenceKey = occurrence.key;

@@ -13,13 +13,13 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
   if (!/^\/(?:icon(?:-maskable)?(?:-\d+)?\.png|apple-touch-icon\.png|favicon\.ico|manifest\.json|_next\/static\/media\/[\w.-]+\.woff2)$/.test(url.pathname)) return;
   event.respondWith((async () => {
-    const cache = await caches.open(CACHE_NAME);
+    const cache = await caches.open(CACHE_NAME).catch(() => null);
     try {
       const response = await fetch(event.request);
-      if (response.ok && !response.redirected) await cache.put(event.request, response.clone());
+      if (response.ok && !response.redirected) await cache?.put(event.request, response.clone()).catch(() => {});
       return response;
     } catch {
-      return (await cache.match(event.request)) || Response.error();
+      return (await cache?.match(event.request)) || Response.error();
     }
   })());
 });

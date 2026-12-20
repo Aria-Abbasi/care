@@ -9,7 +9,7 @@ import {
   Droplets, Activity, Heart, Stethoscope, Timer, Smile, Camera, AlertTriangle, Lock
 } from "lucide-react";
 import {
-  toPersianDigits, isScheduleActiveOnDay, formatJalaliTime, formatJalaliDate
+  toPersianDigits, tehranMoment, formatJalaliTime, formatJalaliDate
 } from "@/lib/jalali";
 import { formatMedName } from "@/lib/medicationCode";
 import {
@@ -128,6 +128,7 @@ interface ScheduleItem {
   } | null;
   completedTodayCount: number;
   isCompletedToday: boolean;
+  pendingTimesToday: string[];
   offScheduleLogsToday?: OffScheduleLogItem[];
   hasOffScheduleToday?: boolean;
   createdAt: string;
@@ -979,16 +980,12 @@ export default function AdminSchedulesPage() {
   async function toggleActiveGroup(group: ScheduleGroup) {
     const nextIsActive = !group.rows.every((row) => row.isActive);
     try {
-      const responses = await Promise.all(
-        group.rows.map((row) =>
-          fetch("/api/admin/schedules", {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: row.id, isActive: nextIsActive }),
-          })
-        )
-      );
-      const failed = responses.find((res) => !res.ok);
+      const response = await fetch("/api/admin/schedules", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: group.rows[0].id, isActive: nextIsActive, toggleGroup: !!group.groupId }),
+      });
+      const failed = response.ok ? null : response;
       if (!failed) {
         const grouped = group.rows.length > 1;
         if (nextIsActive) {
@@ -1031,30 +1028,10 @@ export default function AdminSchedulesPage() {
     }
   }
 
-  const tehranCurrentTime = normalizeClockTime((() => {
-    try {
-      const parts = new Intl.DateTimeFormat("en-US", {
-        timeZone: "Asia/Tehran",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }).formatToParts(new Date());
-      const h = parts.find((p) => p.type === "hour")?.value || "00";
-      const m = parts.find((p) => p.type === "minute")?.value || "00";
-      return `${h}:${m}`;
-    } catch {
-      return "00:00";
-    }
-  })());
+  const tehranCurrentTime = tehranMoment().locale("en").format("HH:mm");
 
   function isScheduleOverdue(s: ScheduleItem): boolean {
-    if (s.status !== "ACTIVE" || s.isCompletedToday) return false;
-    if (!isScheduleActiveOnDay(s.daysOfWeek)) return false;
-    // A schedule that only starts later today (or in the future) is not overdue.
-    if (s.startDate && new Date(s.startDate).getTime() > Date.now()) return false;
-    // Compare zero-padded HH:mm strings consistently ("9:00" must not sort
-    // after "10:00").
-    return normalizeClockTime(s.targetTime) < normalizeClockTime(tehranCurrentTime);
+    return s.status === "ACTIVE" && s.pendingTimesToday?.some(time => time < tehranCurrentTime);
   }
 
   // Per-row filter predicate; a group is shown when any of its rows matches.

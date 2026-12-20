@@ -1,3 +1,4 @@
+import { isDrugSource, measurementType } from "@/lib/clinicalSource";
 import { claimScheduledOccurrence, OccurrenceConflict } from "@/lib/occurrences";
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
@@ -114,59 +115,19 @@ export async function POST(request: NextRequest) {
           if (!schedule) {
             throw new NoteGuardError("برنامه مورد نظر یافت نشد", 404);
           }
-          if (
-            schedule.category === "medication" ||
-            schedule.itemType === "medication" ||
-            Boolean(schedule.medicationId)
-          ) {
-            throw new NoteGuardError(
-              "تکمیل فعالیت دارویی فقط از مسیر ثبت دارو انجام می‌شود و از طریق یادداشت بالینی مجاز نیست.",
-              409
-            );
-          }
-          if (
-            schedule.category === "dvt_care" ||
-            schedule.itemType === "dvt_care" ||
-            schedule.vitalType === "dvt_care"
-          ) {
-            throw new NoteGuardError(
-              "تکمیل فعالیت مراقبت DVT فقط از مسیر تایمر و جلسه DVT انجام می‌شود.",
-              409
-            );
-          }
+          if (isDrugSource(schedule) || (measurementType(schedule) && measurementType(schedule) !== "clinical_photo"))
+            throw new NoteGuardError("برای تکمیل این فعالیت از فرم اختصاصی آن استفاده کنید.", 409);
           const occurrence = await claimScheduledOccurrence(tx, schedule, cleanOccurrenceTime, completedAt);
           cleanOccurrenceTime = occurrence.time;
           occurrenceKey = occurrence.key;
         }
 
         if (cleanTemplateId) {
-          const template = await tx.adhocSuggestion.findUnique({
-            where: { id: cleanTemplateId },
-            select: {
-              id: true,
-              category: true,
-              vitalType: true,
-              medicationId: true,
-            },
-          });
-          if (
-            template &&
-            (Boolean(template.medicationId) || template.category === "medication")
-          ) {
-            throw new NoteGuardError(
-              "تکمیل فعالیت دارویی فقط از مسیر ثبت دارو انجام می‌شود و از طریق یادداشت بالینی مجاز نیست.",
-              409
-            );
-          }
-          if (
-            template &&
-            (template.category === "dvt_care" || template.vitalType === "dvt_care")
-          ) {
-            throw new NoteGuardError(
-              "تکمیل فعالیت مراقبت DVT فقط از مسیر تایمر و جلسه DVT انجام می‌شود.",
-              409
-            );
-          }
+          if (cleanScheduleId) throw new NoteGuardError("برنامه و قالب هم‌زمان مجاز نیستند.", 409);
+          const template = await tx.adhocSuggestion.findUnique({where: {id: cleanTemplateId}});
+          if (!template?.isActive || isDrugSource(template) ||
+              (measurementType(template) && measurementType(template) !== "clinical_photo"))
+            throw new NoteGuardError("برای تکمیل این فعالیت از فرم اختصاصی آن استفاده کنید.", 409);
         }
 
         taskLog = await tx.taskLog.create({

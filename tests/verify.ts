@@ -1134,6 +1134,9 @@ async function runTests() {
       body: JSON.stringify(body),
     });
 
+  await prisma.adhocSuggestion.create({data: {
+    id: "test_template_stock", title: "مصرف داروی تست موجودی", category: "medication", medicationId: stockFixMed.id,
+  }});
   const doneRes = await postCompleteTask(
     stockFixMedReq({
       taskTitle: "مصرف داروی تست موجودی",
@@ -1296,6 +1299,7 @@ async function runTests() {
 
   await prisma.taskLog.deleteMany({ where: { medicationId: { in: [stockFixMed.id, legacyFixMed.id] } } });
   await prisma.schedule.delete({ where: { id: legacyFixSched.id } });
+  await prisma.adhocSuggestion.delete({where: {id: "test_template_stock"}});
   await prisma.medication.deleteMany({ where: { id: { in: [stockFixMed.id, legacyFixMed.id] } } });
   assert(true, "Medication stock consistency test records cleaned up");
 
@@ -1800,7 +1804,7 @@ async function runTests() {
       method: "POST",
       headers: { "Content-Type": "application/json", cookie: `care_token=${sec13NurseToken}` },
       body: JSON.stringify({
-        action: "START", emergencyReason: "آزمایش حالت اضطراری",
+        action: "START", legSide: "right", emergencyReason: "آزمایش حالت اضطراری",
         scheduleId: farDvtSched.id,
         taskTitle: farDvtSched.title,
         occurrenceTime: farTime,

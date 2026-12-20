@@ -1,5 +1,6 @@
 "use client";
 
+import { timerNote } from "@/lib/vitalNotes";
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
   CheckCircle2, Clock, Pill, Check,
@@ -7,7 +8,7 @@ import {
   FileText, X, Stethoscope, Timer, Smile, Camera, HeartPulse, RotateCcw, Edit3, Utensils,
   ShoppingCart, Package, Plus
 } from "lucide-react";
-import { toPersianDigits, formatJalaliTime, formatJalaliDate } from "@/lib/jalali";
+import { toPersianDigits, formatJalaliTime, formatJalaliDate, formatJalaliDateTime } from "@/lib/jalali";
 import { formatDurationFa } from "@/lib/duration";
 import { formatOffScheduleBadge } from "@/lib/scheduleForm";
 import QuickActionFAB, { ActiveActionTrigger, QuickModalType } from "@/components/nurse/QuickActionFAB";
@@ -34,6 +35,7 @@ interface ScheduleItem {
   itemType: string;
   mealRelation?: string | null;
   medication?: {
+    id?: string;
     boxNumber?: string | null;
     instructions?: string | null;
     timeConstraints?: string | null;
@@ -255,6 +257,8 @@ export default function NurseTimelinePage() {
   const [purchaseAmount, setPurchaseAmount] = useState("");
   const [purchasePharmacy, setPurchasePharmacy] = useState("");
   const [purchaseNotes, setPurchaseNotes] = useState("");
+  const purchaseKey=useRef("");
+  const purchasing=useRef(false);
   const [submittingPurchase, setSubmittingPurchase] = useState(false);
   const [dvtPhotoTarget, setDvtPhotoTarget] = useState<DvtStartTarget | null>(null);
   const [stats, setStats] = useState<DailyStats>({ waterToday: 0, urineToday: 0 });
@@ -364,6 +368,7 @@ export default function NurseTimelinePage() {
   }
 
   function openPurchaseModal(med: LowStockMedicationItem) {
+    purchaseKey.current=crypto.randomUUID();
     setPurchaseModalMed(med);
     setPurchaseAmount("");
     setPurchasePharmacy("");
@@ -372,17 +377,18 @@ export default function NurseTimelinePage() {
 
   async function handleSubmitPurchase(e: React.FormEvent) {
     e.preventDefault();
-    if (!purchaseModalMed) return;
-    const amount = parseInt(purchaseAmount, 10);
-    if (isNaN(amount) || amount < 1) {
+    if (!purchaseModalMed || purchasing.current) return;
+    const amount = Number(purchaseAmount);
+    if (!Number.isInteger(amount) || amount < 1) {
       alert("لطفاً تعداد خریداری‌شده را وارد کنید.");
       return;
     }
+    purchasing.current=true;
     setSubmittingPurchase(true);
     try {
       const res = await fetch("/api/nurse/medications/restock", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Idempotency-Key":purchaseKey.current },
         body: JSON.stringify({
           medicationId: purchaseModalMed.id,
           amount,
@@ -405,6 +411,7 @@ export default function NurseTimelinePage() {
     } catch {
       alert("خطا در برقراری ارتباط با سرور");
     } finally {
+      purchasing.current=false;
       setSubmittingPurchase(false);
     }
   }
@@ -459,6 +466,7 @@ export default function NurseTimelinePage() {
     if (item.vitalType && VITAL_META[item.vitalType]) {
       setActiveAction({
         modal: VITAL_META[item.vitalType].modal,
+        vitalType: item.vitalType,
         scheduleId: itemScheduleKey,
         taskTitle: item.title,
         mealRelation: item.mealRelation,
@@ -481,21 +489,6 @@ export default function NurseTimelinePage() {
     if (item.isCompleted || completingId) return;
     setCompletingId(item.id);
 
-    setSchedules((prev) =>
-      prev.map((s) =>
-        s.id === item.id
-          ? {
-              ...s,
-              isCompleted: true,
-              completedAt: new Date().toISOString(),
-              completedBy: "پرستار",
-              status: "DONE",
-              notes: customNotes || null,
-            }
-          : s
-      )
-    );
-
     try {
       const res = await fetch("/api/nurse/tasks/complete", {
         method: "POST",
@@ -503,6 +496,7 @@ export default function NurseTimelinePage() {
         body: JSON.stringify({
           scheduleId: item.scheduleId ?? item.id,
           taskTitle: item.title,
+          medicationId: item.medication?.id,
           status: "DONE",
           notes: customNotes?.trim() || undefined,
           occurrenceTime: /^\d{2}:\d{2}$/.test(item.targetTime || "")
@@ -515,14 +509,16 @@ export default function NurseTimelinePage() {
         const err = await res.json().catch(() => ({} as { error?: string }));
         showToast(err.error || "خطا در ثبت انجام تسک");
       }
-      fetchTimeline();
+      else {
+        setNoteModalItem(null);
+        setNoteText("");
+      }
+      await fetchTimeline();
     } catch {
-      showToast("خطا در ارتباط با سرور");
-      fetchTimeline();
+      showToast("وضعیت ثبت مشخص نیست. فهرست را بررسی کنید.");
+      await fetchTimeline();
     } finally {
       setCompletingId(null);
-      setNoteModalItem(null);
-      setNoteText("");
       setSubmittingNote(false);
     }
   }
@@ -600,30 +596,13 @@ export default function NurseTimelinePage() {
     if (vt === "water_intake" || vt === "urine_output" || vt === "blood_sugar" || vt === "weight" || vt === "dvt_timer") {
       return "numeric_vital";
     }
-    if (item.measurement) return "none";
-    const t = item.title || "";
-    if (t.includes("فشار خون")) return "blood_pressure";
-    if (t.includes("آب") || t.includes("مایعات") || t.includes("ادرار") || t.includes("قند خون") || t.includes("وزن")) {
-      return "numeric_vital";
-    }
     return "none";
-  }
-
-  // Helper to strip automated prefixes from user notes
-  function cleanUserNote(rawNote: string | null | undefined): string {
-    if (!rawNote) return "";
-    let cleaned = rawNote.trim().replace(/^(تخلیه ادرار: [\d.]+ cc) \(تخلیه ادرار [^)]*\)/, "$1");
-    const prefixRegex = /^(?:مصرف مایعات|تخلیه ادرار|قند خون|فشار خون|مراقبت DVT|وزن|کارکرد روده|مصرف ملین)[^:]*:\s*[^-]+(?:-\s*)?/i;
-    while (prefixRegex.test(cleaned)) {
-      cleaned = cleaned.replace(prefixRegex, "").trim();
-    }
-    return cleaned;
   }
 
   // Open edit modal for completed task
   function handleOpenEditModal(item: ScheduleItem) {
     setEditModalItem(item);
-    const cleanedNote = item.digestiveNote ?? item.vitalNote ?? (getVitalKind(item) === "none" ? item.notes ?? "" : cleanUserNote(item.notes));
+    const cleanedNote = item.digestiveNote ?? item.vitalNote ?? (getVitalKind(item) === "none" ? item.notes ?? "" : item.durationSeconds != null || item.vitalType === "dvt_timer" ? timerNote(item.notes) : item.notes ?? "");
     setEditNoteText(cleanedNote);
 
     const kind = getVitalKind(item);
@@ -676,11 +655,11 @@ export default function NurseTimelinePage() {
     const kind = getVitalKind(editModalItem);
 
     try {
-      const res = await fetch("/api/nurse/tasks/edit-log", {
+      const save = (confirmStart?:unknown) => fetch("/api/nurse/tasks/edit-log", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          taskLogId: editModalItem.taskLogId,
+          confirmStart, taskLogId: editModalItem.taskLogId,
           scheduleId: editModalItem.scheduleId || editModalItem.id,
           notes: editNoteText,
           valueNum: kind === "numeric_vital" && editValueNum ? Number(editValueNum) : undefined,
@@ -689,6 +668,14 @@ export default function NurseTimelinePage() {
         }),
       });
 
+      let res = await save();
+      if (res.status === 409) {
+        const proposal = (await res.clone().json().catch(()=>null))?.confirmStart;
+        if (proposal) {
+          if (!window.confirm(`مدت جدید از زمان ثبت‌شده بیشتر است. شروع از ${formatJalaliDateTime(proposal.previous)} به ${formatJalaliDateTime(proposal.start)} تغییر کند؟ پایان در ${formatJalaliDateTime(proposal.end)} ثابت می‌ماند. زمان قبلی در سابقه حفظ می‌شود.`)) return;
+          res = await save(proposal);
+        }
+      }
       if (res.ok) {
         setEditModalItem(null);
         showNotice({ kind: "success", message: "تغییرات با موفقیت ذخیره شد." });
@@ -1353,15 +1340,15 @@ export default function NurseTimelinePage() {
               <div className="mb-4">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   مقدار عددی ثبت‌شده (
-                  {editModalItem.durationSeconds != null ? "ثانیه" : editModalItem.vitalType === "water_intake" || editModalItem.title?.includes("آب") || editModalItem.title?.includes("مایعات")
+                  {editModalItem.durationSeconds != null ? "ثانیه" : editModalItem.vitalType === "water_intake"
                     ? "سی‌سی cc"
-                    : editModalItem.vitalType === "urine_output" || editModalItem.title?.includes("ادرار")
+                    : editModalItem.vitalType === "urine_output"
                     ? "سی‌سی cc"
-                    : editModalItem.vitalType === "blood_sugar" || editModalItem.title?.includes("قند")
+                    : editModalItem.vitalType === "blood_sugar"
                     ? "mg/dL"
-                    : editModalItem.vitalType === "dvt_timer" || editModalItem.title?.includes("DVT") || editModalItem.title?.includes("بالا بردن پا")
+                    : editModalItem.vitalType === "dvt_timer"
                     ? "ثانیه"
-                    : editModalItem.vitalType === "weight" || editModalItem.title?.includes("وزن")
+                    : editModalItem.vitalType === "weight"
                     ? "کیلوگرم kg"
                     : "واحد"}
                   ):

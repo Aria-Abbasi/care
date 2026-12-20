@@ -115,6 +115,8 @@ interface MedicationHistoryItem {
 
 export default function AdminMedicationsPage() {
   const [medications, setMedications] = useState<Medication[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [history, setHistory] = useState<MedicationHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [userRole, setUserRole] = useState<string>("");
@@ -268,6 +270,28 @@ export default function AdminMedicationsPage() {
     }
   }, []);
 
+  async function loadMoreHistory() {
+    if (!historyCursor || loadingHistory) return;
+    setLoadingHistory(true);
+    try {
+      const res = await fetch(`/api/admin/medications?historyCursor=${encodeURIComponent(historyCursor)}`);
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      setHistory(items => items.at(-1)?.id === historyCursor ? [...items, ...data.history] : items);
+      setHistoryCursor(cursor => cursor === historyCursor ? data.historyCursor : cursor);
+    } catch {
+      alert("دریافت ادامه تاریخچه ناموفق بود.");
+    } finally {
+      setLoadingHistory(false);
+    }
+  }
+
+  const moreHistory = historyCursor && (
+    <button type="button" className="text-sm p-3 text-care-700 dark:text-emerald-300" disabled={loadingHistory} onClick={loadMoreHistory}>
+      {loadingHistory ? "در حال دریافت…" : "نمایش سوابق قدیمی‌تر (فیلترها روی سوابق دریافت‌شده اعمال می‌شوند)"}
+    </button>
+  );
+
   const fetchMeds = useCallback(async () => {
     try {
       const res = await fetch("/api/admin/medications");
@@ -275,6 +299,7 @@ export default function AdminMedicationsPage() {
         const data = await res.json();
         setMedications(data.medications || []);
         setHistory(data.history || []);
+        setHistoryCursor(data.historyCursor ?? null);
       }
     } catch (err) {
       console.error("Failed to load medications:", err);
@@ -358,7 +383,7 @@ export default function AdminMedicationsPage() {
     setEditingMed(med);
     setFormNameFa(med.nameFa);
     setFormBoxNumber(med.boxNumber || "");
-    setFormLowStockThreshold((med.lowStockThreshold || 15).toString());
+    setFormLowStockThreshold((med.lowStockThreshold ?? 15).toString());
     setFormDrugInteractions(med.timeConstraints || "");
     setFormSpecificNotes(med.doctorOrderNotes || "");
     setIsModalOpen(true);
@@ -441,7 +466,7 @@ export default function AdminMedicationsPage() {
 
       const data = await res.json().catch(() => null);
       if (res.ok) {
-        showToast(`داروی ${reactivatingMed.nameFa} مجدداً فعال شد.`);
+        showToast(`داروی ${reactivatingMed.nameFa} فعال شد. برای مصرف، نسخه جدید ثبت کنید.`);
         setIsReactivateModalOpen(false);
         setReactivatingMed(null);
         fetchMeds();
@@ -468,13 +493,18 @@ export default function AdminMedicationsPage() {
       return;
     }
 
+    const threshold = Number(formLowStockThreshold);
+    if (!formLowStockThreshold.trim() || !Number.isInteger(threshold) || threshold < 0 || threshold > 2147483647) {
+      alert("آستانه باید عدد صحیح صفر یا بیشتر باشد.");
+      return;
+    }
     setSubmitting(true);
     try {
       if (editingMed) {
         const payload: any = {
           id: editingMed.id,
           nameFa: formNameFa.trim(),
-          lowStockThreshold: parseInt(formLowStockThreshold, 10) || 15,
+          lowStockThreshold: threshold,
           timeConstraints: formDrugInteractions.trim() || null,
           doctorOrderNotes: formSpecificNotes.trim() || null,
         };
@@ -496,7 +526,7 @@ export default function AdminMedicationsPage() {
       } else {
         const payload: any = {
           nameFa: formNameFa.trim(),
-          lowStockThreshold: parseInt(formLowStockThreshold, 10) || 15,
+          lowStockThreshold: threshold,
           timeConstraints: formDrugInteractions.trim() || null,
           doctorOrderNotes: formSpecificNotes.trim() || null,
         };
@@ -836,6 +866,7 @@ export default function AdminMedicationsPage() {
             </div>
           </div>
 
+          {moreHistory}
           {filteredHistory.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 rounded-3xl p-12 text-center border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
               <History className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
@@ -1418,7 +1449,7 @@ export default function AdminMedicationsPage() {
                     فعال‌سازی مجدد {reactivatingMed.nameFa}
                   </h2>
                   <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                    بازگشت دارو به رژیم دارویی بیمار و فعال‌سازی زمان‌بندی‌های معتبر
+                    فعال‌سازی برای مدیریت موجودی و ثبت خرید
                   </p>
                 </div>
               </div>
@@ -1438,7 +1469,7 @@ export default function AdminMedicationsPage() {
             <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
               <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-start gap-2">
                 <Info className="w-4 h-4 flex-shrink-0 text-slate-500 dark:text-slate-400 mt-0.5" />
-                <span>نسخه‌های قبلی بازگشایی نمی‌شوند؛ فقط خود دارو و زمان‌بندی‌های معتبر آخرین نسخه مجدداً فعال می‌شوند. زمان‌بندی‌های منقضی‌شده فعال نخواهند شد.</span>
+                <span>فقط دارو فعال می‌شود. نسخه‌ها و زمان‌بندی‌های قبلی غیرفعال می‌مانند.</span>
               </div>
 
               <div>
@@ -1512,7 +1543,7 @@ export default function AdminMedicationsPage() {
 
               <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 text-[11px] font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
                 <RotateCcw className="w-4 h-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
-                <span>با تأیید، دارو و زمان‌بندی‌های معتبر آخرین نسخه در کارتابل پرستار مجدداً فعال شده و واقعه در گزارش ثبت می‌شود.</span>
+                <span>برای شروع مجدد مصرف، نسخه و زمان‌بندی جدید ثبت کنید.</span>
               </div>
             </div>
 
@@ -1775,6 +1806,7 @@ export default function AdminMedicationsPage() {
                 </label>
                 <input
                   type="number"
+                  min={0} step={1}
                   value={formLowStockThreshold}
                   onChange={(e) => setFormLowStockThreshold(e.target.value)}
                   placeholder="15"
@@ -2099,6 +2131,7 @@ export default function AdminMedicationsPage() {
                     </div>
                   </div>
 
+                  {moreHistory}
                   {medHistoryList.length === 0 ? (
                     <p className="text-xs text-slate-400 dark:text-slate-500 text-center py-3">
                       رویدادی با این فیلتر برای این دارو ثبت نشده است.

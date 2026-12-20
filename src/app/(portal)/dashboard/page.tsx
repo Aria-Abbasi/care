@@ -72,8 +72,8 @@ interface AnalyticsData {
   fluidBalanceChart: Array<{
     date: string;
     jalaliDate: string;
-    intake: number;
-    output: number;
+    intake: number | null;
+    output: number | null;
   }>;
   glucoseChart: Array<{
     id: string;
@@ -124,6 +124,7 @@ interface AnalyticsData {
     photoUrl: string;
     createdAt: string;
   }>;
+  canViewPurchases?: boolean;
   medicationPurchases?: Array<{
     id: string;
     medicationName: string;
@@ -430,6 +431,7 @@ export default function AdminDashboardPage() {
   return (
     <div className="space-y-6">
       {userRole === "ADMIN" && <BackupReminder />}
+      {userRole === "ADMIN" && <Link href="/performance" className="inline-flex items-center gap-2 min-h-11 px-4 bg-emerald-700 hover:bg-emerald-800 rounded-xl text-white text-sm font-bold">گزارش عملکرد کاربران ←</Link>}
       {/* Top Header & Range Filters */}
       <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         {/* Top row: Title on right, Refresh button on top-left (like /nurse/timeline) */}
@@ -542,16 +544,22 @@ export default function AdminDashboardPage() {
         </div>
       )}
 
-      {data?.kpi?.retentionRisk && (
+      {data && !hasFluidData && (
+        <p className="rounded-2xl bg-slate-100 dark:bg-slate-800 p-3 text-sm" role="status">
+          اطلاعات ثبت‌شده برای محاسبه تراز مایعات کافی نیست.
+          {" "}{!hasIntake && !hasOutput ? "آب مصرفی و تخلیه ادرار" : !hasOutput ? "تخلیه ادرار" : "آب مصرفی"} در این بازه ثبت نشده است.
+        </p>
+      )}
+      {hasFluidData && data?.kpi?.retentionRisk && (
         <div className="p-4 sm:p-5 rounded-3xl bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 flex items-start gap-3 shadow-md shadow-amber-100 dark:shadow-none">
           <AlertTriangle className="w-7 h-7 text-amber-600 flex-shrink-0 mt-0.5" />
           <div className="flex-1">
             <h2 className="font-black text-sm sm:text-base text-amber-900 dark:text-amber-200">
-              هشدار احتباس مایعات (خطر کاهش برون‌ده ادرار)
+              اختلاف مقادیر ثبت‌شدهٔ مایعات
             </h2>
             <p className="text-xs text-amber-800 dark:text-amber-300 mt-1 leading-relaxed">
               تخلیه ادرار ({toPersianDigits(data.kpi.todayOutput)} cc) نسبت به آب مصرفی ({toPersianDigits(data.kpi.todayIntake)} cc) به طور چشمگیری کمتر است.
-              احتمال احتباس آب، ورم و تشدید DVT پاها نیازمند پایش است.
+              کامل بودن ثبت‌های این روز را بررسی کنید.
             </p>
           </div>
         </div>
@@ -788,7 +796,7 @@ export default function AdminDashboardPage() {
         </div>
 
         {/* Conditional Legacy Unknown Leg Card */}
-        {dvtSummary && unknownCount > 0 && (
+        {dvtSummary && (unknownCount > 0 || unknownSec > 0) && (
           <div className="p-3.5 rounded-2xl bg-slate-100/80 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0" />
@@ -814,6 +822,7 @@ export default function AdminDashboardPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h3 className="text-xs sm:text-sm font-black text-slate-800 dark:text-slate-200">
                 روند روزانه مراقبت پاها (به تفکیک پای راست و پای چپ)
+                {(dvtSummary?.totalDaysInRange ?? 0) > dvtChartSeries.length && " · فقط ۳۶۶ روز پایانی بازه"}
               </h3>
               <div className="flex items-center gap-3 text-[11px] font-bold">
                 <span className="flex items-center gap-1.5 text-teal-700 dark:text-teal-400">
@@ -1127,6 +1136,7 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Medication Purchases & Supply Log Section */}
+      {data?.canViewPurchases && (
       <div className="min-w-0 bg-white dark:bg-slate-900 p-3 sm:p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
           <h2 className="text-base font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
@@ -1193,6 +1203,7 @@ export default function AdminDashboardPage() {
           </div>
         )}
       </div>
+      )}
 
       {/* Comparative Clinical Photo Gallery (for DVT / skin / wounds) */}
       <div className="min-w-0 bg-white dark:bg-slate-900 p-3 sm:p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">

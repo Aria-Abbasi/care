@@ -32,7 +32,7 @@ export function vitalSummary(vital: CardVital, taskNotes?: string | null, edited
   if (typeof metadata.notes !== "string") {
     if (stored.startsWith(base + " - ") && base) note = stored.slice(base.length + 3).trim();
     else if (stored && stored !== base) {
-      const oldPrefix = /^(?:قند خون: [\d.]+ mg\/dL(?: \([^)]*\))?|فشار خون: [\d.]+\/[\d.]+ mmHg|مصرف مایعات: [\d.]+ cc|تخلیه ادرار: [\d.]+ cc(?: \([^)]*\))?|وزن: [\d.]+ kg)(?: - |$)/;
+      const oldPrefix = /^(?:قند خون: (?:[\d.]+|ثبت نشده|—|null) mg\/dL(?: \([^)]*\))?|فشار خون: (?:[\d.]+|ثبت نشده|—|null)\/(?:[\d.]+|ثبت نشده|—|null) mmHg|مصرف مایعات: (?:[\d.]+|ثبت نشده|—|null) cc|تخلیه ادرار: (?:[\d.]+|ثبت نشده|—|null) cc(?: \([^)]*\))?|وزن: (?:[\d.]+|ثبت نشده|—|null) kg)(?: - |$)/;
       note = oldPrefix.test(stored) ? stored.replace(oldPrefix, "").trim() : stored;
     }
     else if (valueText && valueText !== base && valueText !== color && !generated.test(valueText)) note = valueText;
@@ -42,4 +42,13 @@ export function vitalSummary(vital: CardVital, taskNotes?: string | null, edited
   const summary = vital.type === "dvt_timer" && editedNote === undefined && stored
     ? stored : [base, note].filter(Boolean).join(" - ");
   return { summary, note, metadata: { ...metadata, notes: note } };
+}
+
+// Strip one generated DVT label only. A genuine clinical note may itself start
+// with "فشار خون:" or include a dash, and must survive a duration-only edit.
+export function timerNote(raw?: string | null) {
+  return (raw ?? "").trim().replace(
+    /^مراقبت DVT: (?:[۰-۹0-9]+ (?:ساعت|دقیقه|ثانیه)(?: و )?)+ بالا بردن پا(?:ی (?:راست|چپ)| \(سمت نامشخص\))?(?: - |$)/,
+    ""
+  );
 }

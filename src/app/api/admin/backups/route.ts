@@ -36,7 +36,7 @@ export async function POST(request:NextRequest) {
   if(!["full","database"].includes(kind)||typeof passphrase!=="string"||passphrase===password||
     [...passphrase.trim()].length<12||passphrase.length>128||/[\r\n\0]/.test(passphrase)) return error("نوع نسخه یا رمز فایل نامعتبر است.");
   await cleanup();
-  if(!(await storage()).healthy) return error("فضای دیسک کافی نیست.",507);
+  if(!(await storage(kind)).healthy) return error("فضای دیسک کافی نیست.",507);
   try {
     const job=await prisma.backupJob.create({data:{ownerId:user.id,actor:user.fullName,kind,lock:"active",
       status:"running",expiresAt:new Date(Date.now()+23*hour)}});

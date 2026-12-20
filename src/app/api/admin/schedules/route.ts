@@ -1,4 +1,5 @@
-import { MealTimingError, resolveScheduleTimings, displayMeal } from "@/lib/mealEngine";
+import { occurrencesForDay } from "@/lib/occurrences";
+import { assertMedicationTimings, MealTimingError, resolveScheduleTimings, displayMeal } from "@/lib/mealEngine";
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { Prisma } from "@prisma/client";
@@ -172,10 +173,8 @@ export async function GET(request: NextRequest) {
           },
         },
         taskLogs: {
-          // Only real completions count as "completed today"; SKIPPED/REFUSED
-          // logs are deliberately excluded.
+          // All recorded outcomes close a slot, but only DONE counts as completed.
           where: {
-            status: "DONE",
             completedAt: {
               gte: todayStart,
               lte: todayEnd,
@@ -283,7 +282,9 @@ export async function GET(request: NextRequest) {
         recurrenceText,
         medication: s.medication,
         prescription: s.prescription,
-        completedTodayCount: s.taskLogs.length,
+        pendingTimesToday: occurrencesForDay(s, s.targetTime, todayStart).filter(time =>
+          !s.taskLogs.some(log => s.intervalUnit !== "HOURS" || !log.occurrenceTime || log.occurrenceTime === time)),
+        completedTodayCount: s.taskLogs.filter(log => log.status === "DONE").length,
         isCompletedToday: s.taskLogs.some((l) => l.status === "DONE"),
         offScheduleLogsToday,
         hasOffScheduleToday: offScheduleLogsToday.length > 0,
@@ -430,6 +431,8 @@ export async function POST(request: NextRequest) {
         return badRequest("تاریخ پایان باید بعد از تاریخ شروع باشد.");
       }
 
+      if ((blockData.intervalUnit ?? intervalUnit) === "ONCE" && !blockData.startDate && !startParsed.date)
+        return badRequest("تاریخ شروع فعالیت یک‌باره الزامی است.");
       scheduleBlocks.push({
         targetTime: blockData.targetTime,
         startDate: blockStartDate,
@@ -499,7 +502,17 @@ export async function POST(request: NextRequest) {
         }
       }
       await resolveScheduleTimings(tx, scheduleBlocks, true);
-      if (findDuplicateTimingSignature(scheduleBlocks.map(row => ({ ...row, targetTime: String(row.targetTime) }))) !== null)
+      for (const row of scheduleBlocks) {
+        if (row.intervalUnit !== "ONCE") continue;
+        const [hour,minute] = row.targetTime.split(":").map(Number);
+        const slot = tehranMoment(row.startDate).startOf("day").hour(hour).minute(minute);
+        if (!row.startDate || slot.isBefore(tehranMoment(), "minute") ||
+            !occurrencesForDay(row as Parameters<typeof occurrencesForDay>[0], row.targetTime, row.startDate).length)
+          throw new MealTimingError("زمان فعالیت یک‌باره باید در روز مجاز، داخل بازه و در گذشته نباشد.");
+      }
+      const timings = scheduleBlocks.map(row => ({ ...row, targetTime: String(row.targetTime) }));
+      if (medicationId) await assertMedicationTimings(tx, medicationId, timings);
+      if (findDuplicateTimingSignature(timings) !== null)
         throw new MealTimingError("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد.");
       const created: any[] = [];
       const isDvtSchedule =
@@ -649,6 +662,10 @@ async function syncPrescriptionStatus(
     return;
   }
 
+  const rx = await tx.prescription.findUniqueOrThrow({where: {id: prescriptionId}});
+  if (rx.isActive) return;
+  if (rx.endedReason !== "غیرفعال‌سازی موقت از لیست فعالیت‌ها")
+    throw new MealTimingError("نسخه پایان یافته است. برای شروع مجدد مصرف نسخه جدید ثبت کنید.", 409);
   // Only reactivate this prescription if the medication has no other active prescription.
   const otherActiveRx = medicationId
     ? await tx.prescription.findFirst({
@@ -656,7 +673,8 @@ async function syncPrescriptionStatus(
         select: { id: true },
       })
     : null;
-  if (!otherActiveRx) {
+  if (otherActiveRx) throw new MealTimingError("نسخه دیگری فعال است.", 409);
+  {
     await tx.prescription.updateMany({
       where: { id: prescriptionId, isActive: false },
       data: {
@@ -691,6 +709,31 @@ export async function PATCH(request: NextRequest) {
     const existingSchedule = await prisma.schedule.findUnique({ where: { id } });
     if (!existingSchedule) {
       return NextResponse.json({ error: "تسک یافت نشد." }, { status: 404 });
+    }
+
+    if (body.toggleGroup === true) {
+      if (!existingSchedule.groupId || typeof body.isActive !== "boolean")
+        return badRequest("گروه یا وضعیت فعالیت نامعتبر است.");
+      const rows = await prisma.$transaction(async tx => {
+        const groupId = existingSchedule.groupId!;
+        const rows = await tx.schedule.findMany({where:{groupId}});
+        if (!rows.some(row => row.id === id)) throw new MealTimingError("گروه تغییر کرده است.", 409);
+        if (body.isActive) {
+          await resolveScheduleTimings(tx, rows, true);
+          if (findDuplicateTimingSignature(rows) !== null) throw new MealTimingError("نوبت تکراری است.", 409);
+          for (const medicationId of new Set(rows.map(r=>r.medicationId).filter(Boolean))) {
+            if (!medicationId) continue;
+            const med = await tx.medication.findUnique({where:{id:medicationId}});
+            if (!med?.isActive) throw new MealTimingError("داروی این فعالیت غیرفعال است.", 409);
+            await assertMedicationTimings(tx, medicationId, rows.filter(r=>r.medicationId===medicationId), rows.map(r=>r.id));
+          }
+        }
+        await tx.schedule.updateMany({where:{groupId},data:{isActive:body.isActive}});
+        for (const row of rows)
+          await syncPrescriptionStatus(tx, row.prescriptionId, row.medicationId, body.isActive);
+        return rows.length;
+      });
+      return NextResponse.json({success:true, count:rows});
     }
 
     // P4 group edits: `blocks` carries one entry per time slot, each with its
@@ -973,9 +1016,11 @@ export async function PATCH(request: NextRequest) {
           ...data, ...block.data, targetTime: String(block.data.targetTime),
         }));
         await resolveScheduleTimings(tx, effective, true);
+        if (targetMedId && targetIsActive) await assertMedicationTimings(tx, targetMedId, effective, [...memberIds]);
         if (findDuplicateTimingSignature(effective) !== null)
           throw new MealTimingError("ترکیب ساعت، روزهای هفته و بازه تکرار نباید تکراری باشد.");
         effective.forEach((row, i) => {
+          parsedBlocks[i].data.daysOfWeek = row.daysOfWeek;
           parsedBlocks[i].data.targetTime = row.targetTime;
           parsedBlocks[i].data.rulesJson = row.rulesJson;
         });
@@ -1031,10 +1076,12 @@ export async function PATCH(request: NextRequest) {
           );
         }
       }
-      if (["rulesJson", "targetTime", "daysOfWeek", "intervalUnit", "intervalValue"].some(key => key in data) || data.isActive) {
+      if (["rulesJson", "targetTime", "daysOfWeek", "intervalUnit", "intervalValue", "startDate", "endDate", "medicationId"].some(key => key in data) || data.isActive) {
         const current = await tx.schedule.findUniqueOrThrow({ where: { id } });
         const effective = { ...current, ...data };
         await resolveScheduleTimings(tx, [effective]);
+        if (targetMedId && targetIsActive) await assertMedicationTimings(tx, targetMedId, [effective], [id]);
+        data.daysOfWeek = effective.daysOfWeek;
         data.targetTime = effective.targetTime;
         data.rulesJson = effective.rulesJson;
         if (current.groupId) {

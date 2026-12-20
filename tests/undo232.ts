@@ -77,11 +77,17 @@ async function main() {
 
   const med = await prisma.medication.create({ data: { nameFa: "آزمایشی", stockCount: 0 } });
   for (const [stockDeducted, status, expected] of [
-    [false, "DONE", 0], [null, "SKIPPED", 0], [true, "DONE", 1], [null, "DONE", 2],
+    [false, "DONE", 0], [null, "SKIPPED", 0], [true, "DONE", 1], [null, "DONE", 1],
   ] as const) {
     const task = await prisma.taskLog.create({ data: { taskTitle, nurseId, medicationId: med.id, status, stockDeducted } });
-    assert.equal((await remove(task.id)).status, 200);
-    assert.equal((await remove(task.id)).status, 404);
+    if (stockDeducted === null && status === "DONE") {
+      assert.equal((await put(task.id, { notes: "ویرایش" })).status, 200);
+      assert.equal((await remove(task.id)).status, 409);
+      assert.ok(await prisma.taskLog.findUnique({where:{id:task.id}}));
+    } else {
+      assert.equal((await remove(task.id)).status, 200);
+      assert.equal((await remove(task.id)).status, 404);
+    }
     assert.equal((await prisma.medication.findUniqueOrThrow({ where: { id: med.id } })).stockCount, expected);
   }
   console.log("Undo/edit exact links, manual DVT, conflict rollback and stock checks passed");

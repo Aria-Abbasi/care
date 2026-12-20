@@ -150,7 +150,7 @@ export async function POST(request: NextRequest) {
 
     const rawVal = body.valueCm ?? body.valueNum;
     const valueCm = Number(rawVal);
-    if (rawVal === undefined || rawVal === null || rawVal === "" || !Number.isFinite(valueCm) || valueCm < 10 || valueCm > 120) {
+    if ((typeof rawVal !== "number" && typeof rawVal !== "string") || rawVal === undefined || rawVal === null || rawVal === "" || !Number.isFinite(valueCm) || valueCm < 10 || valueCm > 120) {
       return NextResponse.json(
         { error: "اندازه دور پا باید بین ۱۰ تا ۱۲۰ سانتی‌متر باشد" },
         { status: 400 }
@@ -182,6 +182,7 @@ export async function POST(request: NextRequest) {
       if (Number.isNaN(parsedDate.getTime())) {
         return NextResponse.json({ error: "تاریخ ثبت نامعتبر است" }, { status: 400 });
       }
+      if (parsedDate.getTime()>Date.now()) return NextResponse.json({error:"زمان ثبت نباید در آینده باشد"},{status:400});
       recordedAt = parsedDate;
     }
 

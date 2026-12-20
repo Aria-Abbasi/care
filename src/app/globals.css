@@ -123,8 +123,6 @@ nav,
   }
 }
 
-/* The admin navigation is outside the nurse layout. Content remains in normal
-   document flow, including when the desktop sidebar is collapsed. */
 .admin-shell .admin-content {
   overflow-wrap: anywhere;
 }
@@ -141,20 +139,9 @@ nav,
   padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
 }
 
-.admin-collapsed-links {
-  /* Tooltips can extend from the sidebar into the main content. */
-  overflow: visible;
-}
-
 @media (max-width: 767px) {
   .admin-content {
     padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
-  }
-}
-
-@media (max-height: 820px) {
-  .admin-collapsed-links {
-    overflow-y: auto;
   }
 }
 

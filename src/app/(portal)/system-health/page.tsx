@@ -17,6 +17,9 @@ export default async function SystemHealthPage() {
     { label: "وضعیت سامانه", ok: health.status === "ok", icon: Activity },
     { label: "پایگاه داده", ok: health.db?.status === "up", icon: Database },
     { label: "فضای فایل‌ها", ok: health.storage?.uploadsWritable, icon: HardDrive },
+    { label: "ذخیرهٔ اسناد پزشکی", ok: health.storage?.documentsWritable, icon: HardDrive },
+    { label: "ذخیرهٔ پشتیبان", ok: health.storage?.backupsWritable, icon: HardDrive },
+    { label: "بیش از ۱۰۰ مگابایت فضای آزاد", ok: health.storage?.spaceAvailable, icon: HardDrive },
     { label: "پیکربندی ورود", ok: health.auth?.configured ?? (health.status === "ok" ? true : undefined), icon: ShieldCheck },
   ];
 

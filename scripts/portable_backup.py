@@ -220,7 +220,9 @@ def unpack(source, password, work, restore):
             require(manifest["format"] == 1 and manifest["kind"] in ("database", "full"))
             files = manifest["files"]
             require(names == set(files) | {"manifest.json"})
-            require(archive.getinfo("care.db").file_size + 50 * 1024**2 < shutil.disk_usage(work).free)
+            required = (sum(entry.file_size for entry in archive.infolist()) if restore
+                        else archive.getinfo("care.db").file_size)
+            require(required + 50 * 1024**2 < shutil.disk_usage(work).free)
             with archive.open("care.db") as src, (work / "care.db").open("xb") as dst:
                 require(stream_copy(src, dst) == files["care.db"])
             refs = references(work / "care.db")

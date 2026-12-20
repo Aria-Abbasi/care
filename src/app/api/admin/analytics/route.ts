@@ -24,6 +24,7 @@ export async function GET(request: NextRequest) {
 
     const rangeSpec = resolveTehranDateRange(rawRange, fromParam, toParam, "7d");
     const range = rangeSpec.range;
+    const canViewPurchases = user.role === "ADMIN";
     const report = searchParams.get("report") === "1";
     const now = new Date();
     const startDate = rangeSpec.startDate;
@@ -58,64 +59,48 @@ export async function GET(request: NextRequest) {
         },
         orderBy: { recordedAt: "asc" },
       }),
-      buildDvtSummary({ range: rawRange || range, from: fromParam, to: toParam }),
+      buildDvtSummary({ range: rawRange || range, from: fromParam, to: toParam, includeReport: report }),
     ]);
 
     // 3. Fluid Balance Chart
-    let fluidBalanceChart: Array<{ date: string; jalaliDate: string; intake: number; output: number }> = [];
-
-    if (range === "today" || range === "yesterday") {
-      // Group by 2-hour intervals for single-day presets
-      const hourlyMap: { [slot: string]: { date: string; jalaliDate: string; intake: number; output: number } } = {};
-      const slots = ["06:00", "08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00", "22:00"];
-      slots.forEach((s) => {
-        hourlyMap[s] = { date: s, jalaliDate: toPersianDigits(s), intake: 0, output: 0 };
-      });
-
-      vitals.forEach((v) => {
-        const timeStr = tehranMoment(v.recordedAt).locale("en").format("HH:mm");
-        const hour = parseInt(timeStr.slice(0, 2), 10);
-        let nearestSlot = "06:00";
-        if (hour >= 21) nearestSlot = "22:00";
-        else if (hour >= 19) nearestSlot = "20:00";
-        else if (hour >= 17) nearestSlot = "18:00";
-        else if (hour >= 15) nearestSlot = "16:00";
-        else if (hour >= 13) nearestSlot = "14:00";
-        else if (hour >= 11) nearestSlot = "12:00";
-        else if (hour >= 9) nearestSlot = "10:00";
-        else if (hour >= 7) nearestSlot = "08:00";
-
-        if (v.type === "water_intake" && v.valueNum) {
-          hourlyMap[nearestSlot].intake += Math.round(v.valueNum);
-        } else if (v.type === "urine_output" && v.valueNum) {
-          hourlyMap[nearestSlot].output += Math.round(v.valueNum);
-        }
-      });
-      fluidBalanceChart = Object.values(hourlyMap);
-    } else {
-      // Group by day for 7d, 30d, all, custom
-      const dayMap: { [day: string]: { date: string; jalaliDate: string; intake: number; output: number } } = {};
-      vitals.forEach((v) => {
-        const dayKey = tehranMoment(v.recordedAt).locale("en").format("YYYY-MM-DD");
-        if (!dayMap[dayKey]) {
-          const jDate = tehranMoment(v.recordedAt).locale("fa").format("jMM/jDD");
-          dayMap[dayKey] = { date: dayKey, jalaliDate: toPersianDigits(jDate), intake: 0, output: 0 };
-        }
-        if (v.type === "water_intake" && v.valueNum) {
-          dayMap[dayKey].intake += Math.round(v.valueNum);
-        } else if (v.type === "urine_output" && v.valueNum) {
-          dayMap[dayKey].output += Math.round(v.valueNum);
-        }
-      });
-      fluidBalanceChart = Object.values(dayMap).sort((a, b) => a.date.localeCompare(b.date));
-      if (range === "all" && fluidBalanceChart.length > 30) {
-        // Take latest 30 points for readability
-        fluidBalanceChart = fluidBalanceChart.slice(-30);
+    // Track absence separately from a measured zero. Each hourly label is the
+    // inclusive start of a two-hour Tehran interval.
+    type FluidPoint = { date: string; jalaliDate: string; intake: number | null; output: number | null };
+    const points = new Map<string, FluidPoint>();
+    const singleDay = rangeSpec.dayCount === 1;
+    if (singleDay) {
+      for (let hour = 0; hour < 24; hour += 2) {
+        const date = String(hour).padStart(2, "0") + ":00";
+        points.set(date, { date, jalaliDate: toPersianDigits(date), intake: null, output: null });
       }
     }
+    let intakeCount = 0, outputCount = 0, totalIntake = 0, totalOutput = 0;
+    for (const v of vitals) {
+      if (v.valueNum == null || (v.type !== "water_intake" && v.type !== "urine_output")) continue;
+      const time = tehranMoment(v.recordedAt).locale("en");
+      const date = singleDay ? String(time.hour() - time.hour() % 2).padStart(2, "0") + ":00" : time.format("YYYY-MM-DD");
+      const point = points.get(date) ?? {
+        date, jalaliDate: toPersianDigits(time.format("jYYYY/jMM/jDD")), intake: null, output: null,
+      };
+      if (v.type === "water_intake") {
+        intakeCount++;
+        totalIntake += v.valueNum;
+        point.intake = (point.intake ?? 0) + v.valueNum;
+      } else {
+        outputCount++;
+        totalOutput += v.valueNum;
+        point.output = (point.output ?? 0) + v.valueNum;
+      }
+      points.set(date, point);
+    }
+    const fluidBalanceChart = Array.from(points.values(), point => ({
+      ...point,
+      intake: point.intake == null ? null : Math.round(point.intake),
+      output: point.output == null ? null : Math.round(point.output),
+    }));
 
     // 4. Blood Glucose Series in timeframe
-    const glucoseLogs = vitals.filter((v) => v.type === "blood_sugar" && v.valueNum);
+    const glucoseLogs = vitals.filter((v) => v.type === "blood_sugar" && v.valueNum != null);
     const glucoseChart = glucoseLogs.map((g) => ({
       id: g.id,
       date: g.recordedAt.toISOString(),
@@ -157,7 +142,7 @@ export async function GET(request: NextRequest) {
 
     // DVT Circumference measurements
     const dvtMeasurements = vitals
-      .filter((v) => v.type === "dvt_measurement" && v.valueNum)
+      .filter((v) => v.type === "dvt_measurement" && v.valueNum != null)
       .map((m) => {
         let extra: { legSide?: string; site?: string; notes?: string } = {};
         if (m.extraData) {
@@ -206,7 +191,8 @@ export async function GET(request: NextRequest) {
       : { timerId: { in: clinicalPhotos.flatMap(n => n.timerId ? [n.timerId] : []) } });
     const byTimer = new Map(events.slice().reverse().map(e => [e.timerId, e]));
     const photos = report ? await prisma.clinicalNote.findMany({
-      where: { timerId: { in: events.map(e => e.timerId) }, deletedAt: null },
+      where: { timerId: { in: events.map(e => e.timerId) }, deletedAt: null, photoUrl: {not: null} },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       select: { timerId: true, photoUrl: true },
     }) : [];
     const urls = new Map(photos.map(n => [n.timerId, n.photoUrl]));
@@ -228,7 +214,9 @@ export async function GET(request: NextRequest) {
       if (typeof id !== "string" || tasksById.get(id)?.nurseId !== vital.nurseId) continue;
       vitalByTask.set(id, vitalByTask.has(id) ? null : vital);
     }
-    const activityLogs = report ? taskLogs.map(task => {
+    const activityLogs = report ? taskLogs.filter(task => canViewPurchases ||
+      (!task.restockHistoryId && !/^(?:\[موردی\] )?خرید داروی/.test(task.taskTitle) &&
+        !task.notes?.trim().startsWith("خرید و شارژ موجودی دارو"))).map(task => {
       const vital = vitalByTask.get(task.id);
       return { id: task.id, title: task.taskTitle, date: task.completedAt,
         status: task.status, nurse: task.nurse.fullName,
@@ -250,21 +238,13 @@ export async function GET(request: NextRequest) {
         laxative: b.laxativeGiven,
       }; });
 
-    // 8. Period Totals
-    const totalIntake = vitals
-      .filter((v) => v.type === "water_intake" && v.valueNum)
-      .reduce((sum, v) => sum + (v.valueNum || 0), 0);
-
-    const totalOutput = vitals
-      .filter((v) => v.type === "urine_output" && v.valueNum)
-      .reduce((sum, v) => sum + (v.valueNum || 0), 0);
-
-    const retentionRisk = totalIntake > 1000 && totalOutput < totalIntake * 0.45;
+    const retentionRisk = singleDay && intakeCount > 0 && outputCount > 0 &&
+      totalIntake > 1000 && totalOutput < totalIntake * 0.45;
 
     // 9. Medication Purchases / Restock Logs for Reports
     // Exclude negative stock adjustments (both new STOCK_ADJUSTED entries and
     // any legacy RESTOCKED entries whose detailsJson.amount is negative).
-    const purchases = await prisma.medicationHistory.findMany({
+    const purchases = !canViewPurchases ? [] : await prisma.medicationHistory.findMany({
       where: {
         actionType: "RESTOCKED",
         createdAt: { gte: startDate, lte: endDate },
@@ -303,7 +283,9 @@ export async function GET(request: NextRequest) {
       ;
 
     const medicationHistory = report ? await prisma.medicationHistory.findMany({
-      where: { createdAt: { gte: startDate, lte: endDate } }, orderBy: { createdAt: "desc" },
+      where: { createdAt: { gte: startDate, lte: endDate },
+        ...(!canViewPurchases && { actionType: { notIn: ["RESTOCKED", "RESTOCK_CANCELLED", "STOCK_ADJUSTED"] } }),
+      }, orderBy: { createdAt: "desc" },
       select: { id: true, actionType: true, medicationName: true, description: true, createdAt: true, doctorName: true },
     }) : undefined;
     return NextResponse.json({
@@ -317,8 +299,8 @@ export async function GET(request: NextRequest) {
         lastBowelDate: lastBowel?.recordedAt,
         lastBowelGrade: lastBowel?.bowelGrade,
         bowelAlert: hoursSinceLastBowel > 36,
-        intakeCount: vitals.filter(v => v.type === "water_intake" && v.valueNum != null).length,
-        outputCount: vitals.filter(v => v.type === "urine_output" && v.valueNum != null).length,
+        intakeCount,
+        outputCount,
         todayIntake: Math.round(totalIntake),
         todayOutput: Math.round(totalOutput),
         retentionRisk,
@@ -339,6 +321,7 @@ export async function GET(request: NextRequest) {
         ...n,
         execution: n.timerId ? byTimer.get(n.timerId) : null,
       })),
+      canViewPurchases,
       medicationPurchases,
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

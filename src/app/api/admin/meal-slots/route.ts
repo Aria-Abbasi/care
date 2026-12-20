@@ -1,4 +1,4 @@
-import { MealTimingError, syncMeal, mealDependencies } from "@/lib/mealEngine";
+import { assertMealChanges, MealTimingError, syncMeal, mealDependencies } from "@/lib/mealEngine";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -150,6 +150,7 @@ export async function PUT(request: NextRequest) {
     // Support bulk update of array of slots (including new ones)
     if (Array.isArray(body.slots)) {
       const result = await prisma.$transaction(async (tx) => {
+        const changed = new Set<string>();
         const known = await tx.mealTimeSlot.findMany();
         const names = new Set(known.map(row => row.name.toLowerCase()));
         const seen = new Set<string>();
@@ -172,7 +173,7 @@ export async function PUT(request: NextRequest) {
             const before = known.find(row => row.id === id);
             const updated = await tx.mealTimeSlot.update({ where: { id }, data: fields });
             if (before?.labelFa !== updated.labelFa || before.defaultTime !== updated.defaultTime || before.isActive !== updated.isActive)
-              await syncMeal(tx, updated);
+              await syncMeal(tx, updated, "update", changed);
           } else {
             const name = toTrimmedString(item.name) ?? `SLOT_${crypto.randomUUID()}`;
             if (names.has(name.toLowerCase())) throw new MealTimingError("شناسه وعده تکراری است.");
@@ -180,6 +181,7 @@ export async function PUT(request: NextRequest) {
             await tx.mealTimeSlot.create({ data: { name, ...fields } });
           }
         }
+        await assertMealChanges(tx, changed);
         return tx.mealTimeSlot.findMany({ orderBy: { order: "asc" } });
       });
       return NextResponse.json({ slots: result, errors: [] });

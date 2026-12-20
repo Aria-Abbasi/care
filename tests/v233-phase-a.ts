@@ -7,7 +7,8 @@ import { POST as postNote } from "../src/app/api/nurse/notes/route";
 import { POST as completeTask } from "../src/app/api/nurse/tasks/complete/route";
 import { POST as undoTask } from "../src/app/api/nurse/tasks/undo/route";
 import { POST as nurseRestock } from "../src/app/api/nurse/medications/restock/route";
-import { PUT as putMed, DELETE as deleteMed } from "../src/app/api/admin/medications/route";
+import { POST as createRx } from "../src/app/api/admin/medications/activity/route";
+import { GET as getMeds, POST as createMed, PUT as putMed, DELETE as deleteMed } from "../src/app/api/admin/medications/route";
 import { POST as stopMed } from "../src/app/api/admin/medications/stop/route";
 import { POST as reactivateMed } from "../src/app/api/admin/medications/reactivate/route";
 import { POST as postSchedule, PATCH as patchSchedule } from "../src/app/api/admin/schedules/route";
@@ -590,6 +591,12 @@ async function main() {
     );
   }
 
+  const prescriptionReq = (body: Record<string, unknown>) =>
+    createRx(jsonReq(admin.token, "POST", "/api/admin/medications/activity", body));
+  check((await prescriptionReq({ medicationId: medStop.id, schedules: [] })).status === 400,
+    "Stopped medication cannot get an empty active prescription");
+  const stockAtStop = await getStock(medStop.id);
+
   // ==================== 12. Reactivation with selected schedules ====================
   const reactSelected = await reactivateMed(
     jsonReq(admin.token, "POST", "/api/admin/medications/reactivate", {
@@ -602,8 +609,8 @@ async function main() {
   const reactSelectedBody = await reactSelected.json();
   check(reactSelectedBody.status === "REACTIVATED", "Reactivation returns status REACTIVATED");
   check(
-    reactSelectedBody.scheduleIds.length === 1 && reactSelectedBody.scheduleIds[0] === sKeep.id,
-    "Only selected in-scope schedule is reactivated"
+    reactSelectedBody.scheduleIds.length === 0 && reactSelectedBody.skippedOutOfScope.includes(sKeep.id),
+    "Old selections never restore schedules"
   );
   check(
     reactSelectedBody.skippedOutOfScope.includes(unrelatedSched.id),
@@ -611,8 +618,8 @@ async function main() {
   );
   check(Boolean(reactSelectedBody.warning), "Out-of-scope schedule triggers warning metadata");
   check(
-    (await prisma.schedule.findUniqueOrThrow({ where: { id: sKeep.id } })).isActive === true,
-    "Selected schedule is now active"
+    (await prisma.schedule.findUniqueOrThrow({ where: { id: sKeep.id } })).isActive === false,
+    "Previously selected schedule remains inactive"
   );
   check(
     (await prisma.schedule.findUniqueOrThrow({ where: { id: sOther.id } })).isActive === false,
@@ -622,6 +629,10 @@ async function main() {
     (await prisma.schedule.findUniqueOrThrow({ where: { id: unrelatedSched.id } })).isActive === false,
     "Unrelated schedule remains inactive"
   );
+
+  check(!(await prisma.prescription.findUniqueOrThrow({ where: { id: rxStop.id } })).isActive,
+    "Old prescription remains closed");
+  check(await getStock(medStop.id) === stockAtStop, "Reactivation preserves inventory");
 
   // ==================== 13. Reactivation with NO selected schedules ====================
   const stopAgain = await stopMed(
@@ -651,6 +662,38 @@ async function main() {
       (await prisma.schedule.findUniqueOrThrow({ where: { id: sOther.id } })).isActive === false,
     "No schedule became active when scheduleIds was empty"
   );
+
+  const medsPath = "/api/admin/medications";
+  for (const role of [nurseA, await makeUser("VIEWER", "مشاهده‌گر")]) {
+    const payload = await (await getMeds(jsonReq(role.token, "GET", medsPath))).json();
+    check(!payload.history.some((row: { actionType: string }) =>
+      ["RESTOCKED", "STOCK_ADJUSTED", "RESTOCK_CANCELLED"].includes(row.actionType)),
+      "Non-admin medication history excludes financial and adjustment events");
+  }
+  const newMeds = await Promise.all(["الف", "ب"].map(nameFa =>
+    createMed(jsonReq(admin.token, "POST", medsPath, {nameFa, lowStockThreshold: 0}))));
+  check(newMeds.every(response => response.status === 200), "Concurrent medication creation succeeds");
+  const [first, second] = await Promise.all(newMeds.map(async response => (await response.json()).medication));
+  check(first.boxNumber !== second.boxNumber && first.lowStockThreshold === 0, "Unique codes, explicit zero threshold");
+  for (const payload of [{lowStockThreshold: -1}, {lowStockThreshold: 2.5}, {discontinuedAt:"bad-date"}]) {
+    check((await putMed(jsonReq(admin.token, "PUT", medsPath, { id:first.id, ...payload }))).status === 400,
+      "Invalid threshold or date rejected");
+  }
+  const schedule = { targetTime:"14:00", intervalUnit:"DAYS", intervalValue:1 };
+  const rxData = { medicationId:first.id, schedules:[schedule], replacePreviousPrescription:false };
+  check((await prescriptionReq({...rxData, discontinueMedIds:[first.id]})).status === 400,
+    "Prescription cannot stop its own medication");
+  check((await prescriptionReq(rxData)).status === 200, "First prescription succeeds");
+  check((await prescriptionReq(rxData)).status === 409, "Duplicate of existing schedule rejected");
+  check(await prisma.prescription.count({where:{medicationId:first.id}}) === 1, "No duplicate prescription");
+  const previousDate = "2025-01-01";
+  await stopMed(jsonReq(admin.token, "POST", medsPath+"/stop", { id: first.id, date:previousDate, doctorName:"پزشک تست" }));
+  const stoppedEvent = await prisma.medicationHistory.findFirstOrThrow({where:{medicationId:first.id, actionType:"STOPPED"}});
+  check(stoppedEvent.createdAt.getTime() > new Date(previousDate).getTime() &&
+    JSON.parse(stoppedEvent.detailsJson!).stopDate.startsWith(previousDate), "Stop event retains effective date and actual entry time");
+  const again = await reactivateMed(jsonReq(admin.token,"POST",medsPath+"/reactivate",{ id:first.id }));
+  check(again.status === 200 && await prisma.schedule.count({where:{medicationId:first.id, isActive:true}}) === 0,
+    "Default reactivation never restores stopped schedules");
 
   // ==================== 15. Purchase Undo regression ====================
   const buyRes = await nurseRestock(

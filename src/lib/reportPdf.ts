@@ -47,6 +47,7 @@ export function pagesToPdf(pages: Blob[]): Blob {
 
 export function wrapText(text: string, fits: (line: string) => boolean) {
   const lines: string[] = [];
+  const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("fa") : null;
   for (const paragraph of text.split(/\r?\n/)) {
     let line = "";
     for (const word of paragraph.trim().split(/\s+/)) {
@@ -54,7 +55,8 @@ export function wrapText(text: string, fits: (line: string) => boolean) {
       if (fits(next)) { line = next; continue; }
       if (line) lines.push(line);
       line = "";
-      for (const char of word) {
+      const units = segmenter ? Array.from(segmenter.segment(word), unit => unit.segment) : Array.from(word);
+      for (const char of units) {
         if (line && !fits(line + char)) { lines.push(line); line = ""; }
         line += char;
       }
@@ -108,7 +110,7 @@ export async function renderReport(title: string, blocks: ReportBlock[], canvas:
         y = 174;
       }
       ctx.font = font;
-      const latin = /^[^\p{Letter}]*[a-z]/iu.test(line);
+      const latin = /^[^\p{Letter}]*[a-z]/iu.test(line) && !/\p{Script=Arabic}/u.test(line);
       ctx.direction = latin ? "ltr" : "rtl";
       ctx.textAlign = latin ? "left" : "right";
       ctx.fillStyle = block.heading ? "#0f766e" : "#1e293b";

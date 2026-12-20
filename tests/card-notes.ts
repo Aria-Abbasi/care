@@ -3,6 +3,9 @@ import { realpathSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { prisma } from "../src/lib/prisma";
 import { signToken } from "../src/lib/session";
+import { POST as complete } from "../src/app/api/nurse/tasks/complete/route";
+import { POST as saveNote } from "../src/app/api/nurse/notes/route";
+import { timerNote } from "../src/lib/vitalNotes";
 import { POST } from "../src/app/api/nurse/vitals/route";
 import { PUT } from "../src/app/api/nurse/tasks/edit-log/route";
 import { POST as undo } from "../src/app/api/nurse/tasks/undo/route";
@@ -30,6 +33,31 @@ async function run() {
   const schedule = await prisma.schedule.create({data:{
     category:"vital",itemType:"routine_task",title:"داروی ملین",targetTime:"08:15",vitalType:"laxative",
   }});
+  const noteRequest = (done:boolean) => {
+    const fd = new FormData();
+    fd.set("category", "general");
+    fd.set("scheduleId", schedule.id);
+    fd.set("noteText","فقط توضیح");
+    if (done) fd.set("markDone","1");
+    return new NextRequest("http://localhost/api/test", {method:"POST",headers:{cookie:"care_token="+token},body:fd});
+  };
+  assert.equal((await saveNote(noteRequest(false))).status,200);
+  assert.equal((await saveNote(noteRequest(true))).status,409);
+  assert.equal((await complete(req("POST",{scheduleId:schedule.id,taskTitle:schedule.title}))).status,409);
+  assert.equal((await POST(req("POST",{scheduleId:schedule.id,type:"water_intake",valueNum:50}))).status,409);
+  assert.equal(await prisma.taskLog.count({where:{scheduleId:schedule.id}}),0);
+  for (const valueNum of [false, true, [], "  ", "0x10"]) {
+    assert.equal((await POST(req("POST",{type:"water_intake",valueNum}))).status,400);
+  }
+  assert.equal(timerNote("مراقبت DVT: ۱۰ دقیقه بالا بردن پای راست - فشار خون: متن پرستار"), "فشار خون: متن پرستار");
+  const routine = await complete(req("POST",{taskTitle:"آبرسانی پوست",notes:"اصل یادداشت"}));
+  const routineId = (await routine.json()).log.id;
+  assert.equal((await card(routineId)).vitalType,null);
+  for (const notes of ["فشار خون: توضیح پرستار - ادامه", ""]) {
+    assert.equal((await PUT(req("PUT",{taskLogId:routineId,notes}))).status,200);
+    const linkedNote = await prisma.clinicalNote.findFirstOrThrow({where:{taskLogId:routineId}});
+    assert.equal(linkedNote.noteText, "گزارش تسک: آبرسانی پوست" + (notes ? " - توضیحات: " + notes : ""));
+  }
   const cancel = (taskLogId:string) => undo(req("POST",{taskLogId}));
   for (const [body,label] of [
     [{type:"laxative",laxativeGiven:"ملین نمونه",scheduleId:schedule.id,occurrenceTime:"08:15"},"ملین نمونه"],
@@ -111,6 +139,11 @@ async function run() {
   const medicationId = medication.id;
   const stock = async () => (await prisma.medication.findUniqueOrThrow({where:{id:medicationId}})).stockCount;
   const buy = async () => (await (await purchase(req("POST",{medicationId,amount:12}))).json()).taskLog;
+  const tpl = await prisma.adhocSuggestion.create({data:{title:"داروی نمونه",category:"medication",medicationId}});
+  for (const id of [undefined,"wrong"]) {
+    assert.equal((await complete(req("POST",{taskTitle:tpl.title,templateId:tpl.id,medicationId:id}))).status,409);
+    assert.equal(await stock(),3);
+  }
   const bought = await buy();
   assert.equal(await stock(),15);
   assert.equal((await card(bought.id)).isRestock,true);

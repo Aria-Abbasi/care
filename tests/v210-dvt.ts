@@ -174,6 +174,8 @@ async function main() {
   const editRes = await putEditLog(
     authReq("/api/nurse/tasks/edit-log", nurse1.token, "PUT", {
       taskLogId: stopData.taskLog.id,
+      confirmStart: {start:new Date(stoppedSession.endedAt!.getTime()-1200000).toISOString(),
+        previous:stoppedSession.startedAt.toISOString(),end:stoppedSession.endedAt!.toISOString(),previousDuration:origDur},
       valueNum: 1200,
       notes: "تصحیح مدت زمان جلسه",
     })

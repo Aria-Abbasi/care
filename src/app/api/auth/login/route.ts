@@ -8,9 +8,10 @@ const MAX_TRACKED_KEYS = 2000;
 const failedAttempts = new Map<string, number[]>();
 
 function clientKey(request: NextRequest, username: string): string {
-  const fwd = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    request.headers.get("x-real-ip")?.trim() ||
-    "local";
+  // Only use the address overwritten by our reverse proxy, never a client-supplied chain.
+  const fwd = process.env.CARE_TRUST_PROXY === "1"
+    ? request.headers.get("x-real-ip")?.trim() || "local"
+    : "local";
   return `${fwd}|${username.trim().toLowerCase()}`;
 }
 

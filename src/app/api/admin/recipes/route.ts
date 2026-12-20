@@ -74,6 +74,9 @@ export async function POST(request: NextRequest) {
 
     const { type, mealType, ingredients, instructions, description } = body;
 
+    if (type !== "diet" && type !== "smoothie") {
+      return NextResponse.json({ error: "نوع دستور غذا نامعتبر است" }, { status: 400 });
+    }
     const title = toTrimmedString(body.title);
     if (!title) {
       return NextResponse.json({ error: "عنوان دستور غذا نمی‌تواند خالی باشد" }, { status: 400 });
