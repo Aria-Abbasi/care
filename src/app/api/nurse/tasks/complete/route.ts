@@ -74,7 +74,7 @@ export async function POST(request: NextRequest) {
         const schedule = cleanScheduleId ? await tx.schedule.findUnique({
           where: {id: cleanScheduleId}, include: {prescription:true}
         }) : null;
-        if (cleanScheduleId && (!schedule?.isActive || (schedule.prescription && (!schedule.prescription.isActive || schedule.prescription.medicationId !== schedule.medicationId))))
+        if (cleanScheduleId && (!schedule?.isActive || schedule.archivedAt || (schedule.prescription && (!schedule.prescription.isActive || schedule.prescription.medicationId !== schedule.medicationId))))
           throw new Conflict("این برنامه یا نسخه دیگر فعال نیست. فهرست را به‌روز کنید.");
         if (cleanScheduleId && cleanTemplateId)
           throw new Conflict("برنامه و قالب را هم‌زمان ارسال نکنید.");
@@ -117,6 +117,9 @@ export async function POST(request: NextRequest) {
         if (targetMedicationId) {
           const med = await tx.medication.findUnique({where:{id:targetMedicationId}});
           if (!med?.isActive) throw new Conflict("دارو متوقف شده یا موجود نیست.", schedule ? 409 : 400);
+          if (schedule && (med.currentPrescriptionId !== schedule.prescriptionId ||
+              (!schedule.prescriptionId && await tx.prescription.count({where:{medicationId:med.id}}))))
+            throw new Conflict("نسخه جاری تغییر کرده است.");
           if (stockDeducted) {
             const change = await tx.medication.updateMany({
               where:{id:med.id,isActive:true,stockCount:{gt:0}},data:{stockCount:{decrement:1}}

@@ -70,6 +70,7 @@ async function main() {
   const rx1 = await prisma.prescription.create({
     data: { medicationId: med1.id, isActive: true },
   });
+  await prisma.medication.update({where:{id:rx1.medicationId},data:{currentPrescriptionId:rx1.id}});
   const sched1 = await prisma.schedule.create({
     data: {
       itemType: "medication",
@@ -239,6 +240,7 @@ async function main() {
   const rxRace = await prisma.prescription.create({
     data: { medicationId: medRace.id, isActive: true },
   });
+  await prisma.medication.update({where:{id:rxRace.medicationId},data:{currentPrescriptionId:rxRace.id}});
   const schedRace = await prisma.schedule.create({
     data: {
       itemType: "medication",
@@ -372,6 +374,7 @@ async function main() {
   const rxStop = await prisma.prescription.create({
     data: { medicationId: medStop.id, isActive: true },
   });
+  await prisma.medication.update({where:{id:rxStop.medicationId},data:{currentPrescriptionId:rxStop.id}});
   const sKeep = await prisma.schedule.create({
     data: {
       itemType: "medication",

@@ -30,6 +30,8 @@ model User {
 }
 
 model Medication {
+  currentPrescriptionId String? @unique
+  currentPrescription Prescription? @relation("Current", fields: [currentPrescriptionId], references: [id], onDelete: SetNull)
   id                String     @id @default(cuid())
   nameFa            String
   nameEn            String?
@@ -57,6 +59,7 @@ model Medication {
 
 // ثبت فعالیت دارو — a doctor's prescription for a medication (one medication may have many over time)
 model Prescription {
+  currentFor Medication? @relation("Current")
   id           String     @id @default(cuid())
   medicationId String
   medication   Medication @relation(fields: [medicationId], references: [id], onDelete: Cascade)
@@ -93,6 +96,7 @@ model MedicationHistory {
 }
 
 model Schedule {
+  archivedAt DateTime?
   id            String      @id @default(cuid())
   itemType      String      // medication, routine_task, meal, dvt_care
   title         String
@@ -186,6 +190,7 @@ model VitalLog {
 }
 
 model ClinicalNote {
+  pendingDvtStart Boolean @default(false)
   legSide String?
   taskLogId    String?
   timerId      String? @unique

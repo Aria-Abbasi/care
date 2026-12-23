@@ -13,7 +13,7 @@ import {
 } from "@/lib/scheduleForm";
 
 const TIME_REGEX = SCHEDULE_TIME_REGEX;
-const SCHEDULE_CATEGORIES = ["medication", "meal", "vital", "dvt_care", "routine"];
+const SCHEDULE_CATEGORIES = ["medication", "meal", "vital", "dvt_care", "routine", "medical_care", "hygiene_care"];
 const VALID_LEG_SIDES = new Set(["right", "left", "both"]);
 const INTERVAL_UNITS = ["ONCE", "HOURS", "DAYS", "WEEKS"];
 const ITEM_TYPES = ["medication", "vital", "dvt_care", "routine_task", "meal"];
@@ -149,6 +149,7 @@ export async function GET(request: NextRequest) {
     const todayEnd = getTehranTodayEnd();
 
     const schedules = await prisma.schedule.findMany({
+      where:{archivedAt:null,OR:[{medicationId:null},{prescriptionId:null,medication:{prescriptions:{none:{}}}},{prescription:{currentFor:{isNot:null}}}]},
       include: {
         medication: {
           select: {
@@ -494,6 +495,8 @@ export async function POST(request: NextRequest) {
         if (!currentMed) {
           throw new MealTimingError("داروی انتخابی یافت نشد.", 400);
         }
+        if (await tx.prescription.count({where:{medicationId:selfMedicationId}}))
+          throw new MealTimingError("از بخش نسخه دارو استفاده کنید.",409);
         if (!currentMed.isActive) {
           throw new MealTimingError(
             "امکان ثبت یا فعال‌سازی فعالیت برای داروی غیرفعال وجود ندارد. ابتدا وضعیت دارو را به فعال تغییر دهید.",
@@ -572,6 +575,7 @@ export async function POST(request: NextRequest) {
             orderBy: { targetTime: "asc" },
           });
           const stoppedScheduleIds = prevSchedules.map((s) => s.id);
+          await tx.prescription.updateMany({where:{medicationId:discontinuedId,isActive:true},data:{isActive:false,endedAt:new Date(),endedReason:reasonText}});
 
           await tx.schedule.updateMany({
             where: { medicationId: discontinuedId, isActive: true },
@@ -636,6 +640,15 @@ const PATCHABLE_FIELDS = [
   "rulesJson",
   "isActive",
 ];
+
+async function requireCurrent(tx:Prisma.TransactionClient, id:string) {
+  const row = await tx.schedule.findUniqueOrThrow({where:{id},include:{medication:{select:{
+    currentPrescriptionId:true, _count:{select:{prescriptions:true}}
+  }}}});
+  if (row.archivedAt || (row.medication && (row.medication.currentPrescriptionId !== row.prescriptionId ||
+      (!row.prescriptionId && row.medication._count.prescriptions))))
+    throw new MealTimingError("نسخه بایگانی شده است.",409);
+}
 
 /** Shared helper: keep a Prescription's isActive aligned with its schedules. */
 async function syncPrescriptionStatus(
@@ -718,6 +731,7 @@ export async function PATCH(request: NextRequest) {
         const groupId = existingSchedule.groupId!;
         const rows = await tx.schedule.findMany({where:{groupId}});
         if (!rows.some(row => row.id === id)) throw new MealTimingError("گروه تغییر کرده است.", 409);
+        for (const row of rows) await requireCurrent(tx,row.id);
         if (body.isActive) {
           await resolveScheduleTimings(tx, rows, true);
           if (findDuplicateTimingSignature(rows) !== null) throw new MealTimingError("نوبت تکراری است.", 409);
@@ -865,6 +879,7 @@ export async function PATCH(request: NextRequest) {
       data.daysOfWeek =
         typeof body.daysOfWeek === "string" && body.daysOfWeek.trim() ? body.daysOfWeek.trim() : "ALL";
     }
+    if ("medicationId" in body && (body.medicationId || null) !== existingSchedule.medicationId) return badRequest("تغییر داروی فعالیت مجاز نیست.");
     if ("medicationId" in body) {
       data.medicationId = body.medicationId ? String(body.medicationId) : null;
     }
@@ -996,6 +1011,7 @@ export async function PATCH(request: NextRequest) {
       }
 
       const groupSchedules = await prisma.$transaction(async (tx) => {
+        await requireCurrent(tx,id);
         const currentRows = await tx.schedule.findMany({
           where: existingSchedule.groupId ? { groupId: existingSchedule.groupId } : { id },
         });
@@ -1050,7 +1066,8 @@ export async function PATCH(request: NextRequest) {
           }
         }
         if (removedIds.length > 0) {
-          await tx.schedule.deleteMany({ where: { id: { in: removedIds } } });
+          if (existingSchedule.medicationId) await tx.schedule.updateMany({where:{id:{in:removedIds}}, data:{archivedAt:new Date(),isActive:false,groupId:null}});
+          else await tx.schedule.deleteMany({ where: { id: { in: removedIds } } });
         }
         if ("isActive" in data && existingSchedule.prescriptionId) {
           await syncPrescriptionStatus(
@@ -1067,6 +1084,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     const updated = await prisma.$transaction(async (tx) => {
+      await requireCurrent(tx,id);
       if (targetMedId && targetIsActive) {
         const currentMed = await tx.medication.findUnique({ where: { id: targetMedId } });
         if (currentMed && !currentMed.isActive) {
@@ -1134,51 +1152,28 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "شناسه تسک یا گروه الزامی است." }, { status: 400 });
     }
 
-    const targetRows = await prisma.schedule.findMany({
-      where: groupId ? { groupId } : { id: id as string },
-      select: { id: true, prescriptionId: true },
-    });
-
-    if (targetRows.length === 0) {
-      return NextResponse.json(
-        { error: groupId ? "گروه تسک یافت نشد." : "تسک یافت نشد." },
-        { status: 404 }
-      );
-    }
-
-    const affectedPrescriptionIds = Array.from(
-      new Set(
-        targetRows
-          .map((row) => row.prescriptionId)
-          .filter((rxId): rxId is string => Boolean(rxId))
-      )
-    );
-
-    const deletedCount = await prisma.$transaction(async (tx) => {
-      const res = await tx.schedule.deleteMany({
-        where: groupId ? { groupId } : { id: id as string },
-      });
-
-      // Keep Prescription records for historical audit; close any prescription
-      // that no longer has schedules.
-      for (const rxId of affectedPrescriptionIds) {
-        const remaining = await tx.schedule.count({
-          where: { prescriptionId: rxId },
-        });
-        if (remaining === 0) {
-          await tx.prescription.updateMany({
-            where: { id: rxId, isActive: true },
-            data: {
-              isActive: false,
-              endedAt: new Date(),
-              endedReason: "حذف فعالیت از لیست برنامه‌ها",
-            },
-          });
+    const deletedCount = await prisma.$transaction(async tx => {
+      const rows = await tx.schedule.findMany({where:{...(groupId ? {groupId} : {id:id!}),archivedAt:null}});
+      for (const row of rows) {
+        if (!row.medicationId) {
+          await tx.schedule.delete({where:{id:row.id}});
+          continue;
         }
+        await requireCurrent(tx,row.id);
+        await tx.schedule.update({where:{id:row.id},data:{archivedAt:new Date(),isActive:false,groupId:null}});
+        const rx = row.prescriptionId;
+        if (!rx) continue;
+        const remaining = await tx.schedule.count({where:{prescriptionId:rx,archivedAt:null}});
+        if (!remaining) {
+          await tx.medication.updateMany({where:{id:row.medicationId,currentPrescriptionId:rx},data:{currentPrescriptionId:null}});
+          await tx.prescription.updateMany({where:{id:rx,isActive:true},data:{
+            isActive:false,endedAt:new Date(),endedReason:"حذف فعالیت از لیست برنامه‌ها"
+          }});
+        } else await syncPrescriptionStatus(tx,rx,row.medicationId,false);
       }
-
-      return res.count;
+      return rows.length;
     });
+    if (!deletedCount) return NextResponse.json({error:"فعالیت یافت نشد."},{status:404});
 
     if (groupId) {
       return NextResponse.json({ success: true, deleted: deletedCount, groupId });
@@ -1186,6 +1181,7 @@ export async function DELETE(request: NextRequest) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
+    if (error instanceof MealTimingError) return NextResponse.json({error:error.message},{status:error.status});
     console.error("DELETE schedule error:", error);
     return NextResponse.json({ error: "Failed to delete schedule" }, { status: 500 });
   }

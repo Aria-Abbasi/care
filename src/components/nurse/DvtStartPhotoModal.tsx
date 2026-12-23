@@ -93,11 +93,59 @@ export default function DvtStartPhotoModal({
     if (photoPreview) URL.revokeObjectURL(photoPreview);
   }, [photoPreview]);
 
+  const video = useRef<HTMLVideoElement>(null);
+  const [cameraReady,setCameraReady] = useState(false);
+  const generation = useRef(0);
+  useEffect(() => {
+    if (!open || !target || photoPreview || sideBusy) return;
+    let closed = false;
+    let stream:MediaStream | undefined;
+    const unavailable = () => {
+      if (!closed) {
+        setCameraReady(false);
+        setErrorMsg("دوربین در دسترس نیست. از گالری انتخاب کنید.");
+      }
+    };
+    async function connect() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}},audio:false});
+        if (closed || !video.current) return stream.getTracks().forEach(t=>t.stop());
+        stream.getVideoTracks()[0].onended = unavailable;
+        video.current.srcObject = stream;
+        await video.current.play();
+        if (!closed) setCameraReady(true);
+      } catch { unavailable(); }
+    }
+    void connect();
+    return () => {
+      closed = true;
+      setCameraReady(false);
+      stream?.getTracks().forEach(t=>t.stop());
+    };
+  },[open,!!target,photoPreview,sideBusy,legSide]);
+
+  useEffect(()=>()=>{generation.current++;},[open,legSide,target?.scheduleId,target?.templateId]);
   if (!open || !target) return null;
 
-  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  function capture() {
+    const v=video.current;
+    if (!v?.videoWidth || !v.videoHeight || v.readyState<2) return;
+    const canvas=document.createElement("canvas");
+    canvas.width=v.videoWidth;
+    canvas.height=v.videoHeight;
+    const ctx=canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(v,0,0);
+    const key=generation.current;
+    canvas.toBlob(blob=>{
+      if (key===generation.current && blob) void choose(new File([blob],"camera.jpg",{type:"image/jpeg"}));
+    },"image/jpeg",0.9);
+  }
+
+  async function choose(file:File) {
+    const key=++generation.current;
+    setPhotoNoteId(null);
+    setPhotoFile(null);
     setErrorMsg(null);
     if (photoPreview) URL.revokeObjectURL(photoPreview);
     const tempPreview = URL.createObjectURL(file);
@@ -105,33 +153,31 @@ export default function DvtStartPhotoModal({
     setIsCompressing(true);
     try {
       const result = await compressImage(file, { maxWidthOrHeight: 1280, quality: 0.82 });
+      if (key!==generation.current) return;
       setPhotoFile(result.file);
       setCompressionStats({
         original: formatFileSize(result.originalSize),
         compressed: formatFileSize(result.compressedSize),
       });
     } catch {
-      setPhotoFile(file);
+      if (key===generation.current) setPhotoFile(file);
     } finally {
       setIsCompressing(false);
     }
   }
 
-  async function start(emergency: boolean) {
-    if (!target || sideBusy || submitting || isCompressing) return;
-    if (emergency && !noteText.trim()) {
-      setErrorMsg("برای شروع اضطراری، دلیل نداشتن عکس را در یادداشت وارد کنید.");
-      return;
-    }
-    if (emergency && !confirm(`شروع اضطراری مراقبت ${side} بدون ثبت تصویر؟`)) return;
+  async function start() {
+    if (!target || sideBusy || submitting || isCompressing || !photoFile) return;
+    const key=generation.current;
     setSubmitting(true);
     setErrorMsg(null);
     try {
       // Retain an uploaded note on failure so retries never upload a second copy.
       let noteId = photoNoteId;
-      if (!emergency && !noteId) {
+      if (!noteId) {
         if (!photoFile) return;
         const fd = new FormData();
+        fd.append("dvtStart","1");
         fd.append("category", "dvt_leg");
         fd.append("noteText", `تصویر ${side} پیش از شروع مراقبت DVT
 ${noteText.trim()}`.trim());
@@ -144,6 +190,7 @@ ${noteText.trim()}`.trim());
           setErrorMsg(data.error || "ثبت تصویر انجام نشد.");
           return;
         }
+        if (key!==generation.current) return;
         noteId = data.note.id;
         setPhotoNoteId(noteId);
       }
@@ -152,8 +199,7 @@ ${noteText.trim()}`.trim());
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...target, action: "START", legSide,
-          photoNoteId: emergency ? undefined : noteId,
-          emergencyReason: emergency ? noteText.trim() : undefined,
+          photoNoteId: noteId,
         }),
       });
       if (!res.ok) {
@@ -225,8 +271,8 @@ ${noteText.trim()}`.trim());
           <fieldset disabled={submitting || isCompressing || !!photoPreview} className="mb-3 flex gap-2 text-xs font-bold">
             <legend className="mb-2 text-slate-700 dark:text-slate-300">سمت پا را پیش از ثبت عکس مشخص کنید</legend>
             {(["right", "left"] as const).map(value => (
-              <button key={value} type="button" aria-pressed={legSide === value} disabled={value === "left" ? leftBusy : rightBusy}
-                onClick={() => setLegSide(value)}
+              <button key={value} type="button" aria-pressed={legSide === value} disabled={submitting || isCompressing || (value === "left" ? leftBusy : rightBusy)}
+                onClick={() => { if (legSide !== value) {setPhotoFile(null);setPhotoNoteId(null);setPhotoPreview(null);setLegSide(value);} }}
                 className={`flex-1 rounded-xl min-h-11 border transition ${legSide === value ? "bg-teal-700 border-teal-700 text-white shadow-xs" : "border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300"}`}>
                 {value === "left" ? "پای چپ" : "پای راست"}{(value === "left" ? leftBusy : rightBusy) && " · فعال"}
               </button>
@@ -240,12 +286,16 @@ ${noteText.trim()}`.trim());
           </span>
         </div>
 
+        {!photoPreview && <>
+          <video ref={video} muted playsInline className={cameraReady?"w-full max-h-52 rounded-xl":"hidden"}/>
+          {cameraReady && <button type="button" className="w-full py-3 font-bold" onClick={capture}>گرفتن عکس {side}</button>}
+        </>}
         <input
           type="file"
           accept="image/*"
           ref={fileInputRef}
           className="hidden"
-          onChange={handleFileSelect}
+          onChange={e=>{const file=e.target.files?.[0]; if(file) void choose(file);}}
         />
 
         <div className="mb-3.5">
@@ -293,7 +343,7 @@ ${noteText.trim()}`.trim());
               className="w-full py-7 border-2 border-dashed border-teal-300 dark:border-teal-700/70 bg-teal-50/40 dark:bg-teal-950/30 rounded-2xl flex flex-col items-center justify-center text-teal-800 dark:text-teal-300 hover:bg-teal-100/70 dark:hover:bg-teal-950/50 transition active:scale-98 gap-1.5"
             >
               <Camera className="w-9 h-9" />
-              <span className="text-xs font-black">گرفتن عکس {side} با دوربین / انتخاب تصویر</span>
+              <span className="text-xs font-black">انتخاب تصویر از گالری</span>
               <span className="text-[10px] font-semibold text-teal-700/80 dark:text-teal-400/80">
                 دسته تصویر به‌صورت خودکار روی «عکس پا / DVT» ثبت می‌شود
               </span>
@@ -303,7 +353,7 @@ ${noteText.trim()}`.trim());
 
         <div className="mb-4">
           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-            یادداشت وضعیت پا (برای شروع اضطراری، دلیل الزامی است)
+            یادداشت وضعیت پا
           </label>
           <textarea
             rows={2}
@@ -328,22 +378,14 @@ ${noteText.trim()}`.trim());
           <button
             type="button"
             disabled={sideBusy || !photoFile || isCompressing || submitting}
-            onClick={() => start(false)}
+            onClick={() => start()}
             className="w-full py-3.5 rounded-2xl bg-teal-600 hover:bg-teal-700 disabled:opacity-45 text-white font-black text-xs shadow-lg shadow-teal-600/30 active:scale-95 transition flex items-center justify-center gap-2"
           >
             <Play className="w-4 h-4 fill-current" />
             <span>{submitting ? "در حال ثبت عکس و شروع..." : photoNoteId ? "تلاش مجدد برای شروع با عکس ثبت‌شده" : "ثبت عکس و شروع تایمر DVT"}</span>
           </button>
 
-          <button
-            type="button"
-            disabled={sideBusy || submitting || isCompressing || !!photoPreview}
-            onClick={() => start(true)}
-            className="w-full py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-300 font-bold text-[11px] transition flex items-center justify-center gap-1.5"
-          >
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            <span>شروع بدون عکس (اضطراری)</span>
-          </button>
+
         </div>
       </div>
     </div>

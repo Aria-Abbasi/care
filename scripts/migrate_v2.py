@@ -5,11 +5,11 @@ import sqlite3
 import tempfile
 
 COLUMNS = {
-    "Schedule": {"groupId": "TEXT", "legSide": "TEXT"},
+    "Schedule": {"archivedAt": "DATETIME", "groupId": "TEXT", "legSide": "TEXT"},
     "AdhocSuggestion": {"defaultNotes": "TEXT", "mealRelation": "TEXT",
                         "requiresNote": "BOOLEAN NOT NULL DEFAULT false", "medicationId": "TEXT",
                         "isActive": "BOOLEAN NOT NULL DEFAULT true", "vitalType": "TEXT", "legSide": "TEXT"},
-    "ClinicalNote": {"legSide": "TEXT", "timerId": "TEXT", "taskLogId": "TEXT",
+    "ClinicalNote": {"pendingDvtStart": "BOOLEAN NOT NULL DEFAULT false", "legSide": "TEXT", "timerId": "TEXT", "taskLogId": "TEXT",
                      "deletedAt": "DATETIME", "deletedById": "TEXT", "deleteReason": "TEXT"},
     "ActiveTimer": {"occurrenceTime": "TEXT", "legSide": "TEXT", "occurrenceKey": "TEXT", "photoNoteId": "TEXT",
                     "templateId": "TEXT", "emergencyReason": "TEXT"},
@@ -24,6 +24,34 @@ TIMER_EVENT_COLUMNS = {
     "cancelReason": "TEXT",
     "notes": "TEXT",
 }
+
+
+def current_versions(db):
+    if any(row[1] == "currentPrescriptionId" for row in db.execute("pragma table_info(Medication)")):
+        return  # NULL is authoritative after cutover, including after deletion.
+    assignments = []
+    ambiguous = deleted = empty = 0
+    for mid, active in db.execute("SELECT id,isActive FROM Medication"):
+        rows = db.execute("""SELECT id,createdAt,isActive,endedReason FROM Prescription
+                             WHERE medicationId=? ORDER BY createdAt DESC,id DESC""", (mid,)).fetchall()
+        if not rows:
+            empty += 1
+            continue
+        rid, stamp, live, reason = rows[0]
+        if ((len(rows)>1 and rows[1][1] == stamp) or any(r[2] for r in rows[1:])
+                or (live and not active) or db.execute("""SELECT 1 FROM Schedule WHERE medicationId=?
+                AND isActive AND (prescriptionId IS NOT ? OR NOT ?)""", (mid,rid,live)).fetchone()):
+            ambiguous += 1
+        elif reason == "حذف فعالیت از لیست برنامه‌ها":
+            deleted += 1
+        else:
+            assignments.append((rid, mid))
+    print(f"Prescription audit: current={len(assignments)} deleted={deleted} unversioned={empty} ambiguous={ambiguous}")
+    if ambiguous:
+        raise RuntimeError("Ambiguous prescription history requires review before cutover")
+    db.execute("ALTER TABLE Medication ADD COLUMN currentPrescriptionId TEXT REFERENCES Prescription(id) ON DELETE SET NULL ON UPDATE CASCADE")
+    db.execute("CREATE UNIQUE INDEX Medication_currentPrescriptionId_key ON Medication(currentPrescriptionId)")
+    db.executemany("UPDATE Medication SET currentPrescriptionId=? WHERE id=?", assignments)
 
 
 def migrate(path, backup_dir=None):
@@ -48,6 +76,7 @@ def migrate(path, backup_dir=None):
             for name, sql_type in columns.items():
                 if name not in existing:
                     db.execute(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {sql_type}')
+        current_versions(db)
         db.execute("""CREATE TABLE IF NOT EXISTS "TimerEvent" (
             "id" TEXT NOT NULL PRIMARY KEY, "timerId" TEXT NOT NULL, "action" TEXT NOT NULL,
             "actorId" TEXT NOT NULL, "starterId" TEXT, "startedAt" DATETIME NOT NULL,

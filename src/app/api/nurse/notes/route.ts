@@ -150,6 +150,7 @@ export async function POST(request: NextRequest) {
           nurseId: user.id,
           category,
           legSide,
+          pendingDvtStart: category === "dvt_leg" && !!photoUrl && !markDone && formData.get("dvtStart") === "1",
           taskLogId: taskLog?.id ?? null,
           noteText: noteText || (photoUrl ? "ثبت تصویر" : ""),
           photoUrl,

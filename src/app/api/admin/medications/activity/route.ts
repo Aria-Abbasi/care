@@ -1,4 +1,4 @@
-import { assertMedicationTimings } from "@/lib/mealEngine";
+import type { Prisma } from "@prisma/client";
 import { resolveScheduleTimings, MealTimingError } from "@/lib/mealEngine";
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const medicationId = searchParams.get("medicationId");
 
-    const where: any = {};
+    const where: Prisma.PrescriptionWhereInput = searchParams.get("archive")==="1" ? {currentFor:null} : {currentFor:{isNot:null}};
     if (medicationId) {
       where.medicationId = medicationId;
     }
@@ -92,7 +92,7 @@ export async function POST(request: NextRequest) {
       notes, // توضیحات نسخه / نکات بالینی
       schedules = [],
       blocks,
-      replacePreviousPrescription = true,
+
       discontinueMedIds = [],
       discontinueReason,
     } = body;
@@ -138,14 +138,10 @@ export async function POST(request: NextRequest) {
       await resolveScheduleTimings(tx, scheduleItems, true);
       if (findDuplicateTimingSignature(scheduleItems) !== null)
         throw new MealTimingError("دو نوبت با زمان و الگوی تکرار یکسان مجاز نیست.");
-      if (!replacePreviousPrescription && scheduleItems.length) {
-        await assertMedicationTimings(tx, medicationId, scheduleItems.map(s => ({
-          ...s, startDate: s.startDateValue, endDate: s.endDateValue,
-        })));
-      }
-      // 1. If replacing previous prescription of THIS medication:
-      // Deactivate previous active prescriptions and ALL active schedules of this medication
-      if (replacePreviousPrescription) {
+      if (body.replacePreviousPrescription === false && medication.currentPrescriptionId)
+        throw new MealTimingError("برای ثبت نسخه جدید جایگزینی نسخه جاری را تأیید کنید.",409);
+      // A new version always supersedes its predecessor.
+      {
         const activeRxList = await tx.prescription.findMany({
           where: { medicationId, isActive: true },
           select: { id: true },
@@ -160,19 +156,6 @@ export async function POST(request: NextRequest) {
               endedAt: rxDate,
               endedReason: "جایگزینی با نسخه جدید",
             },
-          });
-        }
-
-        // Attach any legacy active schedules without a prescriptionId to the
-        // replaced prescription so they archive cleanly and never leak into /schedules.
-        if (activeRxList.length > 0) {
-          await tx.schedule.updateMany({
-            where: {
-              medicationId,
-              isActive: true,
-              prescriptionId: null,
-            },
-            data: { prescriptionId: activeRxList[0].id },
           });
         }
 
@@ -198,6 +181,8 @@ export async function POST(request: NextRequest) {
           createdBy: user.fullName || "سرپرست پرونده",
         },
       });
+
+      await tx.medication.update({where:{id:medicationId},data:{currentPrescriptionId:prescription.id}});
 
       // 3. Create active schedules for this prescription
       const createdSchedules: any[] = [];
@@ -251,7 +236,7 @@ export async function POST(request: NextRequest) {
         nameFa: formatMedName(medication),
         doctorName: docName,
         prescribedAt: rxDate,
-        replacedPrevious: Boolean(replacePreviousPrescription),
+        replacedPrevious: true,
         schedules: createdSchedules,
         notes: notesText,
       });
@@ -340,10 +325,14 @@ export async function PUT(request: NextRequest) {
       if (!medication.isActive) throw new MealTimingError("برای ثبت نسخه ابتدا دارو را فعال کنید.");
       if (!Array.isArray(discontinueMedIds) || discontinueMedIds.some(id => typeof id !== "string" || id === medication.id))
         throw new MealTimingError("داروی جاری را نمی‌توان با خودش جایگزین کرد.");
+      if (body.prescriptionId && body.prescriptionId !== medication.currentPrescriptionId)
+        throw new MealTimingError("نسخه بایگانی شده است.",409);
       const existingActive = await tx.schedule.findMany({
         where: { medicationId, isActive: true },
-        select: { id: true, groupId: true, title: true, rulesJson: true },
+        select: { id: true, groupId: true, title: true, rulesJson: true, prescriptionId:true },
       });
+      if (existingActive.some(s=>s.prescriptionId !== medication.currentPrescriptionId))
+        throw new MealTimingError("نسخه جاری تغییر کرده است.",409);
       const existingById = new Map(existingActive.map((s) => [s.id, s]));
 
       await resolveScheduleTimings(tx, scheduleItems, true);
@@ -381,8 +370,7 @@ export async function PUT(request: NextRequest) {
       // Update active prescription metadata in place, or create one if none is active
       // and schedules/notes/doctor are being saved.
       let activeRx = await tx.prescription.findFirst({
-        where: { medicationId, isActive: true },
-        orderBy: { prescribedAt: "desc" },
+        where: { medicationId, isActive:true, currentFor:{is:{id:medicationId}} },
       });
 
       if (activeRx) {
@@ -416,6 +404,8 @@ export async function PUT(request: NextRequest) {
         });
       }
 
+      if (activeRx && activeRx.id !== medication.currentPrescriptionId)
+        await tx.medication.update({where:{id:medicationId},data:{currentPrescriptionId:activeRx.id}});
       const targetPrescriptionId = activeRx?.id ?? null;
       const cleanTopLevelTitle =
         typeof title === "string" && title.trim() ? title.trim() : null;
@@ -715,4 +705,37 @@ async function discontinueOtherMedications(
       },
     });
   }
+}
+
+// Delete the current version from use without detaching historical schedules or logs.
+export async function DELETE(request: NextRequest) {
+  const user = await getUserFromRequest(request);
+  if (user?.role !== "ADMIN") return NextResponse.json({error:"Unauthorized"},{status:user?403:401});
+  const id = request.nextUrl.searchParams.get("id");
+  if (!id) return NextResponse.json({error:"شناسه نسخه الزامی است."},{status:400});
+  const removed = await prisma.$transaction(async tx => {
+    const med = await tx.medication.findUnique({where:{currentPrescriptionId:id}});
+    if (!med) return false;
+    const changed = await tx.medication.updateMany({
+      where:{id:med.id,currentPrescriptionId:id}, data:{currentPrescriptionId:null},
+    });
+    if (!changed.count) return false;
+    const reason = "حذف نسخه جاری";
+    const now = new Date();
+    await tx.schedule.updateMany({
+      where:{medicationId:med.id,prescriptionId:id,archivedAt:null},
+      data:{archivedAt:now,isActive:false},
+    });
+    await tx.prescription.updateMany({
+      where:{id,medicationId:med.id,isActive:true},
+      data:{isActive:false,endedAt:now,endedReason:reason},
+    });
+    await tx.medicationHistory.create({data:{
+      medicationId:med.id,medicationName:formatMedName(med),actionType:"SCHEDULE_CHANGED",
+      description:reason,performedBy:user.fullName,detailsJson:JSON.stringify({prescriptionId:id}),
+    }});
+    return true;
+  });
+  return removed ? NextResponse.json({success:true}) :
+    NextResponse.json({error:"نسخه جاری تغییر کرده است."},{status:409});
 }

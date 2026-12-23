@@ -216,6 +216,17 @@ async function main(){
   assert(big.total >= 5000 && big.rows.length === performancePageSize);
   assert(elapsedMs < 3000, `High-volume performance query too slow: ${elapsedMs}ms`);
 
+  await prisma.vitalLog.create({data:{nurseId,type:"blood_sugar",valueNum:0,recordedAt:new Date("2024-01-01T21:00:00Z")}});
+  const points=(await read("range=all"+pair)).readings;
+  assert.deepEqual(points[0].values,[0]);
+  assert(points.every((r,i)=>!i||r.at>=points[i-1].at));
+  assert(points.some(r=>r.kind==="blood_pressure"&&r.values.join("/")==="120/80"));
+  for (const category of ["بهداشتی","medical_care"]) {
+    const a=await prisma.adhocSuggestion.create({data:{category,title:"same-"+category}});
+    await prisma.taskLog.create({data:{nurseId,templateId:a.id,taskTitle:"same"}});
+  }
+  const categories=await read("range=all&kind=medical_care&kind=hygiene_care");
+  assert.deepEqual(categories.rows.map(r=>r.kind).sort(),["hygiene_care","medical_care"]);
   console.log(`Performance report, filters, role restrictions, linked records, purchases, Tehran dates, pagination and 5k-row query (${elapsedMs}ms) passed`);
 }
 main().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>prisma.$disconnect());

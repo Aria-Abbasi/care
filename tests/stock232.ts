@@ -24,6 +24,7 @@ async function main() {
   const medication = await prisma.medication.create({ data: { nameFa: "داروی آزمایش", stockCount: 2 } });
   const medicationId = medication.id;
   const prescription = await prisma.prescription.create({ data: { medicationId } });
+  await prisma.medication.update({where:{id:prescription.medicationId},data:{currentPrescriptionId:prescription.id}});
   const taskTitle = "آزمایش ثبت نوبت";
   const schedule = await prisma.schedule.create({ data: {
     itemType: "medication", title: taskTitle, targetTime: "08:15", category: "medication",

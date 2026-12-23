@@ -1,3 +1,4 @@
+import { uploadDvt } from "./uploadDvt";
 // Isolated V2.0.1 regression tests: duration formatter, dual-leg schedules, ad-hoc DVT classification,
 // starter/finisher permissions, VIEWER server-side guards, dvt_measurement, and recovery script idempotency.
 import assert from "node:assert/strict";
@@ -90,7 +91,7 @@ async function main() {
 
   // Complete right leg only -> left leg must stay PENDING!
   const rStart = await (await postTimer(authReq("/api/nurse/dvt-timer", nurse1.token, "POST", {
-    action: "START", scheduleId: bothSched.id, occurrenceTime: "10:00", legSide: "right", emergencyReason: "تست راست",
+    action: "START", scheduleId: bothSched.id, occurrenceTime: "10:00", legSide: "right", photoNoteId: (await uploadDvt(nurse1.token,"right")).id,
   }))).json();
   eq(rStart.active, true, "right slot started");
   const rStop = await (await postTimer(authReq("/api/nurse/dvt-timer", nurse2.token, "POST", {
@@ -105,7 +106,7 @@ async function main() {
 
   // Complete left leg -> both slots completed independently
   const lStart = await (await postTimer(authReq("/api/nurse/dvt-timer", nurse1.token, "POST", {
-    action: "START", scheduleId: bothSched.id, occurrenceTime: "10:00", legSide: "left", emergencyReason: "تست چپ",
+    action: "START", scheduleId: bothSched.id, occurrenceTime: "10:00", legSide: "left", photoNoteId: (await uploadDvt(nurse1.token,"left")).id,
   }))).json();
   const lStop = await (await postTimer(authReq("/api/nurse/dvt-timer", nurse1.token, "POST", {
     action: "STOP", timerId: lStart.timer.id,
@@ -133,7 +134,7 @@ async function main() {
 
   // 6. Ad-hoc DVT unusedLog with custom Persian title (no "DVT" substring) still gets vitalType="dvt_timer"
   const adhocStart = await (await postTimer(authReq("/api/nurse/dvt-timer", nurse1.token, "POST", {
-    action: "START", taskTitle: "پای چپ جوارب تد", legSide: "left", emergencyReason: "تست موردی",
+    action: "START", taskTitle: "پای چپ جوارب تد", legSide: "left", photoNoteId: (await uploadDvt(nurse1.token,"left")).id,
   }))).json();
   const adhocStop = await (await postTimer(authReq("/api/nurse/dvt-timer", nurse1.token, "POST", {
     action: "STOP", timerId: adhocStart.timer.id,
@@ -145,9 +146,7 @@ async function main() {
   eq(adhocCard?.legSide, "left", "ad-hoc custom-title DVT preserves legSide");
 
   // 7. Controlled historical recovery script (dry-run, apply, idempotency, discrepancy check)
-  const photo = await prisma.clinicalNote.create({
-    data: { nurseId: nurse1.id, category: "dvt_leg", noteText: "عکس تست بازیابی", photoUrl: "/api/photos/test_rec.jpg", legSide: "right" },
-  });
+  const photo = await uploadDvt(nurse1.token);
   const recTimerStart = await (await postTimer(authReq("/api/nurse/dvt-timer", nurse1.token, "POST", {
     action: "START", taskTitle: "پای راست بالا", legSide: "right", photoNoteId: photo.id,
   }))).json();

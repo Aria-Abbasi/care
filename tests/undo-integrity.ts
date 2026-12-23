@@ -1,3 +1,4 @@
+import { uploadDvt } from "./uploadDvt";
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
 import { NextRequest } from "next/server";
@@ -148,6 +149,7 @@ async function main() {
   const medB1 = await prisma.medication.create({ data: { nameFa: "داروی اصلی", stockCount: 20 } });
   const medB2 = await prisma.medication.create({ data: { nameFa: "داروی جدید", stockCount: 50 } });
   const rxB = await prisma.prescription.create({ data: { medicationId: medB1.id } });
+  await prisma.medication.update({where:{id:rxB.medicationId},data:{currentPrescriptionId:rxB.id}});
   const schedB = await prisma.schedule.create({
     data: { itemType: "medication", title: "داروی اصلی", targetTime: "08:00", category: "medication", medicationId: medB1.id, prescriptionId: rxB.id },
   });
@@ -225,9 +227,7 @@ async function main() {
   assert.ok(await prisma.vitalLog.findUnique({ where: { id: keepWater.vital.id } }));
 
   // ==================== F. DVT Undo vs Cancel vs Standalone Photo ====================
-  const photo1 = await prisma.clinicalNote.create({
-    data: { nurseId: nurseA.user.id, category: "dvt_leg", legSide: "left", noteText: "عکس قبل شروع", photoUrl: "/api/photos/u1.jpg" },
-  });
+  const photo1 = await uploadDvt(nurseA.token,"left");
   const start1 = await (await timerAction(req(nurseA.token, "POST", {
     action: "START", legSide: "left", photoNoteId: photo1.id, taskTitle: "DVT پای چپ",
   }))).json();
@@ -251,9 +251,7 @@ async function main() {
   assert.equal(keptPhoto1.timerId, start1.timer.id);
 
   // Cancel a second session (distinct from UNDONE)
-  const photo2 = await prisma.clinicalNote.create({
-    data: { nurseId: nurseA.user.id, category: "dvt_leg", legSide: "right", noteText: "عکس پای راست", photoUrl: "/api/photos/u2.jpg" },
-  });
+  const photo2 = await uploadDvt(nurseA.token);
   const start2 = await (await timerAction(req(nurseA.token, "POST", {
     action: "START", legSide: "right", photoNoteId: photo2.id, taskTitle: "DVT پای راست",
   }))).json();

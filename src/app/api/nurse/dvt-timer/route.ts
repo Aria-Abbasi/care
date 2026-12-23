@@ -1,3 +1,5 @@
+import sharp from "sharp";
+import {readImage} from "@/lib/clinicalImages";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma, type ActiveTimer } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
@@ -45,8 +47,8 @@ function event(timer: ActiveTimer, actorId: string, action: "START" | "STOP" | "
 
 async function start(body: Record<string, unknown>, user: AuthUser) {
   const photoNoteId = field(body.photoNoteId);
-  const emergencyReason = field(body.emergencyReason, 500);
-  if (!!photoNoteId === !!emergencyReason) throw new TimerError("عکس پا یا دلیل شروع اضطراری را ثبت کنید");
+  if (!photoNoteId || body.emergencyReason != null) throw new TimerError("ثبت تصویر پا الزامی است");
+  const emergencyReason = null;
   const legSide = body.legSide;
   if (legSide !== "right" && legSide !== "left") throw new TimerError("سمت پا نامعتبر است");
   const scheduleId = field(body.scheduleId);
@@ -106,22 +108,25 @@ async function start(body: Record<string, unknown>, user: AuthUser) {
       throw new TimerError("تایمر این فعالیت در حال اجراست", 409);
     }
 
+    const timerId = crypto.randomUUID();
+    const claimed = await tx.clinicalNote.updateMany({
+      where: {
+        id: photoNoteId, category: "dvt_leg", nurseId: user.id, photoUrl: { not: null },
+        deletedAt: null, timerId: null, taskLogId: null, legSide, pendingDvtStart:true, createdAt:{gte:new Date(now.getTime()-15*60_000),lte:now},
+      },
+      data: { timerId, legSide, pendingDvtStart:false },
+    });
+    if (!claimed.count) throw new TimerError("تصویر در دسترس نیست یا قبلاً استفاده شده است", 409);
+    const photoUrl = (await tx.clinicalNote.findUniqueOrThrow({ where: { id: photoNoteId } })).photoUrl;
+    const filename = photoUrl?.match(/^\/api\/photos\/([^/]+)$/)?.[1];
+    const bytes = filename && await readImage(filename,false);
+    if (!bytes || !await sharp(bytes,{limitInputPixels:25_000_000,failOn:"warning"})
+      .resize(1,1).toBuffer().catch(()=>null))
+      throw new TimerError("تصویر معتبر نیست. دوباره عکس بگیرید.",409);
     const row = await tx.activeTimer.create({ data: {
-      timerType: "dvt_care", nurseId: user.id, startTime: now, occurrenceKey,
+      id:timerId, timerType:"dvt_care", nurseId:user.id, startTime:new Date(), occurrenceKey,
       scheduleId, templateId, taskTitle, occurrenceTime, legSide, photoNoteId, emergencyReason,
     } });
-    let photoUrl = null;
-    if (photoNoteId) {
-      const claimed = await tx.clinicalNote.updateMany({
-        where: {
-          id: photoNoteId, category: "dvt_leg", nurseId: user.id, photoUrl: { not: null },
-          deletedAt: null, timerId: null, taskLogId: null, OR: [{ legSide }, { legSide: null }],
-        },
-        data: { timerId: row.id, legSide },
-      });
-      if (!claimed.count) throw new TimerError("تصویر در دسترس نیست یا قبلاً استفاده شده است", 409);
-      photoUrl = (await tx.clinicalNote.findUniqueOrThrow({ where: { id: photoNoteId } })).photoUrl;
-    }
     await tx.timerEvent.create({ data: event(row, user.id, "START") });
     await tx.dvtSession.create({
       data: {

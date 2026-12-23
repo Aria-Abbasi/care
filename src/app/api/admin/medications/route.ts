@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
     const medications = await prisma.medication.findMany({
       include: {
         schedules: {
-          where: { isActive: true },
+          where: { isActive: true, archivedAt:null },
           select: {
             id: true,
             groupId: true,
@@ -108,7 +108,12 @@ export async function GET(request: NextRequest) {
       return na - nb;
     });
 
-    return NextResponse.json({ medications, ...page });
+    return NextResponse.json({ medications: medications.map(m => ({
+      ...m,
+      schedules: m.schedules.filter(s => s.prescriptionId === m.currentPrescriptionId && (s.prescriptionId || !m.prescriptions.length)),
+      prescriptions: m.prescriptions.filter(r => r.id === m.currentPrescriptionId),
+      archivedPrescriptions: m.prescriptions.filter(r => r.id !== m.currentPrescriptionId),
+    })), ...page });
   } catch (error) {
     console.error("Medications error:", error);
     return NextResponse.json({ error: "Failed to fetch medications" }, { status: 500 });
@@ -511,7 +516,7 @@ export async function PUT(request: NextRequest) {
         const oldTitle = formatMedName(existing);
         const newTitle = formatMedName(med);
         await tx.schedule.updateMany({
-          where: { medicationId: id, title: { in: [oldTitle, existing.nameFa] } },
+          where: { medicationId: id, isActive:true, archivedAt:null, title: { in: [oldTitle, existing.nameFa] } },
           data: { title: newTitle },
         });
       }
@@ -559,7 +564,7 @@ export async function DELETE(request: NextRequest) {
       const stopped = await tx.medication.updateMany({
         where: { id, isActive: true },
         data: {
-          isActive: false,
+          isActive: false, currentPrescriptionId:null,
           discontinuedAt: stopDate,
           discontinuedReason: reason,
           discontinuedBy: user.fullName,

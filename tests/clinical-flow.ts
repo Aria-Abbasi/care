@@ -23,8 +23,22 @@ async function run() {
   const bytes=await sharp({create:{width:8,height:8,channels:3,background:"blue"}}).png().toBuffer();
   const photo=new FormData();
   photo.append("legSide","left");
+  photo.append("dvtStart","1");
   photo.append("category","dvt_leg");
   photo.append("photo",new Blob([new Uint8Array(bytes)],{type:"image/png"}),"test.png");
+  for (const request of [{action:"START",legSide:"left"},{action:"START",legSide:"left",emergencyReason:"test"}])
+    assert.equal((await timer(req(viewer.token,request))).status,400);
+  const invalid=new FormData();
+  invalid.set("category","dvt_leg");
+  invalid.set("dvtStart","1");
+  invalid.set("photo",new Blob(["truncated"],{type:"image/png"}),"bad.png");
+  assert.equal((await upload(req(viewer.token,invalid))).status,400);
+  const broken=await prisma.clinicalNote.create({data:{category:"dvt_leg",pendingDvtStart:true,
+    legSide:"left",nurseId:viewer.user.id,photoUrl:"/api/photos/missing.jpg",noteText:"test"}});
+  assert.equal((await timer(req(viewer.token,{action:"START",legSide:"left",photoNoteId:broken.id}))).status,409);
+  assert.equal(await prisma.activeTimer.count(),0);
+  assert.equal(await prisma.dvtSession.count(),0);
+  assert.equal((await prisma.clinicalNote.findUniqueOrThrow({where:{id:broken.id}})).timerId,null);
   const res=await upload(req(viewer.token,photo));
   assert.equal(res.status,200);
   const {note}=await res.json();

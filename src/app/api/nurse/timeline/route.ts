@@ -24,11 +24,15 @@ export async function GET(request: NextRequest) {
 
     // Fetch active schedules
     const schedules = (await prisma.schedule.findMany({
-      where: { isActive: true },
+      where: { isActive:true, archivedAt:null, OR:[
+        {medicationId:null,prescriptionId:null},
+        {prescriptionId:null,medication:{prescriptions:{none:{}}}},
+        {prescription:{currentFor:{isNot:null},isActive:true}},
+      ] },
       include: {
         medication: {
           select: {
-            id: true, isActive: true, boxNumber: true,
+            id: true, currentPrescriptionId:true, isActive: true, boxNumber: true,
             instructions: true,
             timeConstraints: true,
             stockCount: true,
@@ -43,7 +47,7 @@ export async function GET(request: NextRequest) {
         },
       },
       orderBy: { targetTime: "asc" },
-    })).filter(s => (!s.medicationId || s.medication?.isActive) && (!s.prescription || (s.prescription.isActive && s.prescription.medicationId === s.medicationId)));
+    })).filter(s => (!s.medicationId || (s.medication?.isActive && s.medication.currentPrescriptionId===s.prescriptionId)) && (!s.prescription || (s.prescription.isActive && s.prescription.medicationId === s.medicationId)));
 
     // Fetch meal reference slots for dynamic meal-relative timings
     const mealSlots = await prisma.mealTimeSlot.findMany({

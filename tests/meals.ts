@@ -1,3 +1,4 @@
+import { uploadDvt } from "./uploadDvt";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import { prisma } from "../src/lib/prisma";
@@ -75,7 +76,7 @@ async function run() {
   const pendingRow=(await pendingRes.json()).schedules[0];
   const dvtRes=await create("مراقبت پا",[mealBlocks[0]],{category:"dvt_care",itemType:"dvt_care",vitalType:"dvt_care",legSide:"both"});
   const dvtRow=(await dvtRes.json()).schedules[0];
-  const startTimer=()=>timer(request("POST","",{action:"START",scheduleId:dvtRow.id,taskTitle:dvtRow.title,occurrenceTime:"13:15",legSide:"right",emergencyReason:"تست"}));
+  const startTimer=async()=>timer(request("POST","",{action:"START",scheduleId:dvtRow.id,taskTitle:dvtRow.title,occurrenceTime:"13:15",legSide:"right",photoNoteId:(await uploadDvt(token)).id}));
   assert.equal((await startTimer()).status,200);
   const beforeTimer=await prisma.activeTimer.findFirstOrThrow();
   assert.equal((await PUT(request("PUT","",{id:lunch.id,defaultTime:"12:00"}))).status,200);

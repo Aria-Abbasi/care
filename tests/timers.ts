@@ -1,3 +1,4 @@
+import { uploadDvt } from "./uploadDvt";
 import { PUT as edit } from "../src/app/api/nurse/tasks/edit-log/route";
 import { POST as undo } from "../src/app/api/nurse/tasks/undo/route";
 // Run only against a disposable SQLite database provisioned by the test runner.
@@ -37,12 +38,12 @@ async function main() {
   };
   eq((await get("")).status, 401, "GET anonymous");
   await post("", {}, 401);
-  const start = { action: "START", legSide: "right", emergencyReason: "test", taskTitle: suffix };
+  const start = { action: "START", legSide: "right", photoNoteId: "missing", taskTitle: suffix };
   for (const invalid of [
     null, [], { action: "DELETE" }, { action: "CANCEL" }, { action: "STOP" }, { action: "START" },
     { ...start, legSide: undefined }, { ...start, legSide: "both" }, { ...start, taskTitle: 3 }, { ...start, taskTitle: "a".repeat(201) },
     { ...start, emergencyReason: " " }, { ...start, emergencyReason: "a".repeat(501) },
-    { ...start, photoNoteId: "x" }, { ...start, occurrenceTime: "24:00" }, { ...start, occurrenceTime: "00:60" },
+    { ...start, photoNoteId: null }, { ...start, photoNoteId: null, emergencyReason:"test" }, { ...start, occurrenceTime: "24:00" }, { ...start, occurrenceTime: "00:60" },
     { ...start, scheduleId: suffix }, { ...start, scheduleId: suffix, templateId: suffix, occurrenceTime: "20:01" },
   ]) await post(a.token, invalid, 400);
   await post(a.token, { ...start, scheduleId: suffix, occurrenceTime: "23:59" }, 404);
@@ -50,7 +51,7 @@ async function main() {
   await post(a.token, { action: "STOP", timerId: suffix }, 409);
   const note = async (category = "dvt_leg", deletedAt: Date | null = null, photoUrl: string | null = "/uploads/example.jpg") =>
     prisma.clinicalNote.create({ data: { nurseId: a.id, noteText: suffix, category, deletedAt, photoUrl } });
-  const photo = await note();
+  const photo = await uploadDvt(a.token);
   const withPhoto = { action: "START", legSide: "right", taskTitle: suffix, photoNoteId: photo.id };
   await post(b.token, withPhoto, 409);
   for (const bad of [await note("pain"), await note("dvt_leg", new Date()), await note("dvt_leg", null, null)]) {
@@ -65,7 +66,7 @@ async function main() {
   eq(right.photoUrl, photo.photoUrl, "photo preview");
   await post(c.token, start, 409);
   await post(a.token, { ...withPhoto, legSide: "left" }, 409);
-  const left = (await post(a.token, { ...start, legSide: "left" }, 200)).timer;
+  const left = (await post(a.token, { ...start, legSide: "left", photoNoteId:(await uploadDvt(a.token,"left")).id }, 200)).timer;
   const visible = async (token: string) => (await (await get(token)).json()).timers.filter((t: {taskTitle:string}) => t.taskTitle === suffix);
   for (const person of [a, b, c]) {
     const shared = await visible(person.token);
@@ -127,7 +128,7 @@ async function main() {
     itemType: "vital", category: "vital", vitalType: "dvt_care", title: suffix, targetTime: "00:00",
     intervalUnit: "HOURS", intervalValue: 1,
   } });
-  const scheduled = { ...start, scheduleId: schedule.id, occurrenceTime: "00:00" };
+  const scheduled = { ...start, photoNoteId:(await uploadDvt(a.token)).id, scheduleId: schedule.id, occurrenceTime: "00:00" };
   const starts = await Promise.all([a, b].map(person => POST(new NextRequest(endpoint, {
     method: "POST", headers: { Authorization: "Bearer " + person.token }, body: JSON.stringify(scheduled),
   }))));
@@ -136,7 +137,7 @@ async function main() {
   await post(c.token, { ...scheduled, taskTitle: "new" }, 409);
   await post(a.token, { ...scheduled, occurrenceTime:"01:00" },409);
   await post(a.token, { ...start, taskTitle:"manual same leg" },409);
-  const next = (await post(a.token, { ...scheduled, legSide:"left", occurrenceTime: "01:00" }, 200)).timer;
+  const next = (await post(a.token, { ...scheduled, legSide:"left", occurrenceTime: "01:00", photoNoteId:(await uploadDvt(a.token,"left")).id }, 200)).timer;
   const race = await Promise.all([a, b].map(person => POST(new NextRequest(endpoint, {
     method: "POST", headers: { Authorization: "Bearer " + person.token }, body: JSON.stringify({ ...stop, timerId: timed.id }),
   }))));
@@ -148,7 +149,7 @@ async function main() {
   const daily = await prisma.schedule.create({ data: {
     itemType: "vital", category: "vital", vitalType: "dvt_care", title: "daily-" + suffix, targetTime: "11:00",
   } });
-  const dailyRequest = { ...start, scheduleId: daily.id, occurrenceTime: "11:00" };
+  const dailyRequest = { ...start, photoNoteId:(await uploadDvt(a.token)).id, scheduleId: daily.id, occurrenceTime: "11:00" };
   const dailyTimer = (await post(a.token, dailyRequest, 200)).timer;
   await prisma.schedule.update({ where: { id: daily.id }, data: { targetTime: "12:00" } });
   await post(a.token, dailyRequest, 409);
@@ -160,14 +161,14 @@ async function main() {
     itemType: "vital", category: "vital", vitalType: "dvt_care", legSide: "left", title: "left-" + suffix, targetTime: "02:00",
   } });
   await post(a.token, { ...start, scheduleId: leftOnly.id, occurrenceTime: "02:00", legSide: "right" }, 400);
-  const leftStarted = (await post(a.token, { ...start, scheduleId: leftOnly.id, occurrenceTime: "02:00", legSide: "left" }, 200)).timer;
+  const leftStarted = (await post(a.token, { ...start, scheduleId: leftOnly.id, occurrenceTime: "02:00", legSide: "left", photoNoteId:(await uploadDvt(a.token,"left")).id }, 200)).timer;
   eq(leftStarted.legSide, "left", "locked left schedule starts left");
   await post(c.token, { action: "CANCEL", timerId: leftStarted.id, cancelReason: "سایر", cancelDetail: "تست واحد" }, 200);
   const rightTemplate = await prisma.adhocSuggestion.create({ data: {
     title: "right-tpl-" + suffix, category: "vital", vitalType: "dvt_care", legSide: "right",
   } });
   await post(a.token, { ...start, templateId: rightTemplate.id, legSide: "left" }, 400);
-  const rightStarted = (await post(a.token, { ...start, templateId: rightTemplate.id, legSide: "right" }, 200)).timer;
+  const rightStarted = (await post(a.token, { ...start, templateId: rightTemplate.id, legSide: "right", photoNoteId:(await uploadDvt(a.token,"right")).id }, 200)).timer;
   eq(rightStarted.legSide, "right", "locked right template starts right");
   await post(c.token, { action: "CANCEL", timerId: rightStarted.id, cancelReason: "انتخاب پای اشتباه" }, 200);
   eq((await visible(a.token)).length, 0, "all closed");

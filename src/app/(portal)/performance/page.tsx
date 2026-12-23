@@ -93,7 +93,14 @@ export default function Performance() {
       </div>
       <Link href="/dashboard" className={button}><ArrowRight size={16}/>داشبورد</Link>
     </div>
-    <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4">
+    <details className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4">
+      <summary className="cursor-pointer text-sm leading-7 [overflow-wrap:anywhere]">
+        <strong>فیلترها</strong> · {[periods[range as keyof typeof periods],(custom||pickDay)&&from,custom&&to,
+          ...kinds.map(k=>activityLabels[k]),data?.users.find(u=>u.id===actor)?.fullName,
+          data?.medications.find(m=>m.id===drug)?.nameFa,title,q,
+          mode && (mode==="scheduled"?"زمان‌بندی‌شده":"موردی"),photo&&"دارای عکس",note&&"دارای توضیحات",
+          value&&"دارای مقدار عددی",off&&"خارج از ساعت مقرر"].filter(Boolean).join(" · ")}
+      </summary>
       <div className="flex gap-1 flex-wrap">
         {Object.entries(periods).map(([key,label])=><button key={key} aria-pressed={range===key}
           className={button+(range===key?" text-white bg-emerald-700 hover:!bg-emerald-800":"")}
@@ -159,7 +166,11 @@ export default function Performance() {
           <input type="search" value={q} maxLength={120} onChange={e=>update({q:e.target.value})} placeholder="عنوان فعالیت یا توضیحات" className={field+" pr-10"}/></label>
         <button className={button+" text-emerald-700 dark:text-emerald-300"} onClick={()=>{setShowEmpty(false);update(initial)}}>پاک کردن فیلترها</button>
       </div>
-    </section>
+    </details>
+    {ready && <div className="grid gap-3 lg:grid-cols-2">
+      {kinds.filter(k=>k==="blood_sugar"||k==="blood_pressure").map(kind=>
+        <MeasurementChart key={kind} kind={kind} points={data.readings.filter(r=>r.kind===kind)}/>)}
+    </div>}
     <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden">
       <div className="flex items-center justify-between gap-2 py-3 px-4 border-b border-slate-100 dark:border-slate-800">
         <h2 className="text-sm font-bold" aria-live="polite">{ready?fa(data.total)+" ثبت":"نتایج"} <span className="text-xs font-normal text-slate-500 dark:text-slate-400"> · جدیدترین ابتدا</span></h2>
@@ -168,23 +179,18 @@ export default function Performance() {
       {!ready||!data.rows.length ? <p role="status" className="p-10 text-sm text-center">
         {incomplete?custom&&from&&to?"تاریخ پایان باید بعد از شروع یا برابر با آن باشد.":"تاریخ را انتخاب کنید.":state==="forbidden"?"دسترسی به گزارش عملکرد برای حساب شما مجاز نیست.":state==="error"?"دریافت گزارش ناموفق بود. دوباره به‌روزرسانی کنید.":state==="loading"?"در حال دریافت گزارش…":"برای این فیلترها فعالیتی ثبت نشده است."}
       </p> : <>
-        <table className="block lg:table w-full table-fixed text-right text-sm">
-          <thead className="hidden lg:table-header-group bg-slate-50 dark:bg-slate-800 text-xs text-slate-600 dark:text-slate-300">
-            <tr>{["تاریخ شمسی و ساعت ایران","ثبت‌کننده","دسته‌بندی و فعالیت","توضیحات","نتیجه","مقدار و واحد"].map((h,i)=><th key={h} className="p-4" style={{width:["15%","13%","21%","25%","12%","14%"][i]}}>{h}</th>)}</tr>
-          </thead>
-          <tbody className="block lg:table-row-group divide-y divide-slate-100 dark:divide-slate-800">
-            {data.rows.map(r=><tr key={r.id} className="grid grid-cols-2 gap-3 lg:table-row p-4 hover:bg-emerald-50/40 dark:hover:bg-slate-800/60 [&>td]:lg:p-4 [&>td]:align-top">
-              <td className="text-xs font-bold tabular-nums"><span dir="ltr">{formatJalaliDate(r.at)}</span><span className="block mt-1 text-slate-500 dark:text-slate-400">{formatJalaliTime(r.at)}</span></td>
-              <td className="font-bold text-xs break-words [overflow-wrap:anywhere]">{r.actor}</td>
-              <td className="col-span-2 min-w-0"><span className={"inline-block text-[11px] font-bold rounded-lg px-2 py-1 "+(tones[r.kind]||"bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200")}>{activityLabels[r.kind]}</span>
-                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{r.scheduled?"زمان‌بندی‌شده":"موردی"}{r.hasPhoto?" · دارای عکس":""}{r.offSchedule?" · خارج از ساعت مقرر":""}</div>
-                {r.title!==activityLabels[r.kind]&&<p className="mt-1 text-sm font-bold break-words [overflow-wrap:anywhere]">{r.title}</p>}</td>
-              <td className="col-span-2 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs leading-6 text-slate-600 dark:text-slate-300">{r.note||"—"}</td>
-              <td className="text-xs text-emerald-700 dark:text-emerald-300 font-bold break-words [overflow-wrap:anywhere]"><span className="lg:hidden">نتیجه · </span>{r.result}</td>
-              <td className="font-bold text-sm break-words [overflow-wrap:anywhere]"><span className="lg:hidden text-xs font-normal">مقدار · </span><bdi dir={r.kind==="dvt_timer"||r.kind==="purchase"?"rtl":"ltr"}>{r.value?fa(r.value):"—"}</bdi></td>
-            </tr>)}
-          </tbody>
-        </table>
+        <ol dir="rtl" aria-label="فعالیت‌ها" className="divide-y dark:divide-slate-800">
+          {data.rows.map(r=><li key={r.id} className="px-4 py-2 text-xs leading-7 [overflow-wrap:anywhere]">
+            <time dateTime={new Date(r.at).toISOString()} dir="ltr">{formatJalaliDate(r.at)} {formatJalaliTime(r.at)}</time>
+            {" · ثبت‌کننده "}<bdi>{r.actor}</bdi>{" · "}
+            <strong className={"rounded px-1 "+(tones[r.kind]||"")}>{activityLabels[r.kind]}</strong>
+            {r.title!==activityLabels[r.kind] && <> · <bdi>{r.title}</bdi></>}
+            {" · "}{r.scheduled?"زمان‌بندی‌شده":"موردی"}{r.hasPhoto?" · دارای عکس":""}{r.offSchedule?" · خارج از ساعت مقرر":""}
+            {r.note && <> · توضیحات <bdi>{r.note}</bdi></>}
+            {" · نتیجه "}<bdi>{r.result}</bdi>
+            {r.value && <> · مقدار <bdi dir={["dvt_timer","purchase"].includes(r.kind)?"rtl":"ltr"}>{fa(r.value)}</bdi></>}
+          </li>)}
+        </ol>
         <div className="flex items-center justify-between border-t border-slate-100 dark:border-slate-800 p-3 text-xs">
           <button className={button} disabled={page<=1} onClick={()=>setPage(page-1)}><ChevronRight size={16}/>قبلی</button>
           صفحه {fa(page)} از {fa(pages)}
@@ -193,4 +199,26 @@ export default function Performance() {
       </>}
     </section>
   </div>;
+}
+
+function MeasurementChart({kind,points}:{kind:string;points:PerformanceData["readings"]}) {
+  const pressure=kind==="blood_pressure";
+  const max=points.reduce((m,p)=>Math.max(m,...p.values.map(v=>v??0)),1);
+  const [limit,show]=useState(12);
+  return <figure className="min-w-0 rounded-2xl bg-white p-4 dark:bg-slate-900">
+    <figcaption className="text-sm font-bold mb-2">{activityLabels[kind]} · {pressure?"سیستول / دیاستول (mmHg)":"mg/dL"} · وقت ایران</figcaption>
+    {!points.length && <p>اندازه‌گیری ثبت نشده است.</p>}
+    <ol className="space-y-2 text-xs tabular-nums">
+      {points.slice(0,limit).map(p=><li key={p.id} className="grid grid-cols-[auto_1fr_auto] items-center gap-2">
+        <time dir="ltr" dateTime={new Date(p.at).toISOString()}>{formatJalaliDate(p.at)} {formatJalaliTime(p.at)}</time>
+        <div dir="ltr" aria-hidden className="space-y-1">
+          {p.values.map((v,i)=><div key={i} className="h-2 rounded bg-slate-100 dark:bg-slate-800">
+            {v!==null && <div className={"h-full rounded "+(i?"bg-amber-500":"bg-teal-600")} style={{width:100*v/max+"%"}}/>}
+          </div>)}
+        </div>
+        <bdi dir="ltr">{fa(p.values.map(v=>v??"—").join("/"))}</bdi>
+      </li>)}
+    </ol>
+    {points.length>limit && <button className={button} onClick={()=>show(limit+12)}>نمایش بیشتر</button>}
+  </figure>;
 }

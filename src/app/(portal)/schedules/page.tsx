@@ -207,7 +207,7 @@ export default function AdminSchedulesPage() {
   const [savingMealSlots, setSavingMealSlots] = useState(false);
 
   // Form states
-  const [formCategory, setFormCategory] = useState<"medication" | "meal" | "vital" | "dvt_care" | "routine">("routine");
+  const [formCategory, setFormCategory] = useState<"medication" | "meal" | "vital" | "dvt_care" | "routine" | "medical_care" | "hygiene_care">("routine");
   const [formVitalType, setFormVitalType] = useState<string | null>(null);
   const [formLegSide, setFormLegSide] = useState<DvtLegSideOption>("both");
   const [formMedicationId, setFormMedicationId] = useState<string>("");
@@ -1361,6 +1361,8 @@ export default function AdminSchedulesPage() {
           { id: "medication", label: "دارویی", icon: Pill },
           { id: "vital", label: "سنجش‌ها و مراقبت بالینی", icon: Activity },
           { id: "meal", label: "غذا و میان‌وعده", icon: Utensils },
+          { id: "medical_care", label: "مراقبت‌های پزشکی", icon: Activity },
+          { id: "hygiene_care", label: "مراقبت‌های بهداشتی", icon: Clock },
           { id: "routine", label: "روتین و عمومی", icon: Clock },
         ].map((cat) => {
           const Icon = cat.icon;
@@ -2185,6 +2187,8 @@ export default function AdminSchedulesPage() {
                       { id: "vital", label: "سنجش بالینی", icon: Activity },
                       { id: "medication", label: "دارویی", icon: Pill },
                       { id: "meal", label: "غذا و میان‌وعده", icon: Utensils },
+                      { id: "medical_care", label: "مراقبت‌های پزشکی", icon: Activity },
+                      { id: "hygiene_care", label: "مراقبت‌های بهداشتی", icon: Clock },
                       { id: "routine", label: "عمومی / سایر", icon: Clock },
                     ].map((cat) => {
                       const Icon = cat.icon;

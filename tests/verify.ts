@@ -1,3 +1,4 @@
+import { uploadDvt } from "./uploadDvt";
 import { prisma } from "../src/lib/prisma";
 import {
   toPersianDigits,
@@ -761,7 +762,7 @@ async function runTests() {
       intervalUnit: "DAYS",
       intervalValue: 1,
       daysOfWeek: "ALL",
-      medicationId: createdMedId,
+      medicationId: createdMedId, prescriptionId: actData.prescription.id,
       isActive: true,
     },
   });
@@ -1622,7 +1623,7 @@ async function runTests() {
     Boolean(
       medWithRx &&
         Array.isArray(medWithRx.prescriptions) &&
-        medWithRx.prescriptions.length === 2 &&
+        medWithRx.prescriptions.length === 1 && medWithRx.prescriptions[0].id===rx2Id && medWithRx.archivedPrescriptions[0].id===rx1Id &&
         medWithRx.prescriptions.every((p: any) => Array.isArray(p.schedules) && p.schedules.length === 1)
     ),
     "GET /api/admin/medications returns prescriptions with nested schedules for history modal"
@@ -1804,7 +1805,7 @@ async function runTests() {
       method: "POST",
       headers: { "Content-Type": "application/json", cookie: `care_token=${sec13NurseToken}` },
       body: JSON.stringify({
-        action: "START", legSide: "right", emergencyReason: "آزمایش حالت اضطراری",
+        action: "START", legSide: "right", photoNoteId: (await uploadDvt(sec13NurseToken)).id,
         scheduleId: farDvtSched.id,
         taskTitle: farDvtSched.title,
         occurrenceTime: farTime,

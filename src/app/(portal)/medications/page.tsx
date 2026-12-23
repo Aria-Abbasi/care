@@ -99,6 +99,7 @@ interface Medication {
   createdAt: string;
   schedules?: ScheduleItem[];
   prescriptions?: PrescriptionItem[];
+  archivedPrescriptions?: PrescriptionItem[];
 }
 
 interface MedicationHistoryItem {
@@ -122,7 +123,7 @@ export default function AdminMedicationsPage() {
   const [loading, setLoading] = useState(true);
   const userRole = usePortalRole();
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeTab, setActiveTab] = useState<"active" | "low_stock" | "discontinued" | "history" | "all">("active");
+  const [activeTab, setActiveTab] = useState<"active" | "low_stock" | "discontinued" | "history" | "all">("all");
   const [historyActionFilter, setHistoryActionFilter] = useState<
     "ALL" | "CREATED" | "SCHEDULE_CHANGED" | "STOPPED" | "REACTIVATED" | "RESTOCKED" | "RESTOCK_CANCELLED" | "STOCK_ADJUSTED"
   >("ALL");
@@ -987,7 +988,7 @@ export default function AdminMedicationsPage() {
               {filteredMeds.map((med) => {
                 const isLowStock = med.isActive && med.stockCount <= med.lowStockThreshold;
                 const isDiscontinued = !med.isActive;
-                const activePrescription = med.prescriptions?.find((p) => p.isActive) || null;
+                const activePrescription = med.prescriptions?.[0] || null;
                 const activeSchedules = (med.schedules || []).filter((sc) => sc.isActive !== false);
                 const compactTimes = activeSchedules
                   .map((sc) => {
@@ -1136,7 +1137,7 @@ export default function AdminMedicationsPage() {
                           <div className="flex items-center gap-1.5 flex-wrap px-2.5 py-1.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/40 text-xs text-emerald-900 dark:text-emerald-200">
                             <CalendarClock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
                             <span className="font-black">
-                              نسخه فعال: {toPersianDigits(activeSchedules.length)} نوبت
+                              {activePrescription && !activePrescription.isActive ? "نسخه غیرفعال" : "نسخه فعال: "+toPersianDigits(activeSchedules.length)+" نوبت"}
                             </span>
                             {compactTimes.length > 0 && (
                               <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 truncate">
@@ -1861,9 +1862,8 @@ export default function AdminMedicationsPage() {
 
       {/* Read-only Modal: جزئیات نسخه فعال و تاریخچه نسخه‌های دارو (اطلاعات بیشتر) */}
       {detailsMed && (() => {
-        const activeRx = detailsMed.prescriptions?.find((p) => p.isActive) || null;
-        const pastRxList = (detailsMed.prescriptions || [])
-          .filter((p) => !p.isActive)
+        const activeRx = detailsMed.prescriptions?.[0] || null;
+        const pastRxList = [...(detailsMed.archivedPrescriptions || [])]
           .sort((a, b) => {
             const ta = new Date(a.prescribedAt).getTime();
             const tb = new Date(b.prescribedAt).getTime();
@@ -1927,15 +1927,15 @@ export default function AdminMedicationsPage() {
                   <div className="flex items-center justify-between gap-2 pb-2 border-b border-emerald-200/60 dark:border-emerald-900/40">
                     <h3 className="text-xs font-black text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                      <span>۱. وضعیت آخرین نسخه فعال</span>
+                      <span>۱. وضعیت نسخه جاری</span>
                     </h3>
-                    {activeRx ? (
+                    {activeRx?.isActive ? (
                       <span className="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-black">
                         فعال
                       </span>
                     ) : (
                       <span className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px] font-bold">
-                        بدون نسخه فعال
+                        {activeRx ? "غیرفعال" : "بدون نسخه جاری"}
                       </span>
                     )}
                   </div>
@@ -2196,6 +2196,18 @@ export default function AdminMedicationsPage() {
                   بستن
                 </button>
 
+                {userRole === "ADMIN" && activeRx && (
+                  <button type="button" className="p-2 text-xs font-bold text-rose-700 dark:text-rose-300"
+                    onClick={async () => {
+                      if (!confirm("نسخه جاری و نوبت‌های آن از فهرست حذف شوند؟ سوابق حفظ می‌شوند.")) return;
+                      try {
+                        const response = await fetch("/api/admin/medications/activity?id="+encodeURIComponent(activeRx.id), {method:"DELETE"});
+                        if (!response.ok) throw new Error();
+                        setDetailsMed(null);
+                        await fetchMeds();
+                      } catch { showToast("حذف نسخه انجام نشد. فهرست را به‌روز کنید."); }
+                    }}>حذف نسخه جاری</button>
+                )}
                 {userRole === "ADMIN" && detailsMed.isActive && (
                   <Link
                     href={`/schedules?action=med-activity&medicationId=${detailsMed.id}`}

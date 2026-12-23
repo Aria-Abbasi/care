@@ -21,6 +21,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "بدنه درخواست نامعتبر است" }, { status: 400 });
     }
 
+    if (body.prescriptionId) return NextResponse.json({error:"نسخه بایگانی‌شده قابل فعال‌سازی نیست."},{status:409});
     const { id, reason, notes, doctorName, date, scheduleIds } = body;
 
     if (!id || typeof id !== "string" || !id.trim()) {

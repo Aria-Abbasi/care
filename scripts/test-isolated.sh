@@ -13,3 +13,4 @@ for suite in tests/clinical-flow.ts tests/activity.ts tests/verify.ts tests/time
   node --import tsx "$suite"
 done
 python3 -B tests/portable.py
+python3 -B tests/version_migration.py

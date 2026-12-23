@@ -1,3 +1,4 @@
+import { uploadDvt } from "./uploadDvt";
 // Isolated V2.1.0 Canonical DvtSession backend, analytics, and API test suite.
 import assert from "node:assert/strict";
 import { realpathSync } from "node:fs";
@@ -118,15 +119,7 @@ async function main() {
     });
 
   // 2. DvtSession transactional sync: START -> STOP -> EDIT -> UNDO
-  const photo1 = await prisma.clinicalNote.create({
-    data: {
-      nurseId: nurse1.id,
-      category: "dvt_leg",
-      noteText: "عکس قبل از بالا بردن پای راست",
-      photoUrl: "/api/photos/v210_right.jpg",
-      legSide: "right",
-    },
-  });
+  const photo1 = await uploadDvt(nurse1.token,"right");
 
   const startRes = await postTimer(
     authReq("/api/nurse/dvt-timer", nurse1.token, "POST", {
@@ -211,15 +204,7 @@ async function main() {
   eq(undoneSession.vitalLogId, null, "UNDO clears vitalLogId");
 
   // 3. CANCEL sync + ADMIN recovery + idempotency + RBAC
-  const photoCancel = await prisma.clinicalNote.create({
-    data: {
-      nurseId: nurse1.id,
-      category: "dvt_leg",
-      noteText: "عکس جلسه لغو و بازیابی",
-      photoUrl: "/api/photos/v210_recover.jpg",
-      legSide: "left",
-    },
-  });
+  const photoCancel = await uploadDvt(nurse1.token,"left");
   const startCancel = (
     await (
       await postTimer(
@@ -515,7 +500,7 @@ async function main() {
   );
   eq(matchingCancelPhoto.length, 1, "linked photo+session appears as exactly ONE unified item");
   eq(matchingCancelPhoto[0].kind, "SESSION", "linked item is SESSION");
-  eq(matchingCancelPhoto[0].photoUrl, "/api/photos/v210_recover.jpg", "linked item carries photoUrl");
+  eq(matchingCancelPhoto[0].photoUrl, photoCancel.photoUrl, "linked item carries photoUrl");
 
   // Check standalone photo appears as ONE PHOTO_ONLY item
   const matchingStandalone = histData.items.filter(

@@ -28,7 +28,9 @@ linked AS (
       WHEN t.medicationId IS NOT NULL THEN 'medication'
       WHEN v.type IS NOT NULL THEN v.type
       WHEN coalesce(s.category,a.category)='meal' OR s.itemType='meal' THEN 'food_log'
-      WHEN coalesce(s.category,a.category) IN ('routine','مراقبتی','بهداشتی','فوریت') THEN 'routine'
+      WHEN coalesce(s.category,a.category) IN ('medical_care','medical','پزشکی','مراقبت‌های پزشکی') THEN 'medical_care'
+      WHEN coalesce(s.category,a.category) IN ('hygiene_care','hygiene','بهداشتی','مراقبت‌های بهداشتی') THEN 'hygiene_care'
+      WHEN coalesce(s.category,a.category) IN ('routine','مراقبتی','فوریت') THEN 'routine'
       WHEN EXISTS (SELECT 1 FROM ClinicalNote c WHERE c.taskLogId=t.id AND c.deletedAt IS NULL AND c.photoUrl IS NOT NULL) THEN 'photo'
       WHEN EXISTS (SELECT 1 FROM ClinicalNote c WHERE c.taskLogId=t.id AND c.deletedAt IS NULL) THEN 'note'
       ELSE 'other' END,
@@ -72,7 +74,7 @@ linked AS (
         WHEN json_type(h.detailsJson,'$.amount')='text' THEN CASE WHEN trim(json_extract(h.detailsJson,'$.amount')) GLOB '-*' THEN -1 ELSE 1 END
         ELSE 1 END >= 0)
 ), details AS (
- SELECT b.*,coalesce(t.medicationId,h.medicationId) drug,
+ SELECT b.*,v.recordedAt measuredAt,coalesce(t.medicationId,h.medicationId) drug,
    (coalesce(t.scheduleId,d.scheduleId,t.occurrenceTime,d.occurrenceTime) IS NOT NULL) scheduled,
    coalesce(t.isOffSchedule,0) offSchedule,
    (b.kind='photo' OR EXISTS (
@@ -186,7 +188,9 @@ export async function GET(request:NextRequest) {
     ${title?Prisma.sql`AND coalesce(e.title,${labelCase})=${title}`:Prisma.empty}
     ${q?Prisma.sql`AND instr(lower(coalesce(e.title,${labelCase}) || ' ' || e.description),lower(${q}))>0`:Prisma.empty}`;
   // Counts ignore the selected categories only, so adding another category stays possible.
-  const [groups,records,users,medications,options]=await prisma.$transaction([
+  const charts=[...selected].filter(k=>k==="blood_sugar"||k==="blood_pressure");
+  type Reading=Pick<Raw,"id"|"stamp"|"kind"|"systolic"|"diastolic"|"valueNum">;
+  const [groups,records,users,medications,options,points]=await prisma.$transaction([
     prisma.$queryRaw<{kind:string;n:bigint}[]>`${events} SELECT e.kind,count(*) n FROM events e ${where} GROUP BY e.kind`,
     prisma.$queryRaw<Raw[]>`${events}
       SELECT e.id,CAST(e.stamp AS INTEGER) stamp,e.actor,e.kind,e.title,e.description,e.valueNum,
@@ -196,7 +200,13 @@ export async function GET(request:NextRequest) {
       ORDER BY e.stamp DESC,e.id DESC LIMIT ${performancePageSize} OFFSET ${(page-1)*performancePageSize}`,
     prisma.user.findMany({select:{id:true,fullName:true},orderBy:{fullName:"asc"}}),
     prisma.medication.findMany({select:{id:true,nameFa:true,dosage:true},orderBy:{nameFa:"asc"}}),
-    prisma.$queryRaw<{title:string}[]>`${events} SELECT DISTINCT coalesce(e.title,${labelCase}) title FROM base e ${dateFilter} ORDER BY 1`
+    prisma.$queryRaw<{title:string}[]>`${events} SELECT DISTINCT coalesce(e.title,${labelCase}) title FROM base e ${dateFilter} ORDER BY 1`,
+    prisma.$queryRaw<Reading[]>(charts.length ? Prisma.sql`${events}
+      SELECT e.id,CAST(e.measuredAt AS INTEGER) stamp,e.kind,e.valueNum,e.systolic,e.diastolic
+      FROM events e ${where} AND e.kind IN (${Prisma.join(charts)})
+      AND e.measuredAt IS NOT NULL AND ((e.kind='blood_sugar' AND e.valueNum IS NOT NULL)
+        OR (e.kind='blood_pressure' AND (e.systolic IS NOT NULL OR e.diastolic IS NOT NULL)))
+      ORDER BY e.measuredAt,e.id` : Prisma.sql`SELECT 1 WHERE 0`)
   ]);
   const counts:Record<string,number>={};
   let total=0;
@@ -205,6 +215,8 @@ export async function GET(request:NextRequest) {
     counts[key]=(counts[key]??0)+Number(group.n);
     if(!selected.size||selected.has(key)) total+=Number(group.n);
   }
-  return NextResponse.json({total,counts,titles:options.map(o=>o.title),medications,rows:records.map(present),users} satisfies PerformanceData,
+  const readings=points.map(r=>({id:r.id,kind:r.kind,at:Number(r.stamp),
+    values:r.kind==="blood_sugar"?[r.valueNum]:[r.systolic,r.diastolic].map(x=>x==null?null:Number(x))}));
+  return NextResponse.json({readings,total,counts,titles:options.map(o=>o.title),medications,rows:records.map(present),users} satisfies PerformanceData,
     {headers:{"Cache-Control":"private, no-store"}});
 }
