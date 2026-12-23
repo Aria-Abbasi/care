@@ -1,4 +1,5 @@
 "use client";
+import { usePortalRole } from "@/components/admin/PortalRole";
 
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
@@ -119,7 +120,7 @@ export default function AdminMedicationsPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [history, setHistory] = useState<MedicationHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [userRole, setUserRole] = useState<string>("");
+  const userRole = usePortalRole();
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"active" | "low_stock" | "discontinued" | "history" | "all">("active");
   const [historyActionFilter, setHistoryActionFilter] = useState<
@@ -316,12 +317,6 @@ export default function AdminMedicationsPage() {
   }, [fetchMealSlots, fetchMeds]);
 
   useEffect(() => {
-    fetch("/api/auth/me")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.user?.role) setUserRole(data.user.role);
-      })
-      .catch(() => {});
 
     fetchMeds();
     fetchMealSlots();

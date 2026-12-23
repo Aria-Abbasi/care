@@ -79,6 +79,7 @@ if docker buildx version >/dev/null 2>&1; then
   export DOCKER_BUILDKIT=1
   # Only the temporary release copy uses BuildKit-specific syntax.
   sed -i 's|^RUN npm ci |RUN --mount=type=cache,target=/root/.npm npm ci |' "$stage/Dockerfile"
+  sed -i "s|^RUN npm run build$|RUN --mount=type=cache,target=/build/.next/cache npm run build|" "$stage/Dockerfile"
 fi
 if docker image inspect node:22-alpine >/dev/null 2>&1; then
   # Maintain a clean reusable local base tag so future offline deploys never chain rollback images.

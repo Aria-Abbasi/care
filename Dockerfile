@@ -10,13 +10,12 @@ RUN apk add --no-cache libc6-compat
 WORKDIR /build
 
 COPY package.json package-lock.json ./
-RUN npm ci --include=dev --no-audit --no-fund --fetch-retries=2
+RUN npm ci --prefer-offline --include=dev --no-audit --no-fund --fetch-retries=2
 
 # Rebuild the source code only when needed
 FROM base AS builder
 WORKDIR /build
 COPY --from=deps /build/node_modules ./node_modules
-COPY prisma ./prisma
 COPY . .
 
 ENV NEXT_TELEMETRY_DISABLED=1

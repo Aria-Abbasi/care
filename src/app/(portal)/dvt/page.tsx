@@ -1,4 +1,5 @@
 "use client";
+import { usePortalRole } from "@/components/admin/PortalRole";
 
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -49,7 +50,7 @@ const DVT_TABS: Array<{
 
 export default function DvtPortalPage() {
   const [activeTab, setActiveTab] = useState<DvtTabKey>("overview");
-  const [userRole, setUserRole] = useState<string>("");
+  const userRole = usePortalRole();
   const [refreshTick, setRefreshTick] = useState(0);
   const [notice, setNotice] = useState<TimerNotice | null>(null);
   const [startTarget, setStartTarget] = useState<DvtStartTarget | null>(null);
@@ -76,12 +77,6 @@ export default function DvtPortalPage() {
       }
     }
 
-    fetch("/api/auth/me")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (json?.user?.role) setUserRole(json.user.role);
-      })
-      .catch(() => {});
   }, []);
 
   function openNewDvtModal(lockedLegSide?: "right" | "left") {

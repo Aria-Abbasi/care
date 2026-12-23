@@ -1,4 +1,5 @@
 "use client";
+import { usePortalRole } from "@/components/admin/PortalRole";
 
 import Link from "next/link";
 import BackupReminder from "@/components/admin/BackupReminder";
@@ -155,7 +156,7 @@ export default function AdminDashboardPage() {
   const archiveReqIdRef = useRef(0);
   const [zoom, setZoom] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [userRole, setUserRole] = useState<string | null>(null);
+  const userRole = usePortalRole();
   const [selectedPhoto, setSelectedPhoto] = useState<{
     id: string;
     execution?: TimerRecord;
@@ -246,12 +247,6 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     setIsMounted(true);
-    fetch("/api/auth/me")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (json?.user?.role) setUserRole(json.user.role);
-      })
-      .catch(() => {});
   }, []);
 
   // Modal UX: Esc closes the topmost overlay (lightbox before archive) and the

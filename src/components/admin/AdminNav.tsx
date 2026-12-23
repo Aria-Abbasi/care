@@ -10,6 +10,7 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import ThemeToggle from "@/components/ThemeToggle";
 import LegacyPortalNav from "./LegacyPortalNav";
+import { RoleContext } from "./PortalRole";
 
 interface NavUser {
   id: string;
@@ -56,12 +57,13 @@ const subtitles:Record<string,string> = {
 };
 const actionStyle = "min-h-11 min-w-11 rounded-xl inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600";
 
+
 export default function AdminNav({ user, children }: { user: NavUser; children: ReactNode }) {
   if (user.role === "NURSE") {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
         <LegacyPortalNav />
-        <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">{children}</main>
+        <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8"><RoleContext.Provider value={user.role}>{children}</RoleContext.Provider></main>
       </div>
     );
   }
@@ -203,7 +205,7 @@ function ResponsiveAdminNav({ user, children }: { user: NavUser; children: React
         <div className="flex items-center gap-2 shrink-0"><span className="hidden xl:block max-w-32 truncate text-xs font-bold">{user.fullName}</span>{accountActions()}</div>
       </header>
       <div className="min-w-0">
-        <main className="admin-content min-w-0 w-full p-3 sm:p-5 xl:p-7">{children}</main>
+        <main className="admin-content min-w-0 w-full p-3 sm:p-5 xl:p-7"><RoleContext.Provider value={user.role}>{children}</RoleContext.Provider></main>
       </div>
 
       <nav aria-label="ناوبری اصلی مدیریت" className="no-print admin-bottom-nav md:hidden fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 gap-0.5 px-1 pt-1 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shadow-lg">

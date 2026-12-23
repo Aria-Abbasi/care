@@ -14,3 +14,13 @@ docs
 
 **/.care-backups
 **/__pycache__
+
+.qa
+.aws
+.agents
+.codex
+.local-analysis
+deploy
+**/*.db-*
+**/*.key
+**/*.log
