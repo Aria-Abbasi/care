@@ -78,6 +78,7 @@ export default function NurseHeader({ user }: NurseHeaderProps) {
 
         {/* Left side (Header Actions): Clean, compact and uncrowded */}
         <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
+          <Link href="/hr" className="text-xs font-bold px-2">پرسنل</Link>
           <Link
             href="/dvt"
             className="inline-flex items-center gap-1 sm:gap-1.5 min-h-10 sm:min-h-11 px-2 sm:px-3 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:hover:bg-teal-900/70 dark:text-teal-200 border border-teal-200 dark:border-teal-800/70 text-[11px] sm:text-xs font-black transition whitespace-nowrap"

@@ -34,6 +34,7 @@ const navigation = [
   ] },
   { label: "مدیریت سامانه", items: [
     { href: "/performance", label: "گزارش عملکرد", icon: ListChecks, adminOnly: true },
+    { href: "/hr", label: "پرسنل و حقوق", icon: Users },
     { href: "/users", label: "کاربران", icon: Users, adminOnly: true },
     { href: "/backups", label: "پشتیبان‌گیری", icon: DatabaseBackup, adminOnly: true },
     { href: "/system-health", label: "سلامت سامانه", icon: Activity, adminOnly: true },

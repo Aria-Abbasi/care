@@ -9,6 +9,7 @@ generator client {
 }
 
 model User {
+  personnel Personnel?
   id           String         @id @default(cuid())
   username     String         @unique
   passwordHash String
@@ -535,4 +536,54 @@ model BackupDownload {
   actor        String
   downloadedAt DateTime @default(now())
   @@index([jobId])
+}
+
+model Personnel {
+  id         String              @id @default(cuid())
+  userId     String              @unique
+  user       User                @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  firstName  String
+  lastName   String
+  birth      String
+  start      String
+  terminated String?
+  accounts   BankAccount[]
+  events     EmploymentHistory[]
+  audits     HrAudit[]
+}
+
+model BankAccount {
+  id       String    @id @default(cuid())
+  personId String
+  person   Personnel @relation(fields: [personId], references: [id], onDelete: Restrict)
+  bank     String
+  sealed   String
+  priority Int
+
+  @@unique([personId, priority])
+}
+
+model EmploymentHistory {
+  id          String    @id @default(cuid())
+  personId    String
+  person      Personnel @relation(fields: [personId], references: [id], onDelete: Restrict)
+  action      String
+  effective   String
+  explanation String
+  actor       String
+  submitted   DateTime  @default(now())
+
+  @@index([personId])
+}
+
+model HrAudit {
+  id       String    @id @default(cuid())
+  personId String
+  person   Personnel @relation(fields: [personId], references: [id], onDelete: Restrict)
+  actor    String
+  action   String
+  target   String
+  created  DateTime  @default(now())
+
+  @@index([personId, created])
 }

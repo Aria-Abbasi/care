@@ -165,6 +165,15 @@ def migrate(path, backup_dir=None):
             _backfill_dvt_sessions(db)
         _migrate_medical_documents(db)
 
+        for migration in sorted((Path(__file__).resolve().parents[1] / "prisma" / "hr").glob("*.sql")):
+            statement = ""
+            for line in migration.read_text().splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise RuntimeError("Incomplete HR migration")
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("Foreign key check failed")
     db.close()
