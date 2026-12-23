@@ -82,7 +82,7 @@ export async function middleware(request: NextRequest) {
   // VIEWER submissions separately and only accepts the required DVT photo.
   const timerAction = request.method === "POST" &&
     ["/api/nurse/dvt-timer", "/api/nurse/notes"].includes(pathname);
-  if (user.role === "VIEWER" && api && mutation && !timerAction) {
+  if (user.role === "VIEWER" && api && mutation && !timerAction && pathname !== "/api/hr") {
     return NextResponse.json({ error: "اجازهٔ تغییر اطلاعات را ندارید." }, { status: 403 });
   }
   const response = NextResponse.next();

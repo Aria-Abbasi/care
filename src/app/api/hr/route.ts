@@ -6,10 +6,15 @@ export async function GET(r: NextRequest) {
   const u = await getUserFromRequest(r);
   if (!u) return new Response(null, { status: 401 });
   const p = await profile(u, r.nextUrl.searchParams.get("id") || "");
-  return NextResponse.json(p, {
-    status: p ? 200 : 404,
-    headers: { "Cache-Control": "private, no-store" },
-  });
+  return NextResponse.json(
+    JSON.parse(
+      JSON.stringify(p, (_, v) => (typeof v === "bigint" ? String(v) : v)),
+    ),
+    {
+      status: p ? 200 : 404,
+      headers: { "Cache-Control": "private, no-store" },
+    },
+  );
 }
 export async function POST(r: NextRequest) {
   const u = await getUserFromRequest(r);

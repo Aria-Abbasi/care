@@ -1,3 +1,6 @@
+import { check, field, date, today } from "./hrFields";
+export { age } from "./hrFields";
+import { workflow } from "./hrWorkflow";
 import {
   createCipheriv,
   createDecipheriv,
@@ -8,31 +11,6 @@ import { prisma } from "./prisma";
 import type { AuthUser } from "./session";
 import type { BankAccount } from "@prisma/client";
 
-export function check(ok: unknown): asserts ok {
-  if (!ok) throw new Error("Invalid HR operation");
-}
-export function field(f: FormData, k: string, optional = false) {
-  const s = f.get(k) ?? "";
-  check(typeof s === "string" && s.length <= 400 && (optional || s.trim()));
-  return s.trim();
-}
-export function date(f: FormData, k: string) {
-  const d = field(f, k);
-  check(
-    /^[12]\d{3}-\d\d-\d\d$/.test(d) &&
-      new Date(d).toISOString().slice(0, 10) === d,
-  );
-  return d;
-}
-export function today() {
-  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tehran" }).format(
-    new Date(),
-  );
-}
-export function age(b: string) {
-  const d = today();
-  return +d.slice(0, 4) - +b.slice(0, 4) - Number(d.slice(5) < b.slice(5));
-}
 function key() {
   const hex = process.env.CARE_BANK_KEY || "";
   check(/^[a-fA-F0-9]{64}$/.test(hex));
@@ -88,6 +66,14 @@ export async function profile(u: AuthUser, id: string) {
   const p = await prisma.personnel.findFirst({
     where: admin ? { id } : { userId: u.id, ...(id ? { id } : {}) },
     include: {
+      requests: {
+        include: { loan: true, advance: true, leave: true },
+        orderBy: { submitted: "desc" },
+      },
+      payments: {
+        include: { reversal: { select: { id: true } } },
+        orderBy: { created: "desc" },
+      },
       accounts: { orderBy: { priority: "desc" } },
       events: { orderBy: { submitted: "desc" } },
       user: { select: { username: true, isActive: true } },
@@ -102,7 +88,7 @@ export async function change(u: AuthUser, f: FormData) {
   return prisma.$transaction(async (db) => {
     let personId = field(f, "personId", true),
       target = "";
-    check(admin);
+    check(admin || ["leave", "advance", "loan"].includes(action));
     if (action === "create" || action === "edit") {
       const data = {
         firstName: field(f, "firstName"),
@@ -181,7 +167,16 @@ export async function change(u: AuthUser, f: FormData) {
             data: { priority },
           });
         }
-      } else throw new Error("Unsupported");
+      } else
+        target = await workflow(
+          db,
+          f,
+          action,
+          actor,
+          personId,
+          active,
+          p.userId,
+        );
     }
     await db.hrAudit.create({
       data: { personId, actor, action, target: target || personId },

@@ -539,6 +539,8 @@ model BackupDownload {
 }
 
 model Personnel {
+  requests HrRequest[]
+  payments Payment[]
   id         String              @id @default(cuid())
   userId     String              @unique
   user       User                @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
@@ -586,4 +588,62 @@ model HrAudit {
   created  DateTime  @default(now())
 
   @@index([personId, created])
+}
+
+model HrRequest {
+ id String @id @default(cuid())
+ personId String
+ person Personnel @relation(fields:[personId],references:[id],onDelete:Restrict)
+ submitted DateTime @default(now())
+ explanation String
+ status String @default("PENDING")
+ note String @default("")
+ reviewer String?
+ paid BigInt @default(0)
+ leave LeaveRequest?
+ advance AdvanceRequest?
+ loan LoanRequest?
+ payments Payment[]
+ @@index([personId,status])
+}
+
+model LeaveRequest {
+ id String @id
+ request HrRequest @relation(fields:[id],references:[id],onDelete:Restrict)
+ start String
+ end String
+}
+
+model AdvanceRequest {
+ id String @id
+ request HrRequest @relation(fields:[id],references:[id],onDelete:Restrict)
+ amount BigInt
+}
+
+model LoanRequest {
+ id String @id
+ request HrRequest @relation(fields:[id],references:[id],onDelete:Restrict)
+ amount BigInt
+ installment BigInt
+}
+
+model Payment {
+ id String @id @default(cuid())
+ personId String
+ person Personnel @relation(fields:[personId],references:[id],onDelete:Restrict)
+ requestId String?
+ request HrRequest? @relation(fields:[requestId],references:[id],onDelete:Restrict)
+ kind String
+ amount BigInt
+ title String
+ location String
+ date String
+ actor String
+ created DateTime @default(now())
+ reference String @unique
+ reversalOf String? @unique
+ original Payment? @relation("Reversal",fields:[reversalOf],references:[id],onDelete:Restrict,onUpdate:Restrict)
+ reversal Payment? @relation("Reversal")
+ @@index([personId,date])
+ @@index([requestId])
 }

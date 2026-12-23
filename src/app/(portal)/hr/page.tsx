@@ -1,3 +1,4 @@
+import Workflow from "./Workflow";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { profile, age } from "@/lib/hr";
@@ -170,6 +171,7 @@ export default async function HR({
               </Form>
             )}
           </section>
+          <Workflow p={p} admin={admin} own={p.userId === u.id} />
         </>
       ) : (
         <p>{admin ? "پرونده را انتخاب کنید." : "پرونده‌ای یافت نشد."}</p>
