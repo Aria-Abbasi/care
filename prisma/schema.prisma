@@ -539,6 +539,8 @@ model BackupDownload {
 }
 
 model Personnel {
+  salaries SalaryConfig[]
+  payroll PayrollRecord[]
   requests HrRequest[]
   payments Payment[]
   id         String              @id @default(cuid())
@@ -591,6 +593,7 @@ model HrAudit {
 }
 
 model HrRequest {
+  recoveries Recovery[]
  id String @id @default(cuid())
  personId String
  person Personnel @relation(fields:[personId],references:[id],onDelete:Restrict)
@@ -646,4 +649,62 @@ model Payment {
  reversal Payment? @relation("Reversal")
  @@index([personId,date])
  @@index([requestId])
+}
+
+model SalaryConfig {
+ id String @id @default(cuid())
+ personId String
+ person Personnel @relation(fields:[personId],references:[id],onDelete:Restrict)
+ effective String
+ base BigInt
+ allowances BigInt
+ bonus BigInt
+ other BigInt
+ deductions BigInt
+ actor String
+ payroll PayrollRecord[]
+ @@unique([personId,effective])
+}
+
+model PayrollPeriod {
+ month String @id
+ records PayrollRecord[]
+}
+
+model PayrollRecord {
+ id String @id @default(cuid())
+ personId String
+ person Personnel @relation(fields:[personId],references:[id],onDelete:Restrict)
+ month String
+ period PayrollPeriod @relation(fields:[month],references:[month],onDelete:Restrict)
+ configId String
+ config SalaryConfig @relation(fields:[configId],references:[id],onDelete:Restrict)
+ gross BigInt
+ advances BigInt
+ loans BigInt
+ net BigInt
+ status String @default("DRAFT")
+ paidDate String?
+ location String?
+ snapshot PayslipSnapshot?
+ recoveries Recovery[]
+ @@unique([personId,month])
+ @@index([configId])
+}
+
+model Recovery {
+ payrollId String
+ payroll PayrollRecord @relation(fields:[payrollId],references:[id],onDelete:Restrict)
+ requestId String
+ request HrRequest @relation(fields:[requestId],references:[id],onDelete:Restrict)
+ amount BigInt
+ @@id([payrollId,requestId])
+ @@index([requestId])
+}
+
+model PayslipSnapshot {
+ id String @id
+ payroll PayrollRecord @relation(fields:[id],references:[id],onDelete:Restrict)
+ content String
+ finalized DateTime @default(now())
 }

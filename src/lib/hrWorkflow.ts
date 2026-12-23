@@ -75,6 +75,11 @@ export async function workflow(
     });
     const limit = (kind === "loan" ? r.loan : r.advance)?.amount;
     const paid = r.paid + amount;
+    const recovered = await db.recovery.aggregate({
+      where: { requestId },
+      _sum: { amount: true },
+    });
+    check(paid >= (recovered._sum.amount ?? 0n));
     check(
       limit &&
         paid >= 0n &&

@@ -1,3 +1,4 @@
+import Payroll from "./Payroll";
 import Workflow from "./Workflow";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
@@ -41,6 +42,10 @@ export default async function HR({
             { lastName: { contains: q } },
             { user: { username: { contains: q } } },
           ],
+        },
+        include: {
+          user: { select: { username: true } },
+          _count: { select: { requests: { where: { status: "PENDING" } } } },
         },
         orderBy: { lastName: "asc" },
       })
@@ -99,8 +104,10 @@ export default async function HR({
                 key={x.id}
                 href={"/hr?id=" + x.id}
               >
-                {x.firstName} {x.lastName} ·{" "}
-                {x.terminated ? "خاتمه یافته" : "فعال"}
+                {x.firstName} {x.lastName} ({x.user.username}){" "}
+                {x._count.requests > 0 &&
+                  " · درخواست جدید " + x._count.requests}{" "}
+                · {x.terminated ? "خاتمه یافته" : "فعال"}
               </a>
             ))}
           </div>
@@ -138,7 +145,12 @@ export default async function HR({
               <summary>سوابق همکاری</summary>
               {p.events.map((e) => (
                 <p className="my-2 break-words" key={e.id}>
-                  {e.action} · {e.effective} · {e.explanation} · ثبت{" "}
+                  {e.action === "terminate"
+                    ? "پایان همکاری"
+                    : e.action === "create"
+                      ? "شروع همکاری"
+                      : "ویرایش"}{" "}
+                  · {e.effective} · {e.explanation} · ثبت{" "}
                   {e.submitted.toLocaleString("fa-IR")} · {e.actor}
                 </p>
               ))}
@@ -172,6 +184,7 @@ export default async function HR({
             )}
           </section>
           <Workflow p={p} admin={admin} own={p.userId === u.id} />
+          <Payroll p={p} admin={admin} />
         </>
       ) : (
         <p>{admin ? "پرونده را انتخاب کنید." : "پرونده‌ای یافت نشد."}</p>

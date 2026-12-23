@@ -75,6 +75,32 @@ async function run() {
     if (m.type() === "error") errors++;
   });
 
+  await p.goto(url + "/hr");
+  await p.getByText("افزودن از کاربران سامانه").click();
+  await p.locator("[name=userId]").selectOption(u.id);
+  const submitHr = async (op, fields = {}) => {
+    const form = p.locator('form:has(input[name=action][value="' + op + '"])');
+    for (const [key, value] of Object.entries(fields))
+      await form.locator('[name="' + key + '"]').fill(value);
+    await Promise.all([p.waitForNavigation(), form.locator("button").click()]);
+    assert.match(p.url(), /hr\?id=/);
+  };
+  await submitHr("create", {
+    firstName: "کاربر",
+    lastName: "آزمایشی",
+    birth: "1990-01-01",
+    start: "2020-01-01",
+  });
+  await p.getByText("تنظیم حقوق", { exact: true }).click();
+  await submitHr("salary", { effective: "2024-01-01", base: "10000" });
+  await submitHr("draft", { month: "2024-01" });
+  await submitHr("review");
+  await submitHr("finalize");
+  const download = p.waitForEvent("download");
+  await p.getByText("دریافت فیش PDF").click();
+  assert.equal((await download).suggestedFilename(), "payslip-2024-01.pdf");
+  console.log("HR browser checks passed");
+
   const camera = async (setting) =>
     c.grantPermissions(setting === "granted" ? ["camera"] : [], {
       origin: url,

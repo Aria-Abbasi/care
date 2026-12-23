@@ -1,3 +1,4 @@
+import { payroll } from "./hrPayroll";
 import { check, field, date, today } from "./hrFields";
 export { age } from "./hrFields";
 import { workflow } from "./hrWorkflow";
@@ -66,8 +67,22 @@ export async function profile(u: AuthUser, id: string) {
   const p = await prisma.personnel.findFirst({
     where: admin ? { id } : { userId: u.id, ...(id ? { id } : {}) },
     include: {
+      salaries: {
+        where: admin ? {} : { id: { in: [] } },
+        orderBy: { effective: "desc" },
+      },
+      payroll: {
+        where: admin ? {} : { status: { in: ["FINALIZED", "PAID"] } },
+        include: { snapshot: true },
+        orderBy: { month: "desc" },
+      },
       requests: {
-        include: { loan: true, advance: true, leave: true },
+        include: {
+          loan: true,
+          advance: true,
+          leave: true,
+          recoveries: { select: { amount: true } },
+        },
         orderBy: { submitted: "desc" },
       },
       payments: {
@@ -115,7 +130,12 @@ export async function change(u: AuthUser, f: FormData) {
           personId,
           action,
           effective: data.start,
-          explanation: JSON.stringify(data),
+          explanation: [
+            data.firstName,
+            data.lastName,
+            "· تولد",
+            data.birth,
+          ].join(" "),
         },
       });
     } else {
@@ -167,7 +187,13 @@ export async function change(u: AuthUser, f: FormData) {
             data: { priority },
           });
         }
-      } else
+      } else if (
+        ["salary", "draft", "refresh", "review", "finalize", "settle"].includes(
+          action,
+        )
+      )
+        target = await payroll(db, p, f, action, actor);
+      else
         target = await workflow(
           db,
           f,

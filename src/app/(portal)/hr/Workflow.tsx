@@ -91,7 +91,10 @@ export default function Workflow({
                     [
                       "مبلغ " + limit,
                       "پرداخت " + r.paid,
-                      "مانده " + (limit - r.paid),
+                      "مانده پرداخت " + (limit - r.paid),
+                      "مانده بازپرداخت " +
+                        (r.paid -
+                          r.recoveries.reduce((sum, x) => sum + x.amount, 0n)),
                       r.loan ? "قسط " + r.loan.installment : "",
                     ].join(" · ")}
               </p>

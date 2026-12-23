@@ -54,4 +54,3 @@ CREATE INDEX IF NOT EXISTS "EmploymentHistory_personId_idx" ON "EmploymentHistor
 
 -- CreateIndex
 CREATE INDEX IF NOT EXISTS "HrAudit_personId_created_idx" ON "HrAudit"("personId", "created");
-
