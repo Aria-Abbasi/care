@@ -199,9 +199,13 @@ async function test() {
     }),
   );
 
+  const parsedSnap = JSON.parse(snap.content);
+  const snapLines: string[] = Array.isArray(parsedSnap)
+    ? parsedSnap
+    : parsedSnap.lines;
   const blob = await renderReport(
     "فیش حقوقی",
-    JSON.parse(snap.content).map((text: string) => ({ text })),
+    snapLines.map((text: string) => ({ text })),
     createCanvas(1, 1) as unknown as HTMLCanvasElement,
   );
   assert.equal(await blob.slice(0, 5).text(), "%PDF-");

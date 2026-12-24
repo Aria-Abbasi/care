@@ -21,6 +21,13 @@ for _ in range(2):
 # 2. Verify foreign keys & all append-only/lock triggers
 with sqlite3.connect(db) as conn:
     assert not conn.execute('pragma foreign_key_check').fetchall()
+    # Ensure FinalSettlement trigger is registered and actively blocks updates/deletes
+    triggers = {
+        r[0]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+    }
+    assert 'FinalSettlement_no_update' in triggers
+    assert 'FinalSettlement_no_delete' in triggers
     for sql in [
         "DELETE FROM Payment",
         "UPDATE Payment SET amount=0",

@@ -25,16 +25,137 @@ function parseSnapshotLines(content: string): string[] {
   return [];
 }
 
-export default function Payroll({ p, admin }: { p: Person; admin: boolean }) {
+export default function Payroll({
+  p,
+  admin,
+  selectedPreviewMonth,
+}: {
+  p: Person;
+  admin: boolean;
+  selectedPreviewMonth?: string;
+}) {
   const id = p.id;
   const jalaliMonths = recentJalaliMonths(13);
+  const preview = p.livePreview;
+  const calc = preview?.calculation;
 
   return (
-    <section>
-      <h2>حقوق روزانه و فیش‌های حقوقی · تومان</h2>
+    <section id="hr-payroll">
+      <h2>حقوق روزانه، پیش‌نمایش و فیش‌های حقوقی · تومان</h2>
 
       {admin && (
         <div className="space-y-4 mt-3">
+          {/* Live Payroll Preview Card */}
+          {preview && (
+            <div className="rounded-2xl border border-teal-200 dark:border-teal-900/70 bg-teal-50/40 dark:bg-teal-950/20 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                    پیش‌نمایش زنده حقوق — {preview.monthLabelFa}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    {preview.isProjection
+                      ? "پیش‌بینی دوره جاری (دوره هنوز به پایان نرسیده است — غیرقابل نهایی‌سازی تا پایان ماه یا پایان همکاری)"
+                      : "مبالغ واقعی قابل نهایی‌سازی برای این دوره"}
+                  </p>
+                </div>
+                <form className="flex items-center gap-2">
+                  <input type="hidden" name="id" value={id} />
+                  <select
+                    name="previewMonth"
+                    defaultValue={selectedPreviewMonth || preview.month}
+                    aria-label="انتخاب ماه پیش‌نمایش"
+                  >
+                    {jalaliMonths.map((m) => (
+                      <option key={m.key} value={m.key}>
+                        {m.labelFa}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="min-h-11 rounded-xl bg-slate-800 dark:bg-slate-700 text-white px-3 py-2 text-xs font-bold">
+                    نمایش
+                  </button>
+                </form>
+              </div>
+
+              {preview.error ? (
+                <p className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                  {preview.error}
+                </p>
+              ) : (
+                calc && (
+                  <div className="space-y-3 text-xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div className="rounded-xl bg-white dark:bg-slate-900 p-2.5 border border-slate-200 dark:border-slate-800">
+                        <div className="text-slate-500">روزهای ماه / اشتغال</div>
+                        <div className="font-bold mt-0.5">
+                          {toPersianDigitsStr(String(calc.totalCalendarDays))} /{" "}
+                          {toPersianDigitsStr(String(calc.eligibleEmploymentDays))} روز
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-white dark:bg-slate-900 p-2.5 border border-slate-200 dark:border-slate-800">
+                        <div className="text-slate-500">مرخصی / قابل پرداخت</div>
+                        <div className="font-bold mt-0.5">
+                          {toPersianDigitsStr(String(calc.leaveDays))} /{" "}
+                          {toPersianDigitsStr(String(calc.payableDays))} روز
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-white dark:bg-slate-900 p-2.5 border border-slate-200 dark:border-slate-800">
+                        <div className="text-slate-500">ناخالص حقوق</div>
+                        <div className="font-bold mt-0.5">{formatToman(calc.gross)}</div>
+                      </div>
+                      <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 p-2.5 border border-emerald-200 dark:border-emerald-900">
+                        <div className="text-emerald-800 dark:text-emerald-300">خالص قابل پرداخت</div>
+                        <div className="font-black mt-0.5 text-emerald-900 dark:text-emerald-200">
+                          {formatToman(calc.net)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {calc.rateBreakdown.length > 0 && (
+                      <div className="rounded-xl bg-white dark:bg-slate-900 p-3 border border-slate-200 dark:border-slate-800 space-y-1">
+                        <div className="font-bold text-slate-700 dark:text-slate-200">
+                          تفکیک حقوق روزانه بر اساس تاریخ اجرا:
+                        </div>
+                        {calc.rateBreakdown.map((seg, i) => (
+                          <p key={i} className="text-slate-600 dark:text-slate-300">
+                            {seg.fromJalali} تا {seg.toJalali} ·{" "}
+                            {toPersianDigitsStr(String(seg.days))} روز ×{" "}
+                            {formatToman(seg.dailyRateRial)} ={" "}
+                            <strong>{formatToman(seg.subtotalRial)}</strong>
+                          </p>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                      <div>مزایای تضمینی: {formatToman(calc.guaranteedEarnings)}</div>
+                      <div>تعدیل/پاداش پرداخت‌نشده: {formatToman(calc.adjustmentsEarning)}</div>
+                      <div>بدهی قبلی: {formatToman(calc.previousDebtDue)}</div>
+                      <div>کسر اقساط وام: {formatToman(calc.loans)}</div>
+                      <div>کسر مساعده: {formatToman(calc.advances)}</div>
+                      <div>سایر کسورات: {formatToman(calc.deductions)}</div>
+                      <div>جمع کسورات کسرشده: {formatToman(calc.totalDeductionsRecovered)}</div>
+                      <div className="font-bold text-rose-700 dark:text-rose-300">
+                        بدهی باقی‌مانده انتقالی: {formatToman(calc.carryForwardDebt)}
+                      </div>
+                    </div>
+
+                    {calc.standalonePaidInPeriod.length > 0 && (
+                      <div className="rounded-xl bg-slate-100 dark:bg-slate-800/70 p-2.5 text-[11px] text-slate-600 dark:text-slate-300">
+                        <strong>پرداخت‌های مستقل انجام‌شده در این ماه (مجدداً به حقوق اضافه نمی‌شوند):</strong>{" "}
+                        {calc.standalonePaidInPeriod
+                          .map((sp) => `${sp.title} (${formatToman(sp.amountRial)})`)
+                          .join(" · ")}
+                      </div>
+                    )}
+                  </div>
+                )
+              )}
+            </div>
+          )}
+
+          {/* Daily Salary Rate History */}
           <details open={p.dailyRates.length === 0}>
             <summary>نرخ حقوق روزانه (مبتنی بر تاریخ اجرا)</summary>
             <Form id={id} op="dailyRate" title="ثبت نرخ روزانه">
@@ -99,10 +220,14 @@ export default function Payroll({ p, admin }: { p: Person; admin: boolean }) {
             </details>
           )}
 
-          <Form id={id} op="draft" title="محاسبه پیش‌نویس حقوق">
+          <Form id={id} op="draft" title="ایجاد پیش‌نویس حقوق">
             <label className="grid gap-1 text-xs font-bold text-slate-700 dark:text-slate-200">
               <span>دوره شمسی (ماه حقوقی)</span>
-              <select name="month" required defaultValue={jalaliMonths[0]?.key}>
+              <select
+                name="month"
+                required
+                defaultValue={selectedPreviewMonth || jalaliMonths[1]?.key || jalaliMonths[0]?.key}
+              >
                 {jalaliMonths.map((m) => (
                   <option key={m.key} value={m.key}>
                     {m.labelFa} ({toPersianDigitsStr(String(m.daysInMonth))} روز)
@@ -114,6 +239,7 @@ export default function Payroll({ p, admin }: { p: Person; admin: boolean }) {
         </div>
       )}
 
+      {/* Payroll Records & Immutable Payslips */}
       <div className="divide-y divide-slate-200 dark:divide-slate-800 mt-4">
         {p.payroll.length === 0 && (
           <p className="py-3 text-xs text-slate-500">فیش حقوقی ثبت نشده است.</p>
@@ -123,10 +249,10 @@ export default function Payroll({ p, admin }: { p: Person; admin: boolean }) {
             ? [
                 ...parseSnapshotLines(r.snapshot.content),
                 r.paidDate
-                  ? `پرداخت‌شده در ${isoToJalaliDisplay(r.paidDate)} · محل: ${r.location}`
+                  ? `وضعیت پرداخت: پرداخت‌شده در ${isoToJalaliDisplay(r.paidDate)} · محل: ${r.location}`
                   : r.net === 0n
-                    ? "خالص صفر — بدون نیاز به پرداخت نقدی"
-                    : "در انتظار ثبت پرداخت",
+                    ? "وضعیت پرداخت: خالص صفر — بدون نیاز به پرداخت نقدی"
+                    : "وضعیت پرداخت: در انتظار ثبت پرداخت",
               ]
             : [];
           const draft = r.status === "DRAFT";
@@ -146,12 +272,18 @@ export default function Payroll({ p, admin }: { p: Person; admin: boolean }) {
 
               {r.snapshot ? (
                 <>
-                  <div className="grid sm:grid-cols-2 gap-2 my-3 text-xs bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl">
+                  <div className="grid sm:grid-cols-2 gap-2 my-3 text-xs bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/70">
                     {lines.map((l, i) => (
-                      <p key={i}>{l}</p>
+                      <p key={i} className={l.startsWith("خالص پرداختی") ? "font-black text-emerald-800 dark:text-emerald-300" : ""}>
+                        {l}
+                      </p>
                     ))}
                   </div>
-                  <Slip month={r.month} lines={lines} />
+                  <Slip
+                    month={r.month}
+                    title={`فیش حقوقی ${formatPeriodLabel(r.month)}`}
+                    lines={lines}
+                  />
                 </>
               ) : (
                 <p className="text-xs text-slate-700 dark:text-slate-300">
@@ -164,7 +296,7 @@ export default function Payroll({ p, admin }: { p: Person; admin: boolean }) {
               )}
 
               {admin && !r.snapshot && (
-                <div className="flex flex-wrap gap-2">
+                <div className="no-print flex flex-wrap gap-2">
                   <Form
                     id={id}
                     op="refresh"
@@ -195,21 +327,23 @@ export default function Payroll({ p, admin }: { p: Person; admin: boolean }) {
               )}
 
               {admin && r.status === "FINALIZED" && (
-                <Form
-                  id={id}
-                  op="settle"
-                  target={r.id}
-                  title={r.net === 0n ? "بستن فیش (خالص صفر)" : "ثبت پرداخت حقوق"}
-                  confirmMessage="آیا از ثبت تسویه این فیش حقوقی اطمینان دارید؟"
-                >
-                  <JalaliDateField name="paidDate" label="تاریخ تسویه" />
-                  <Input
-                    name="location"
-                    label="محل / روش پرداخت"
-                    optional={r.net === 0n}
-                    placeholder={r.net === 0n ? "تسویه بدون پرداخت نقدی" : "انتقال بانکی"}
-                  />
-                </Form>
+                <div className="no-print">
+                  <Form
+                    id={id}
+                    op="settle"
+                    target={r.id}
+                    title={r.net === 0n ? "بستن فیش (خالص صفر)" : "ثبت پرداخت حقوق"}
+                    confirmMessage="آیا از ثبت تسویه این فیش حقوقی اطمینان دارید؟"
+                  >
+                    <JalaliDateField name="paidDate" label="تاریخ تسویه" />
+                    <Input
+                      name="location"
+                      label="محل / روش پرداخت"
+                      optional={r.net === 0n}
+                      placeholder={r.net === 0n ? "تسویه بدون پرداخت نقدی" : "انتقال بانکی"}
+                    />
+                  </Form>
+                </div>
               )}
             </article>
           );

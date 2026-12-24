@@ -16,6 +16,14 @@ async function run() {
       passwordHash: "unused",
     },
   });
+  const nurse = await prisma.user.create({
+    data: {
+      role: "NURSE",
+      username: "qa_nurse",
+      fullName: "پرستار آزمایشی",
+      passwordHash: "unused",
+    },
+  });
   for (let i = 0; i < 4; i++) {
     const common = {
       nurseId: u.id,
@@ -69,38 +77,142 @@ async function run() {
   ]);
   let errors = 0;
   const p = await c.newPage();
-  p.setDefaultTimeout(5500);
-  p.on("pageerror", () => errors++);
-  p.on("console", (m) => {
-    if (m.type() === "error") errors++;
+  p.setDefaultTimeout(7500);
+  p.on("pageerror", (err) => {
+    console.error("PAGEERROR:", err.message);
+    errors++;
   });
+  p.on("console", (msg) => {
+    if (msg.type() === "error") {
+      console.error("CONSOLE ERROR:", msg.text());
+      errors++;
+    }
+  });
+  p.on("dialog", (d) => d.accept());
 
+  // =========================================================================
+  // Real Interactive HR & Payroll Browser Workflow (v2.5.3 - v2.5.5)
+  // =========================================================================
+  await p.setViewportSize({ width: 1280, height: 900 });
   await p.goto(url + "/hr");
-  await p.getByText("افزودن از کاربران سامانه").click();
+  await p.getByText("افزودن پرسنل از کاربران مجاز سامانه").click();
   await p.locator("[name=userId]").selectOption(u.id);
   const submitHr = async (op, fields = {}) => {
-    const form = p.locator('form:has(input[name=action][value="' + op + '"])');
-    for (const [key, value] of Object.entries(fields))
-      await form.locator('[name="' + key + '"]').fill(value);
-    await Promise.all([p.waitForNavigation(), form.locator("button").click()]);
+    const form = p.locator('form:has(input[name=action][value="' + op + '"])').first();
+    for (const [key, value] of Object.entries(fields)) {
+      const el = form.locator('[name="' + key + '"]');
+      const tag = await el.evaluate((n) => n.tagName);
+      if (tag === "SELECT") await el.selectOption(value);
+      else await el.fill(value);
+    }
+    await Promise.all([p.waitForNavigation(), form.locator('button[type="submit"]').click()]);
     assert.match(p.url(), /hr\?id=/);
   };
   await submitHr("create", {
     firstName: "کاربر",
     lastName: "آزمایشی",
-    birth: "1990-01-01",
-    start: "2020-01-01",
+    birth: "1369/01/01",
+    start: "1403/01/01",
   });
-  await p.getByText("تنظیم حقوق", { exact: true }).click();
-  await submitHr("salary", { effective: "2024-01-01", base: "10000" });
-  await submitHr("draft", { month: "2024-01" });
+  const hrProfileUrl = p.url();
+
+  // Register bank account, verify default masked display & audited reveal button
+  await p.getByText("افزودن حساب بانکی جدید").click();
+  await submitHr("bank", {
+    bank: "ملت",
+    number: "0123456789",
+    iban: "IR062960000000100324200001",
+    card: "4111-1111-1111-1111",
+  });
+  assert(await p.getByText("••••1111").first().isVisible());
+  assert.equal(await p.getByText("4111111111111111").count(), 0, "Plaintext card must NOT be in default HTML");
+  await p.getByText("نمایش اطلاعات کامل حساب").click();
+  await p.getByText("4111111111111111").waitFor();
+
+  // Register effective daily salary rate in Toman (2,000,000 toman/day)
+  await submitHr("dailyRate", {
+    effective: "1403/01/01",
+    dailyRate: "2,000,000",
+    explanation: "نرخ روزانه آزمایشی",
+  });
+
+  // Submit & approve an advance request & a loan request, disburse loan
+  await p.getByText("ثبت درخواست مساعده").click();
+  await submitHr("advance", {
+    amount: "5,000,000",
+    explanation: "مساعده آزمایشی",
+  });
+  await submitHr("approve", { note: "موافقت شد" });
+
+  await p.getByText("ثبت درخواست وام").click();
+  await submitHr("loan", {
+    amount: "10,000,000",
+    installment: "3,000,000",
+    repaymentStartMonth: "1404-11",
+    explanation: "وام آزمایشی",
+  });
+  await submitHr("approve", { note: "تأیید وام" });
+
+  // Draft, review, finalize a completed Jalali month & download Persian RTL PDF payslip!
+  const prevMonthOption = await p
+    .locator('form:has(input[name=action][value="draft"]) select[name="month"] option')
+    .nth(1)
+    .getAttribute("value");
+  assert(prevMonthOption, "Expected a completed Jalali month option");
+  await submitHr("draft", { month: prevMonthOption });
   await submitHr("review");
   await submitHr("finalize");
-  const download = p.waitForEvent("download");
-  await p.getByText("دریافت فیش PDF").click();
-  assert.equal((await download).suggestedFilename(), "payslip-2024-01.pdf");
-  console.log("HR browser checks passed");
 
+  const download = p.waitForEvent("download");
+  await p.getByText("دریافت فیش PDF").first().click();
+  assert.equal(
+    (await download).suggestedFilename(),
+    `payslip-${prevMonthOption}.pdf`,
+  );
+
+  // Capture key HR interactive workflow screenshots in light & dark mode across all 9 viewports
+  const hrMainCount = await p.locator("main").count();
+  assert.equal(hrMainCount, 1);
+
+  for (const theme of ["light", "dark"]) {
+    await p.addInitScript((t) => localStorage.setItem("care_theme", t), theme);
+    for (const w of [375, 390, 430, 768, 820, 1024, 1280, 1440, 1920]) {
+      await p.setViewportSize({ width: w, height: 1000 });
+      await p.goto(hrProfileUrl);
+      await p.waitForTimeout(120);
+      const layout = await p.evaluate(() => [
+        document.documentElement.scrollWidth - innerWidth,
+        document.documentElement.dir,
+        document.documentElement.classList.contains("dark"),
+      ]);
+      assert.equal(layout[0], 0, `HR horizontal overflow at ${w}-${theme}: ${layout[0]}`);
+      assert.equal(layout[1], "rtl", `HR dir mismatch at ${w}-${theme}`);
+      assert.equal(layout[2], theme === "dark", `HR theme mismatch at ${w}-${theme}`);
+      if ([375, 768, 1280, 1920].includes(w)) {
+        await p.screenshot({
+          path: `${process.env.QA_SHOTS}/${w}-${theme}-hr.png`,
+          fullPage: true,
+          animations: "disabled",
+        });
+      }
+    }
+  }
+
+  // Verify NURSE employee view sees own profile with ZERO bank data
+  const nurseCtx = await b.newContext();
+  await nurseCtx.addCookies([
+    { name: "care_token", value: await signToken(nurse, nurse.updatedAt), url },
+  ]);
+  const np = await nurseCtx.newPage();
+  await np.goto(url + "/hr");
+  assert.equal(await np.getByText("حساب‌های بانکی").count(), 0);
+  await nurseCtx.close();
+
+  console.log("HR browser checks passed (9 viewports × light/dark + interactive flows)");
+
+  // =========================================================================
+  // Existing Clinical Browser Regression Suite
+  // =========================================================================
   const camera = async (setting) =>
     c.grantPermissions(setting === "granted" ? ["camera"] : [], {
       origin: url,

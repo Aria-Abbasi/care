@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent, type HTMLAttributes, type ReactNode } from "react";
 import JalaliDatePicker from "@/components/JalaliDatePicker";
+import { isoToJalali, jalaliToISO, toEnglishDigits } from "@/lib/jalali";
 
 function makeIdemKey() {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -111,12 +112,17 @@ export function Input({
   );
 }
 
+/**
+ * Dual-mode Jalali date field: supports both direct Jalali text entry
+ * (e.g. 1404/01/15 or 1369/01/01) AND the accessible JalaliDatePicker dialog.
+ * Always submits canonical Jalali or ISO string cleanly for server-side parseHrDate.
+ */
 export function JalaliDateField({
   name,
   label,
   value = "",
   optional = false,
-  placeholder = "مثلاً ۱۴۰۴/۰۱/۰۱",
+  placeholder = "مثلاً 1404/01/01",
 }: {
   name: string;
   label: string;
@@ -124,18 +130,52 @@ export function JalaliDateField({
   optional?: boolean;
   placeholder?: string;
 }) {
+  const initialDisplay = value ? toEnglishDigits(isoToJalali(value)) : "";
+  const [text, setText] = useState(initialDisplay);
   const [iso, setIso] = useState(value);
+
+  function handleTextChange(raw: string) {
+    setText(raw);
+    const norm = toEnglishDigits(raw.trim());
+    if (/^1[2345]\d{2}[/-]\d{1,2}[/-]\d{1,2}$/.test(norm)) {
+      const converted = jalaliToISO(norm.replace(/-/g, "/"));
+      setIso(converted);
+    } else if (/^(?:19|20|21)\d{2}-\d{2}-\d{2}$/.test(norm)) {
+      setIso(norm);
+    } else {
+      setIso("");
+    }
+  }
+
+  function handlePickerChange(nextIso: string) {
+    setIso(nextIso);
+    setText(nextIso ? toEnglishDigits(isoToJalali(nextIso)) : "");
+  }
+
   return (
-    <div className="grid gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 w-48 max-w-full">
+    <div className="grid gap-1 text-xs font-bold text-slate-700 dark:text-slate-200 w-52 max-w-full">
       <span>{label}</span>
-      <input type="hidden" name={name} value={iso} required={!optional} />
-      <JalaliDatePicker
-        value={iso}
-        onChange={setIso}
-        required={!optional}
-        ariaLabel={label}
-        placeholder={placeholder}
-      />
+      <div className="flex items-center gap-1.5">
+        <input
+          type="text"
+          name={name}
+          required={!optional}
+          value={text}
+          onChange={(e) => handleTextChange(e.target.value)}
+          placeholder={placeholder}
+          dir="ltr"
+          className="min-h-11 min-w-0 flex-1 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-900 dark:text-slate-100"
+        />
+        <div className="w-11 shrink-0">
+          <JalaliDatePicker
+            value={iso}
+            onChange={handlePickerChange}
+            ariaLabel={label}
+            placeholder=""
+            className="justify-center px-2"
+          />
+        </div>
+      </div>
     </div>
   );
 }

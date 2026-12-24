@@ -31,7 +31,11 @@ import {
   extractIdempotencyKey,
   recordIdempotency,
 } from "./hrIdempotency";
-import { payroll } from "./hrPayroll";
+import { payroll, previewPayroll } from "./hrPayroll";
+import {
+  computeFinalSettlementSummary,
+  recordFinalSettlement,
+} from "./hrSettlement";
 import { workflow } from "./hrWorkflow";
 import { prisma } from "./prisma";
 import type { AuthUser } from "./session";
@@ -53,13 +57,16 @@ export {
   computeLoanStatus,
 } from "./hrFinance";
 
+export { previewPayroll } from "./hrPayroll";
+export { computeFinalSettlementSummary } from "./hrSettlement";
+
 const ELIGIBLE_ROLES = new Set(["ADMIN", "NURSE"]);
 
 function isEligibleRole(role: string): boolean {
   return ELIGIBLE_ROLES.has(role);
 }
 
-export async function profile(u: AuthUser, id: string) {
+export async function profile(u: AuthUser, id: string, previewMonth?: string) {
   if (!isEligibleRole(u.role)) return null;
   const admin = u.role === "ADMIN";
   if (admin && !id) return null;
@@ -98,6 +105,7 @@ export async function profile(u: AuthUser, id: string) {
       },
       accounts: admin ? { orderBy: { priority: "desc" } } : false,
       events: { orderBy: { submitted: "desc" } },
+      settlements: admin ? { orderBy: { created: "desc" } } : false,
       user: { select: { username: true, fullName: true, role: true, isActive: true } },
     },
   });
@@ -108,6 +116,7 @@ export async function profile(u: AuthUser, id: string) {
       ...p.events.map((e) => e.actor),
       ...p.dailyRates.map((r) => r.actor),
       ...p.adjustments.map((a) => a.actor),
+      ...(p.settlements || []).map((s) => s.actor),
       ...p.requests.map((r) => r.reviewer).filter((x): x is string => Boolean(x)),
     ]),
   ];
@@ -129,9 +138,21 @@ export async function profile(u: AuthUser, id: string) {
 
   const currentMonth = tehranTodayJalaliMonth();
   const { startIso: currentStartIso } = periodBounds(currentMonth);
-  const advanceAvailability = await prisma.$transaction((tx) =>
-    calculateAdvanceAvailability(tx, p, currentMonth),
-  );
+  const { advanceAvailability, livePreview, settlement } =
+    await prisma.$transaction(async (tx) => {
+      const advAvail = await calculateAdvanceAvailability(tx, p, currentMonth);
+      const preview = admin
+        ? await previewPayroll(tx, p, previewMonth || currentMonth)
+        : null;
+      const settle = admin
+        ? await computeFinalSettlementSummary(tx, p, actorNames)
+        : null;
+      return {
+        advanceAvailability: advAvail,
+        livePreview: preview,
+        settlement: settle,
+      };
+    });
 
   const loans = p.requests
     .filter((r) => r.loan)
@@ -155,6 +176,8 @@ export async function profile(u: AuthUser, id: string) {
     storageCurrency: "RIAL" as const,
     accounts,
     advanceAvailability,
+    livePreview,
+    settlement,
     loans,
     advances,
     ledger,
@@ -488,6 +511,8 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
               data: { priority },
             });
           }
+        } else if (action === "recordSettlement") {
+          target = await recordFinalSettlement(db, p, f, actor);
         } else if (
           [
             "dailyRate",

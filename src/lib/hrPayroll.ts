@@ -473,6 +473,55 @@ export async function calculateDailyPayroll(
   };
 }
 
+export interface PayrollPreviewResult {
+  month: string;
+  monthLabelFa: string;
+  isProjection: boolean;
+  canFinalizeNow: boolean;
+  calculation: PayrollCalculationResult | null;
+  error: string | null;
+  errorCode: string | null;
+}
+
+export async function previewPayroll(
+  db: DB,
+  p: Personnel,
+  rawMonth: string,
+): Promise<PayrollPreviewResult> {
+  const month = parseJalaliMonth(rawMonth);
+  const info = jalaliMonthInfo(month);
+  const nowIso = today();
+  const isProjection =
+    nowIso < info.endIso && (!p.terminated || p.terminated > nowIso);
+  const canFinalizeNow = !isProjection;
+
+  try {
+    const calculation = await calculateDailyPayroll(db, p, month);
+    return {
+      month,
+      monthLabelFa: info.labelFa,
+      isProjection,
+      canFinalizeNow,
+      calculation,
+      error: null,
+      errorCode: null,
+    };
+  } catch (err) {
+    return {
+      month,
+      monthLabelFa: info.labelFa,
+      isProjection,
+      canFinalizeNow,
+      calculation: null,
+      error:
+        err instanceof HrError
+          ? err.message
+          : "امکان پیش‌نمایش حقوق برای این دوره وجود ندارد",
+      errorCode: err instanceof HrError ? err.code : "PREVIEW_UNAVAILABLE",
+    };
+  }
+}
+
 export function buildPayslipSnapshotContent(
   p: Personnel,
   calc: PayrollCalculationResult,
@@ -480,6 +529,7 @@ export function buildPayslipSnapshotContent(
   const lines: string[] = [
     `نام و نام خانوادگی: ${p.firstName} ${p.lastName}`,
     `کد پرسنلی: ${p.id}`,
+    `تاریخ شروع همکاری: ${isoToJalaliDisplay(p.start)}${p.terminated ? ` · پایان همکاری: ${isoToJalaliDisplay(p.terminated)}` : ""}`,
     `دوره حقوقی: ${calc.monthLabelFa} (${isoToJalaliDisplay(calc.startIso)} تا ${isoToJalaliDisplay(calc.endIso)})`,
     "واحد مبالغ: تومان",
     `روزهای تقویمی ماه: ${toPersianDigitsStr(String(calc.totalCalendarDays))} روز`,
@@ -532,7 +582,45 @@ export function buildPayslipSnapshotContent(
     }
   }
 
-  return JSON.stringify(lines);
+  const payload = {
+    version: 2,
+    currency: "TOMAN",
+    storageUnit: "RIAL",
+    employeeName: `${p.firstName} ${p.lastName}`,
+    personId: p.id,
+    startIso: p.start,
+    terminatedIso: p.terminated,
+    month: calc.month,
+    monthLabelFa: calc.monthLabelFa,
+    startIsoPeriod: calc.startIso,
+    endIsoPeriod: calc.endIso,
+    totalCalendarDays: calc.totalCalendarDays,
+    eligibleEmploymentDays: calc.eligibleEmploymentDays,
+    leaveDays: calc.leaveDays,
+    payableDays: calc.payableDays,
+    rateBreakdown: calc.rateBreakdown.map((seg) => ({
+      fromJalali: seg.fromJalali,
+      toJalali: seg.toJalali,
+      days: seg.days,
+      dailyRateRial: String(seg.dailyRateRial),
+      subtotalRial: String(seg.subtotalRial),
+    })),
+    grossRial: String(calc.gross),
+    advancesRial: String(calc.advances),
+    loansRial: String(calc.loans),
+    deductionsRial: String(calc.configuredDeductionsRecovered),
+    netRial: String(calc.net),
+    carryForwardDebtRial: String(calc.carryForwardDebt),
+    standalonePaidInPeriod: calc.standalonePaidInPeriod.map((sp) => ({
+      dateJalali: isoToJalaliDisplay(sp.dateIso),
+      title: sp.title,
+      amountRial: String(sp.amountRial),
+      reference: sp.reference,
+    })),
+    lines,
+  };
+
+  return JSON.stringify(payload);
 }
 
 export async function payroll(
@@ -737,6 +825,16 @@ export async function payroll(
     "فقط فیش بررسی‌شده قابل نهایی‌سازی است",
     "INVALID_TRANSITION",
   );
+
+  // Guard against accidentally closing an incomplete payroll period unless employee is terminated
+  const nowIso = today();
+  if (nowIso < calc.endIso && (!p.terminated || p.terminated > nowIso)) {
+    throw new HrError(
+      400,
+      "دوره حقوقی جاری هنوز به پایان نرسیده است و تنها پس از پایان ماه یا ثبت پایان همکاری قابل نهایی‌سازی است",
+      "INCOMPLETE_PAYROLL_PERIOD",
+    );
+  }
 
   // Enforce chronological finalization (cannot finalize an earlier period after a later period is locked)
   const laterLocked = await db.payrollRecord.findFirst({

@@ -52,7 +52,12 @@ export async function GET(r: NextRequest) {
       { status: 403, headers: NO_STORE },
     );
   }
-  const p = await profile(u, r.nextUrl.searchParams.get("id") || "");
+  const previewMonth = r.nextUrl.searchParams.get("previewMonth") || undefined;
+  const p = await profile(
+    u,
+    r.nextUrl.searchParams.get("id") || "",
+    previewMonth,
+  );
   return jsonBigInt(p, p ? 200 : 404);
 }
 

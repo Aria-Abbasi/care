@@ -542,6 +542,7 @@ model Personnel {
   salaries    SalaryConfig[]
   dailyRates  DailySalaryRate[]
   adjustments HrAdjustment[]
+  settlements FinalSettlement[]
   payroll     PayrollRecord[]
   requests    HrRequest[]
   payments    Payment[]
@@ -779,4 +780,23 @@ model PayslipSnapshot {
   payroll   PayrollRecord @relation(fields: [id], references: [id], onDelete: Restrict)
   content   String
   finalized DateTime      @default(now())
+}
+
+model FinalSettlement {
+  id                  String    @id @default(cuid())
+  personId            String
+  person              Personnel @relation(fields: [personId], references: [id], onDelete: Restrict)
+  settlementDate      String
+  lastWorkingDay      String
+  unpaidSalaries      BigInt
+  outstandingAdvances BigInt
+  outstandingLoans    BigInt
+  otherObligations    BigInt
+  netDueToEmployee    BigInt
+  remainingDebt       BigInt
+  explanation         String
+  actor               String
+  created             DateTime  @default(now())
+
+  @@index([personId, created])
 }

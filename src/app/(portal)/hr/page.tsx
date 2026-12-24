@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import BankReveal from "./BankReveal";
 import { Form, Input, JalaliDateField } from "./forms";
 import Payroll from "./Payroll";
+import Settlement from "./Settlement";
 import Workflow from "./Workflow";
 
 export default async function HR({
@@ -15,6 +16,7 @@ export default async function HR({
     id?: string;
     q?: string;
     status?: string;
+    previewMonth?: string;
     error?: string;
     msg?: string;
   }>;
@@ -25,7 +27,7 @@ export default async function HR({
 
   const admin = u.role === "ADMIN";
   const s = await searchParams;
-  const p = await profile(u, s.id || "");
+  const p = await profile(u, s.id || "", s.previewMonth);
   const q = s.q || "";
 
   const users = admin
@@ -73,13 +75,13 @@ export default async function HR({
           name="birth"
           label="تاریخ تولد"
           value={v?.birth || ""}
-          placeholder="انتخاب تاریخ تولد"
+          placeholder="1369/01/01"
         />
         <JalaliDateField
           name="start"
           label="تاریخ شروع همکاری"
           value={v?.start || ""}
-          placeholder="انتخاب تاریخ شروع"
+          placeholder="1403/01/01"
         />
       </>
     );
@@ -88,10 +90,10 @@ export default async function HR({
   return (
     <div
       dir="rtl"
-      className="mx-auto max-w-5xl p-4 space-y-5 text-sm break-words [overflow-wrap:anywhere] [&_section]:border [&_section]:border-slate-200 dark:[&_section]:border-slate-800 [&_section]:bg-white dark:[&_section]:bg-slate-900 [&_section]:rounded-2xl [&_section]:p-5 [&_h2]:font-bold [&_h2]:text-lg [&_select]:min-h-11 [&_select]:px-3 [&_select]:py-2 [&_select]:rounded-xl [&_select]:border [&_select]:border-slate-300 dark:[&_select]:border-slate-700 [&_select]:text-slate-900 dark:[&_select]:text-slate-100 [&_select]:bg-white dark:[&_select]:bg-slate-900 [&_summary]:cursor-pointer [&_summary]:font-bold"
+      className="mx-auto max-w-5xl p-3 sm:p-4 space-y-5 text-sm break-words [overflow-wrap:anywhere] [&_section]:border [&_section]:border-slate-200 dark:[&_section]:border-slate-800 [&_section]:bg-white dark:[&_section]:bg-slate-900 [&_section]:rounded-2xl [&_section]:p-4 sm:[&_section]:p-5 [&_h2]:font-bold [&_h2]:text-base sm:[&_h2]:text-lg [&_select]:min-h-11 [&_select]:px-3 [&_select]:py-2 [&_select]:rounded-xl [&_select]:border [&_select]:border-slate-300 dark:[&_select]:border-slate-700 [&_select]:text-slate-900 dark:[&_select]:text-slate-100 [&_select]:bg-white dark:[&_select]:bg-slate-900 [&_summary]:cursor-pointer [&_summary]:font-bold"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-black text-slate-900 dark:text-slate-100">
+      <div className="no-print flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100">
           پرسنل و حقوق
         </h1>
         <span className="text-xs font-bold px-3 py-1 rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
@@ -102,14 +104,14 @@ export default async function HR({
       {s.error && (
         <p
           role="alert"
-          className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-xs font-bold text-rose-700 dark:text-rose-300"
+          className="no-print rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-xs font-bold text-rose-700 dark:text-rose-300"
         >
           {s.msg || "ثبت نشد. اطلاعات، دسترسی و وضعیت پرونده را بررسی کنید."}
         </p>
       )}
 
       {admin && (
-        <section>
+        <section className="no-print">
           <details>
             <summary>افزودن پرسنل از کاربران مجاز سامانه (مدیر / پرستار)</summary>
             <Form op="create" title="افزودن پرسنل">
@@ -143,10 +145,14 @@ export default async function HR({
             </button>
           </form>
 
-          <div className="max-h-60 overflow-auto divide-y divide-slate-200 dark:divide-slate-800">
+          <div className="max-h-56 overflow-auto divide-y divide-slate-200 dark:divide-slate-800">
             {people.map((x) => (
               <a
-                className="flex flex-wrap items-center justify-between gap-2 py-3 text-teal-700 dark:text-teal-300 hover:underline"
+                className={`flex flex-wrap items-center justify-between gap-2 py-2.5 px-2 rounded-lg transition ${
+                  p?.id === x.id
+                    ? "bg-teal-50 dark:bg-teal-950/50 text-teal-900 dark:text-teal-200"
+                    : "text-teal-700 dark:text-teal-300 hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                }`}
                 key={x.id}
                 href={"/hr?id=" + x.id}
               >
@@ -170,7 +176,7 @@ export default async function HR({
                   </span>
                   {x._count.requests > 0 && (
                     <span className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
-                      {toPersianDigits(x._count.requests)} درخواست در انتظار
+                      {toPersianDigits(x._count.requests)} درخواست
                     </span>
                   )}
                 </span>
@@ -182,7 +188,29 @@ export default async function HR({
 
       {p ? (
         <>
-          <section>
+          <nav
+            aria-label="بخش‌های پرونده پرسنلی"
+            className="no-print flex flex-wrap gap-2 text-xs font-bold"
+          >
+            <a href="#hr-profile" className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500">
+              مشخصات
+            </a>
+            {admin && (
+              <a href="#hr-bank" className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500">
+                حساب بانکی
+              </a>
+            )}
+            <a href="#hr-payroll" className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-teal-500">
+              حقوق و فیش‌ها
+            </a>
+            {admin && p.terminated && (
+              <a href="#hr-settlement" className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300">
+                تسویه نهایی
+              </a>
+            )}
+          </nav>
+
+          <section id="hr-profile" className="no-print">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2>
                 {p.firstName} {p.lastName} · {p.user.username}
@@ -195,7 +223,7 @@ export default async function HR({
                       : "bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
                   }`}
                 >
-                  {p.user.isActive ? "دسترسی ورود: فعال" : "دسترسی ورود: غیرفعال"}
+                  {p.user.isActive ? "ورود: فعال" : "ورود: غیرفعال"}
                 </span>
                 <span
                   className={`px-2.5 py-1 rounded-full ${
@@ -206,13 +234,13 @@ export default async function HR({
                 >
                   {p.terminated
                     ? `پایان همکاری: ${isoToJalaliDisplay(p.terminated)}`
-                    : "وضعیت اشتغال: فعال"}
+                    : "اشتغال: فعال"}
                 </span>
               </div>
             </div>
 
             <p className="my-3 text-slate-600 dark:text-slate-300">
-              تاریخ تولد: {isoToJalaliDisplay(p.birth)} ({toPersianDigits(age(p.birth))} سال) · شروع همکاری:{" "}
+              تولد: {isoToJalaliDisplay(p.birth)} ({toPersianDigits(age(p.birth))} سال) · شروع همکاری:{" "}
               {isoToJalaliDisplay(p.start)}
             </p>
 
@@ -262,9 +290,8 @@ export default async function HR({
             </details>
           </section>
 
-          {/* Bank accounts are strictly ADMIN-only; employees never receive bank data */}
           {admin && (
-            <section>
+            <section id="hr-bank" className="no-print">
               <h2>حساب‌های بانکی (محرمانه — فقط مدیر)</h2>
               <div className="divide-y divide-slate-200 dark:divide-slate-800 mt-2">
                 {p.accounts.length === 0 && (
@@ -317,8 +344,9 @@ export default async function HR({
             </section>
           )}
 
+          {admin && <Settlement p={p} />}
           <Workflow p={p} admin={admin} own={p.userId === u.id} />
-          <Payroll p={p} admin={admin} />
+          <Payroll p={p} admin={admin} selectedPreviewMonth={s.previewMonth} />
         </>
       ) : (
         <p className="text-slate-600 dark:text-slate-400">
