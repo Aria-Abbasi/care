@@ -7,9 +7,10 @@ async function main() {
   const origin = "https://care.example.test";
   process.env.CARE_PUBLIC_ORIGIN = origin;
   async function account(role: AuthUser["role"]) {
-    return db.user.create({
+    const { id, username, fullName } = await db.user.create({
       data: { role, username: role + "B", fullName: role, passwordHash: "!" },
     });
+    return { id, username, fullName, role };
   }
   const boss = await account("ADMIN"),
     coworker = await account("NURSE");

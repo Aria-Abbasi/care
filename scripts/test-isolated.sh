@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d /tmp/care-tests.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 export DATABASE_URL="file:$work/test.db" CARE_UPLOAD_DIR="$work/uploads" JWT_SECRET="$(openssl rand -hex 32)" NODE_ENV=test
+# Middleware fixtures exercise the request origin at localhost:3000.
+unset CARE_PUBLIC_ORIGIN CARE_TRUST_PROXY
 export PATH="$PWD/node_modules/.bin:$PATH"
 export CARE_BANK_KEY="$(openssl rand -hex 32)"
 prisma db push --skip-generate

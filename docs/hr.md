@@ -35,6 +35,11 @@
 3. On disaster recovery from `scripts/portable_backup.py`, restore the archive to a fresh staging directory, reset user passwords, generate a fresh `JWT_SECRET`, and restore the escrowed `CARE_BANK_KEY` so existing `BankAccount` rows remain readable.
 4. Key rotation requires an offline re-encryption pass over `BankAccount.sealed` and `BankAccount.fingerprint` before replacing `CARE_BANK_KEY`.
 
+## Release integrity checks
+- Payroll for a historical month caps recoveries at both period-end obligations and the live remaining collectible amount. Previously uncollected configured deductions are reconciled from locked daily payroll, effective rates and signed adjustments. They remain separate from loan and advance principal.
+- A new bank write requires successful decryption of all existing accounts. Failed HR readiness returns HTTP 503. The rollback path retains the live environment file, including any first-install key, and starts the prior image against the additive database. Keep a separately escrowed copy of the keys.
+- The isolated test suite uses a local request origin. The browser suite sets its own loopback origin.
+
 ## Independent Audit
 ```sh
 work=$(mktemp -d)
@@ -43,6 +48,7 @@ export JWT_SECRET="$(openssl rand -hex 32)" CARE_BANK_KEY="$(openssl rand -hex 3
 export CARE_PUBLIC_ORIGIN=http://127.0.0.1:3719
 npm test
 npm run build
-bash scripts/test-browser.sh
+# Use full Chromium for the synthetic camera, with matching playwright-core.
+CHROMIUM_PATH=/path/to/chrome bash scripts/test-browser.sh
 git diff --check bd3f628 HEAD
 ```
