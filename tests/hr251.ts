@@ -3,6 +3,8 @@ import { profile } from "../src/lib/hr";
 
 async function test() {
   const { run, emp, other, personId } = await fixture();
+  // Set daily rate so employee has valid projected salary for advance requests
+  await run("dailyRate", { effective: "1403/01/01", dailyRate: "100,000" });
   const leave = { start: "1404/01/10", end: "1404/01/12" }; // 2025-03-30 .. 2025-04-01
   await assert.rejects(run("leave", leave, emp)); // missing explanation
   await assert.rejects(

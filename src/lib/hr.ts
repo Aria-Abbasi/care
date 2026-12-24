@@ -16,8 +16,15 @@ import {
   HrError,
   isoToJalaliDisplay,
   periodBounds,
+  tehranTodayJalaliMonth,
   today,
 } from "./hrFields";
+import {
+  buildUnifiedLedger,
+  calculateAdvanceAvailability,
+  computeAdvanceStatus,
+  computeLoanStatus,
+} from "./hrFinance";
 import {
   checkIdempotency,
   computePayloadHash,
@@ -31,13 +38,20 @@ import type { AuthUser } from "./session";
 
 export {
   age,
+  formatPeriodLabel,
   formatRial,
   formatToman,
   HrError,
   isoToJalaliDisplay,
-  formatPeriodLabel,
 } from "./hrFields";
 export { verifyBankKeyReadiness } from "./hrBank";
+export {
+  buildLoanSchedule,
+  buildUnifiedLedger,
+  calculateAdvanceAvailability,
+  computeAdvanceStatus,
+  computeLoanStatus,
+} from "./hrFinance";
 
 const ELIGIBLE_ROLES = new Set(["ADMIN", "NURSE"]);
 
@@ -70,10 +84,11 @@ export async function profile(u: AuthUser, id: string) {
       },
       requests: {
         include: {
-          loan: true,
+          loan: { include: { installments: { orderBy: { seq: "asc" } } } },
           advance: true,
           leave: true,
-          recoveries: { select: { amount: true } },
+          payments: true,
+          recoveries: true,
         },
         orderBy: { submitted: "desc" },
       },
@@ -112,11 +127,37 @@ export async function profile(u: AuthUser, id: string) {
     ? (p.accounts || []).map((a, idx) => maskBankAccount(a, idx === 0))
     : [];
 
+  const currentMonth = tehranTodayJalaliMonth();
+  const { startIso: currentStartIso } = periodBounds(currentMonth);
+  const advanceAvailability = await prisma.$transaction((tx) =>
+    calculateAdvanceAvailability(tx, p, currentMonth),
+  );
+
+  const loans = p.requests
+    .filter((r) => r.loan)
+    .map((r) => computeLoanStatus(r, currentMonth));
+
+  const advances = p.requests
+    .filter((r) => r.advance)
+    .map((r) => computeAdvanceStatus(r, currentStartIso));
+
+  const ledger = buildUnifiedLedger({
+    payments: p.payments,
+    payroll: p.payroll,
+    adjustments: p.adjustments,
+    requests: p.requests,
+    currentJalaliMonth: currentMonth,
+  });
+
   return {
     ...p,
     currency: "TOMAN" as const,
     storageCurrency: "RIAL" as const,
     accounts,
+    advanceAvailability,
+    loans,
+    advances,
+    ledger,
     dailyRates: p.dailyRates.map((r) => ({
       ...r,
       actorName: actorNames[r.actor] || r.actor,
@@ -141,8 +182,18 @@ export async function revealBankAccount(
   personId: string,
   accountId: string,
 ): Promise<RevealedBankAccountView> {
-  check(u.role === "ADMIN", 403, "فقط مدیر سامانه مجاز به مشاهده کامل اطلاعات بانکی است", "FORBIDDEN");
-  check(personId && accountId, 400, "شناسه پرسنل و حساب بانکی الزامی است", "INVALID_FIELD");
+  check(
+    u.role === "ADMIN",
+    403,
+    "فقط مدیر سامانه مجاز به مشاهده کامل اطلاعات بانکی است",
+    "FORBIDDEN",
+  );
+  check(
+    personId && accountId,
+    400,
+    "شناسه پرسنل و حساب بانکی الزامی است",
+    "INVALID_FIELD",
+  );
 
   const account = await prisma.bankAccount.findFirst({
     where: { id: accountId, personId },
@@ -151,7 +202,6 @@ export async function revealBankAccount(
 
   const plain = unsealBankPayload(account);
 
-  // Audit reveal event without ever storing plaintext account details
   await prisma.hrAudit.create({
     data: {
       personId,
@@ -184,6 +234,8 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
   const idempotencyKey = extractIdempotencyKey(f);
   const payloadHash = idempotencyKey ? computePayloadHash(action, f) : "";
 
+  const SELF_ACTIONS = new Set(["leave", "advance", "loan", "cancel"]);
+
   try {
     return await prisma.$transaction(async (db) => {
       const replayed = await checkIdempotency(
@@ -199,7 +251,7 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
       let target = "";
 
       check(
-        admin || ["leave", "advance", "loan"].includes(action),
+        admin || SELF_ACTIONS.has(action),
         403,
         "اجازه انجام این عملیات را ندارید",
         "FORBIDDEN",
@@ -243,7 +295,12 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
             where: { id: personId },
             select: { id: true, terminated: true },
           });
-          check(existingPerson, 404, "پرونده پرسنلی یافت نشد", "PERSONNEL_NOT_FOUND");
+          check(
+            existingPerson,
+            404,
+            "پرونده پرسنلی یافت نشد",
+            "PERSONNEL_NOT_FOUND",
+          );
           check(
             !existingPerson.terminated || data.start <= existingPerson.terminated,
             400,
@@ -300,14 +357,17 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
           },
         });
       } else {
+        // Acquire immediate write lock on this Personnel row inside SQLite transaction
+        // so concurrent financial reads (e.g., simultaneous advance requests or finalizations)
+        // serialize cleanly instead of reading stale reservation balances.
+        if (personId) {
+          await db.$executeRaw`UPDATE Personnel SET firstName = firstName WHERE id = ${personId}`;
+        }
         const p = await db.personnel.findUnique({
           where: { id: personId },
           include: { user: { select: { isActive: true, role: true } } },
         });
         check(p, 404, "پرونده پرسنلی یافت نشد", "PERSONNEL_NOT_FOUND");
-        // Separate login access from employment status:
-        // Employee self-service requires active login AND active employment.
-        // Admin financial/bank/payroll/settlement operations remain allowed even if login is disabled!
         const canSelfRequest = !p.terminated && p.user.isActive;
 
         if (action === "terminate") {
@@ -361,7 +421,6 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
             },
           });
         } else if (action === "bank" || action === "default") {
-          // Admin may register/select bank accounts for active OR inactive-login employees (for settlement)
           const priority =
             ((
               await db.bankAccount.aggregate({
@@ -374,7 +433,6 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
             const plain = parseAndValidateBankInput(f);
             const fp = bankFingerprint(personId, plain);
 
-            // Prevent unintended duplicates (both via HMAC fingerprint and against legacy rows with null fingerprint)
             const existingAccounts = await db.bankAccount.findMany({
               where: { personId },
             });
@@ -391,7 +449,8 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
                   const exPlain = unsealBankPayload(ex);
                   if (
                     exPlain.iban === plain.iban ||
-                    (exPlain.card === plain.card && exPlain.number === plain.number)
+                    (exPlain.card === plain.card &&
+                      exPlain.number === plain.number)
                   ) {
                     throw new HrError(
                       409,
@@ -400,7 +459,10 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
                     );
                   }
                 } catch (err) {
-                  if (err instanceof HrError && err.code === "DUPLICATE_BANK_ACCOUNT") {
+                  if (
+                    err instanceof HrError &&
+                    err.code === "DUPLICATE_BANK_ACCOUNT"
+                  ) {
                     throw err;
                   }
                 }
@@ -445,11 +507,9 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
             f,
             action,
             actor,
-            personId,
+            p,
             canSelfRequest,
-            p.userId,
-            p.start,
-            p.terminated,
+            admin,
           );
         }
       }
@@ -470,7 +530,6 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
       return personId;
     });
   } catch (err) {
-    // Handle concurrent identical retry winning the HrIdempotency PK race
     if (
       idempotencyKey &&
       err instanceof Prisma.PrismaClientKnownRequestError &&

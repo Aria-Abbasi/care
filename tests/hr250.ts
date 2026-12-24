@@ -48,9 +48,12 @@ async function test() {
   // Non-admin responses MUST contain NO bank data at all
   const empProf = await profile(emp, "");
   assert.equal(empProf?.accounts.length, 0);
-  assert(!JSON.stringify(empProf).includes("next"));
-  assert(!JSON.stringify(empProf).includes("4242"));
-  assert(!JSON.stringify(empProf).includes("1111"));
+  const empJson = JSON.stringify(empProf, (_, v) =>
+    typeof v === "bigint" ? String(v) : v,
+  );
+  assert(!empJson.includes("next"));
+  assert(!empJson.includes("4242"));
+  assert(!empJson.includes("1111"));
 
   await run("default", { target: a.id });
 

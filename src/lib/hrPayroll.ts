@@ -12,10 +12,15 @@ import {
   parseJalaliMonth,
   parseTomanToRial,
   periodBounds,
-  today,
   tehranTodayJalaliMonth,
+  today,
   toPersianDigitsStr,
 } from "./hrFields";
+import {
+  computeAdvanceStatus,
+  computeLoanStatus,
+  resolveRateForDay,
+} from "./hrFinance";
 
 type DB = Prisma.TransactionClient;
 
@@ -30,6 +35,14 @@ export interface RateRangeBreakdown {
   days: number;
   dailyRateRial: bigint;
   subtotalRial: bigint;
+}
+
+export interface RecoveryBreakdownItem {
+  requestId: string;
+  kind: "advance" | "loan";
+  priority: 1 | 2 | 3;
+  labelFa: string;
+  amountRial: bigint;
 }
 
 export interface PayrollCalculationResult {
@@ -48,12 +61,30 @@ export interface PayrollCalculationResult {
   adjustmentsEarning: bigint;
   adjustmentsDeduction: bigint;
   configuredDeductions: bigint;
+  configuredDeductionsRecovered: bigint;
+  unrecoveredConfiguredDeductions: bigint;
+  previousDebtDue: bigint;
+  overdueRecovered: bigint;
+  currentLoanDue: bigint;
+  currentLoanRecovered: bigint;
+  currentAdvanceDue: bigint;
+  currentAdvanceRecovered: bigint;
   gross: bigint;
   advances: bigint;
   loans: bigint;
   deductions: bigint;
+  totalDeductionsRecovered: bigint;
   net: bigint;
   carryForwardDebt: bigint;
+  standalonePaidInPeriod: Array<{
+    id: string;
+    dateIso: string;
+    kind: string;
+    title: string;
+    amountRial: bigint;
+    reference: string;
+  }>;
+  recoveryItems: RecoveryBreakdownItem[];
   recovery: Array<{ requestId: string; amount: bigint }>;
   values: {
     configId: null;
@@ -67,18 +98,6 @@ export interface PayrollCalculationResult {
     net: bigint;
     carryForwardDebt: bigint;
   };
-}
-
-export function resolveDailyRateForDay(
-  ratesAsc: DailySalaryRate[],
-  dayIso: string,
-): DailySalaryRate | null {
-  let chosen: DailySalaryRate | null = null;
-  for (const r of ratesAsc) {
-    if (r.effective <= dayIso) chosen = r;
-    else break;
-  }
-  return chosen;
 }
 
 export async function calculateDailyPayroll(
@@ -96,7 +115,12 @@ export async function calculateDailyPayroll(
   );
 
   const info = jalaliMonthInfo(month);
-  const { startIso, endIso, daysInMonth: totalCalendarDays, labelFa: monthLabelFa } = info;
+  const {
+    startIso,
+    endIso,
+    daysInMonth: totalCalendarDays,
+    labelFa: monthLabelFa,
+  } = info;
   const personId = p.id;
 
   const empStart = p.start;
@@ -119,7 +143,6 @@ export async function calculateDailyPayroll(
     "NO_ELIGIBLE_DAYS",
   );
 
-  // Fetch effective daily rates up to period end
   const ratesAsc = await db.dailySalaryRate.findMany({
     where: { personId, effective: { lte: endIso } },
     orderBy: { effective: "asc" },
@@ -144,7 +167,7 @@ export async function calculateDailyPayroll(
     );
   }
 
-  // Approved unpaid leave overlapping this period (deduplicated via Set so leave is never subtracted twice)
+  // Approved unpaid leave overlapping this period (Set guarantees leave is never subtracted twice)
   const approvedLeaves = await db.leaveRequest.findMany({
     where: {
       start: { lte: effectiveEnd },
@@ -169,7 +192,7 @@ export async function calculateDailyPayroll(
   let latestEffectiveRate: DailySalaryRate | null = null;
 
   for (const d of eligibleDays) {
-    const rate = resolveDailyRateForDay(ratesAsc, d);
+    const rate = resolveRateForDay(ratesAsc, d);
     if (!rate) {
       const legacyExists = await db.salaryConfig.findFirst({
         where: { personId },
@@ -218,15 +241,41 @@ export async function calculateDailyPayroll(
 
   const leaveDays = approvedLeaveSet.size;
   const guaranteedEarnings =
-    payableDays > 0 && latestEffectiveRate ? latestEffectiveRate.monthlyAllowance : 0n;
+    payableDays > 0 && latestEffectiveRate
+      ? latestEffectiveRate.monthlyAllowance
+      : 0n;
   const baseConfiguredDeduction =
-    payableDays > 0 && latestEffectiveRate ? latestEffectiveRate.monthlyDeduction : 0n;
+    payableDays > 0 && latestEffectiveRate
+      ? latestEffectiveRate.monthlyDeduction
+      : 0n;
 
-  // Explicit adjustments assigned to this Jalali month (unpaid bonus/corrections/late leave adjustments)
-  const adjustments = await db.hrAdjustment.findMany({
-    where: { personId, month },
-    orderBy: { created: "asc" },
-  });
+  const [adjustments, requests, standalonePayments] = await Promise.all([
+    db.hrAdjustment.findMany({
+      where: { personId, month },
+      orderBy: { created: "asc" },
+    }),
+    db.hrRequest.findMany({
+      where: { personId, paid: { gt: 0n } },
+      include: {
+        loan: { include: { installments: true } },
+        advance: true,
+        payments: { where: { date: { lte: endIso } } },
+        recoveries: true,
+      },
+      orderBy: { submitted: "asc" },
+    }),
+    db.payment.findMany({
+      where: {
+        personId,
+        kind: { in: ["bonus", "other"] },
+        date: { gte: startIso, lte: endIso },
+        reversalOf: null,
+        reversal: null,
+      },
+      orderBy: { date: "asc" },
+    }),
+  ]);
+
   let adjustmentsEarning = 0n;
   let adjustmentsDeduction = 0n;
   for (const adj of adjustments) {
@@ -237,41 +286,143 @@ export async function calculateDailyPayroll(
   const gross = dailySalaryTotal + guaranteedEarnings + adjustmentsEarning;
   const configuredDeductions = baseConfiguredDeduction + adjustmentsDeduction;
 
-  // Recoveries from disbursed advances and loans up to period end
-  const requests = await db.hrRequest.findMany({
-    where: { personId, paid: { gt: 0n } },
-    include: {
-      loan: true,
-      advance: true,
-      payments: { where: { date: { lte: endIso } } },
-      recoveries: true,
-    },
-    orderBy: { submitted: "asc" },
-  });
+  // Step 1: Apply configured deductions & adjustments against gross (never exceeding gross!)
+  const configuredDeductionsRecovered =
+    configuredDeductions <= gross ? configuredDeductions : gross;
+  const unrecoveredConfiguredDeductions =
+    configuredDeductions - configuredDeductionsRecovered;
+  let available = gross - configuredDeductionsRecovered;
 
-  let advances = 0n;
-  let loans = 0n;
-  const recovery: Array<{ requestId: string; amount: bigint }> = [];
-  for (const r of requests) {
-    const disbursed = r.payments.reduce((s, x) => s + x.amount, 0n);
-    const recovered = r.recoveries.reduce((s, x) => s + x.amount, 0n);
-    const effectivePaid = disbursed < r.paid ? disbursed : r.paid;
-    const due = effectivePaid - recovered;
-    if (due <= 0n) continue;
-    const amount = r.loan && r.loan.installment < due ? r.loan.installment : due;
-    recovery.push({ requestId: r.id, amount });
-    if (r.loan) loans += amount;
-    else advances += amount;
+  // Step 2: Classify all active advance & loan obligations without duplication
+  type Candidate = {
+    requestId: string;
+    kind: "advance" | "loan";
+    priority: 1 | 2 | 3;
+    sortKey: string;
+    dueRial: bigint;
+    labelFa: string;
+  };
+
+  const candidates: Candidate[] = [];
+  let previousDebtDue = 0n;
+  let currentLoanDue = 0n;
+  let currentAdvanceDue = 0n;
+
+  for (const req of requests) {
+    if (req.loan) {
+      const st = computeLoanStatus(req, month, endIso);
+      if (st.overdueDueRial > 0n) {
+        previousDebtDue += st.overdueDueRial;
+        const earliestOverdue =
+          st.schedule.find((s) => s.status === "OVERDUE")?.dueMonth || "0000-00";
+        candidates.push({
+          requestId: req.id,
+          kind: "loan",
+          priority: 1,
+          sortKey: `1-${earliestOverdue}-${req.submitted.toISOString()}`,
+          dueRial: st.overdueDueRial,
+          labelFa: "اقساط معوق وام",
+        });
+      }
+      if (st.currentDueRial > 0n) {
+        currentLoanDue += st.currentDueRial;
+        candidates.push({
+          requestId: req.id,
+          kind: "loan",
+          priority: 2,
+          sortKey: `2-${req.submitted.toISOString()}`,
+          dueRial: st.currentDueRial,
+          labelFa: `قسط وام ${monthLabelFa}`,
+        });
+      }
+    } else if (req.advance) {
+      const st = computeAdvanceStatus(req, startIso, endIso);
+      if (st.outstandingBalanceRial > 0n) {
+        if (st.isPriorMonthDebt) {
+          previousDebtDue += st.outstandingBalanceRial;
+          candidates.push({
+            requestId: req.id,
+            kind: "advance",
+            priority: 1,
+            sortKey: `1-z-${st.firstDisbursedDate || ""}-${req.submitted.toISOString()}`,
+            dueRial: st.outstandingBalanceRial,
+            labelFa: "مانده مساعده معوق دوره قبل",
+          });
+        } else {
+          currentAdvanceDue += st.outstandingBalanceRial;
+          candidates.push({
+            requestId: req.id,
+            kind: "advance",
+            priority: 3,
+            sortKey: `3-${req.submitted.toISOString()}`,
+            dueRial: st.outstandingBalanceRial,
+            labelFa: "مساعده دوره جاری",
+          });
+        }
+      }
+    }
   }
 
-  const totalDeductions = configuredDeductions + advances + loans;
-  const net = gross - totalDeductions;
-  check(
-    net >= 0n,
-    400,
-    "خالص پرداختی نمی‌تواند منفی باشد",
-    "NEGATIVE_NET_PAYROLL",
+  candidates.sort((a, b) =>
+    a.priority !== b.priority
+      ? a.priority - b.priority
+      : a.sortKey.localeCompare(b.sortKey),
   );
+
+  // Step 3: Priority recovery allocation capped strictly at available salary (net >= 0 ALWAYS!)
+  const mergedByRequest = new Map<string, bigint>();
+  const recoveryItems: RecoveryBreakdownItem[] = [];
+  let advances = 0n;
+  let loans = 0n;
+  let overdueRecovered = 0n;
+  let currentLoanRecovered = 0n;
+  let currentAdvanceRecovered = 0n;
+
+  for (const c of candidates) {
+    if (available <= 0n || c.dueRial <= 0n) continue;
+    const alloc = available < c.dueRial ? available : c.dueRial;
+    available -= alloc;
+    mergedByRequest.set(
+      c.requestId,
+      (mergedByRequest.get(c.requestId) ?? 0n) + alloc,
+    );
+    recoveryItems.push({
+      requestId: c.requestId,
+      kind: c.kind,
+      priority: c.priority,
+      labelFa: c.labelFa,
+      amountRial: alloc,
+    });
+    if (c.kind === "loan") loans += alloc;
+    else advances += alloc;
+    if (c.priority === 1) overdueRecovered += alloc;
+    else if (c.priority === 2) currentLoanRecovered += alloc;
+    else currentAdvanceRecovered += alloc;
+  }
+
+  const recovery = Array.from(mergedByRequest.entries()).map(
+    ([requestId, amount]) => ({ requestId, amount }),
+  );
+
+  const totalDeductionsRecovered =
+    configuredDeductionsRecovered + advances + loans;
+  const net = available; // Guaranteed >= 0n!
+
+  // Exact unresolved due debt carrying forward to next period (no duplicate debt records created!)
+  const totalDueObligations = previousDebtDue + currentLoanDue + currentAdvanceDue;
+  const totalObligationsRecovered = advances + loans;
+  const carryForwardDebt =
+    (totalDueObligations - totalObligationsRecovered) +
+    unrecoveredConfiguredDeductions;
+
+  const standalonePaidInPeriod = standalonePayments.map((sp) => ({
+    id: sp.id,
+    dateIso: sp.date,
+    kind: sp.kind,
+    title: sp.title,
+    amountRial: sp.amount,
+    reference: sp.reference,
+  }));
 
   return {
     month,
@@ -289,12 +440,23 @@ export async function calculateDailyPayroll(
     adjustmentsEarning,
     adjustmentsDeduction,
     configuredDeductions,
+    configuredDeductionsRecovered,
+    unrecoveredConfiguredDeductions,
+    previousDebtDue,
+    overdueRecovered,
+    currentLoanDue,
+    currentLoanRecovered,
+    currentAdvanceDue,
+    currentAdvanceRecovered,
     gross,
     advances,
     loans,
-    deductions: configuredDeductions,
+    deductions: configuredDeductionsRecovered,
+    totalDeductionsRecovered,
     net,
-    carryForwardDebt: 0n,
+    carryForwardDebt,
+    standalonePaidInPeriod,
+    recoveryItems,
     recovery,
     values: {
       configId: null,
@@ -304,9 +466,9 @@ export async function calculateDailyPayroll(
       gross,
       advances,
       loans,
-      deductions: configuredDeductions,
+      deductions: configuredDeductionsRecovered,
       net,
-      carryForwardDebt: 0n,
+      carryForwardDebt,
     },
   };
 }
@@ -337,18 +499,37 @@ export function buildPayslipSnapshotContent(
     lines.push(`مزایای ثابت تضمینی: ${formatToman(calc.guaranteedEarnings)}`);
   }
   if (calc.adjustmentsEarning > 0n) {
-    lines.push(`تعدیلات و پاداش‌های پرداخت‌نشده دوره: ${formatToman(calc.adjustmentsEarning)}`);
+    lines.push(
+      `تعدیلات و پاداش‌های پرداخت‌نشده دوره: ${formatToman(calc.adjustmentsEarning)}`,
+    );
   }
   lines.push(`ناخالص حقوق: ${formatToman(calc.gross)}`);
+  if (calc.previousDebtDue > 0n) {
+    lines.push(
+      `بدهی معوق از دوره‌های قبل: ${formatToman(calc.previousDebtDue)} (کسرشده: ${formatToman(calc.overdueRecovered)})`,
+    );
+  }
   lines.push(`کسر مساعده: ${formatToman(calc.advances)}`);
   lines.push(`کسر اقساط وام: ${formatToman(calc.loans)}`);
   if (calc.configuredDeductions > 0n) {
-    lines.push(`سایر کسورات و تعدیلات: ${formatToman(calc.configuredDeductions)}`);
+    lines.push(
+      `سایر کسورات و تعدیلات: ${formatToman(calc.configuredDeductionsRecovered)}`,
+    );
   }
-  lines.push(`جمع کسورات کسرشده: ${formatToman(calc.gross - calc.net)}`);
+  lines.push(`جمع کسورات کسرشده: ${formatToman(calc.totalDeductionsRecovered)}`);
   lines.push(`خالص پرداختی: ${formatToman(calc.net)}`);
   if (calc.carryForwardDebt > 0n) {
-    lines.push(`مانده بدهی انتقالی به دوره بعد: ${formatToman(calc.carryForwardDebt)}`);
+    lines.push(
+      `مانده بدهی انتقالی به دوره بعد: ${formatToman(calc.carryForwardDebt)}`,
+    );
+  }
+  if (calc.standalonePaidInPeriod.length > 0) {
+    lines.push("— پرداخت‌های مستقل انجام‌شده در این دوره (غیرقابل جمع مجدد در حقوق):");
+    for (const sp of calc.standalonePaidInPeriod) {
+      lines.push(
+        `  • ${isoToJalaliDisplay(sp.dateIso)} · ${sp.title}: ${formatToman(sp.amountRial)} (رسید ${sp.reference})`,
+      );
+    }
   }
 
   return JSON.stringify(lines);
@@ -378,7 +559,6 @@ export async function payroll(
       "RATE_AFTER_TERMINATION",
     );
 
-    // Prevent retroactively injecting a daily rate inside or before an already finalized/paid period
     const lockedPayrolls = await db.payrollRecord.findMany({
       where: { personId, status: { in: ["FINALIZED", "PAID"] } },
       select: { month: true },
@@ -457,7 +637,12 @@ export async function payroll(
     const deleted = await db.payrollRecord.deleteMany({
       where: { id, personId, status: "DRAFT" },
     });
-    check(deleted.count === 1, 400, "فقط پیش‌نویس قابل حذف است", "DELETE_DRAFT_ONLY");
+    check(
+      deleted.count === 1,
+      400,
+      "فقط پیش‌نویس قابل حذف است",
+      "DELETE_DRAFT_ONLY",
+    );
     return id;
   }
 
@@ -477,12 +662,22 @@ export async function payroll(
     const locationRaw = field(f, "location", r.net === 0n);
     const location =
       locationRaw || (r.net === 0n ? "تسویه بدون پرداخت نقدی (خالص صفر)" : "");
-    check(location.length > 0, 400, "محل پرداخت الزامی است", "LOCATION_REQUIRED");
+    check(
+      location.length > 0,
+      400,
+      "محل پرداخت الزامی است",
+      "LOCATION_REQUIRED",
+    );
     const updated = await db.payrollRecord.updateMany({
       where,
       data: { status: "PAID", paidDate, location },
     });
-    check(updated.count === 1, 409, "این فیش قبلاً تسویه شده است", "ALREADY_SETTLED");
+    check(
+      updated.count === 1,
+      409,
+      "این فیش قبلاً تسویه شده است",
+      "ALREADY_SETTLED",
+    );
     return id;
   }
 
@@ -517,12 +712,22 @@ export async function payroll(
   );
 
   if (action === "review") {
-    check(r.status === "DRAFT", 400, "فقط پیش‌نویس قابل تأیید بررسی است", "INVALID_TRANSITION");
+    check(
+      r.status === "DRAFT",
+      400,
+      "فقط پیش‌نویس قابل تأیید بررسی است",
+      "INVALID_TRANSITION",
+    );
     const updated = await db.payrollRecord.updateMany({
       where,
       data: { status: "REVIEWED" },
     });
-    check(updated.count === 1, 409, "وضعیت فیش هم‌زمان تغییر کرده است", "CONCURRENT_MODIFICATION");
+    check(
+      updated.count === 1,
+      409,
+      "وضعیت فیش هم‌زمان تغییر کرده است",
+      "CONCURRENT_MODIFICATION",
+    );
     return id;
   }
 
@@ -532,11 +737,33 @@ export async function payroll(
     "فقط فیش بررسی‌شده قابل نهایی‌سازی است",
     "INVALID_TRANSITION",
   );
+
+  // Enforce chronological finalization (cannot finalize an earlier period after a later period is locked)
+  const laterLocked = await db.payrollRecord.findFirst({
+    where: {
+      personId,
+      month: { gt: r.month },
+      status: { in: ["FINALIZED", "PAID"] },
+    },
+    select: { month: true },
+  });
+  check(
+    !laterLocked,
+    400,
+    `امکان نهایی‌سازی دوره ${formatPeriodLabel(r.month)} پس از نهایی‌سازی دوره جدیدتر (${laterLocked ? formatPeriodLabel(laterLocked.month) : ""}) وجود ندارد`,
+    "OUT_OF_ORDER_FINALIZE",
+  );
+
   const finalized = await db.payrollRecord.updateMany({
     where,
     data: { status: "FINALIZED" },
   });
-  check(finalized.count === 1, 409, "فیش هم‌زمان نهایی شده است", "CONCURRENT_MODIFICATION");
+  check(
+    finalized.count === 1,
+    409,
+    "فیش هم‌زمان نهایی شده است",
+    "CONCURRENT_MODIFICATION",
+  );
 
   for (const item of calc.recovery) {
     await db.recovery.create({ data: { payrollId: id, ...item } });

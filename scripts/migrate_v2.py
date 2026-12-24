@@ -680,6 +680,15 @@ HR_ADDITIVE_COLUMNS = {
     },
     "HrRequest": {
         "reviewedAt": "DATETIME",
+        "overrideReason": "TEXT",
+        "overrideActor": "TEXT",
+    },
+    "AdvanceRequest": {
+        "approvedAmount": "BIGINT",
+    },
+    "LoanRequest": {
+        "approvedAmount": "BIGINT",
+        "repaymentStartMonth": "TEXT",
     },
     "SalaryConfig": {
         "legacyKind": "TEXT NOT NULL DEFAULT 'LEGACY_MONTHLY'",

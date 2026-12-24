@@ -610,21 +610,23 @@ model HrIdempotency {
 }
 
 model HrRequest {
-  recoveries  Recovery[]
-  id          String          @id @default(cuid())
-  personId    String
-  person      Personnel       @relation(fields: [personId], references: [id], onDelete: Restrict)
-  submitted   DateTime        @default(now())
-  explanation String
-  status      String          @default("PENDING")
-  note        String          @default("")
-  reviewer    String?
-  reviewedAt  DateTime?
-  paid        BigInt          @default(0)
-  leave       LeaveRequest?
-  advance     AdvanceRequest?
-  loan        LoanRequest?
-  payments    Payment[]
+  recoveries     Recovery[]
+  id             String          @id @default(cuid())
+  personId       String
+  person         Personnel       @relation(fields: [personId], references: [id], onDelete: Restrict)
+  submitted      DateTime        @default(now())
+  explanation    String
+  status         String          @default("PENDING")
+  note           String          @default("")
+  reviewer       String?
+  reviewedAt     DateTime?
+  overrideReason String?
+  overrideActor  String?
+  paid           BigInt          @default(0)
+  leave          LeaveRequest?
+  advance        AdvanceRequest?
+  loan           LoanRequest?
+  payments       Payment[]
   @@index([personId, status])
 }
 
@@ -636,16 +638,32 @@ model LeaveRequest {
 }
 
 model AdvanceRequest {
-  id      String    @id
-  request HrRequest @relation(fields: [id], references: [id], onDelete: Restrict)
-  amount  BigInt
+  id             String    @id
+  request        HrRequest @relation(fields: [id], references: [id], onDelete: Restrict)
+  amount         BigInt
+  approvedAmount BigInt?
 }
 
 model LoanRequest {
-  id          String    @id
-  request     HrRequest @relation(fields: [id], references: [id], onDelete: Restrict)
-  amount      BigInt
-  installment BigInt
+  id                  String            @id
+  request             HrRequest         @relation(fields: [id], references: [id], onDelete: Restrict)
+  amount              BigInt
+  approvedAmount      BigInt?
+  installment         BigInt
+  repaymentStartMonth String?
+  installments        LoanInstallment[]
+}
+
+model LoanInstallment {
+  id       String      @id @default(cuid())
+  loanId   String
+  loan     LoanRequest @relation(fields: [loanId], references: [id], onDelete: Restrict)
+  seq      Int
+  dueMonth String
+  amount   BigInt
+  @@unique([loanId, seq])
+  @@unique([loanId, dueMonth])
+  @@index([dueMonth])
 }
 
 model Payment {
