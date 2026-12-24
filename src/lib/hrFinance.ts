@@ -13,6 +13,8 @@ import type {
 } from "@prisma/client";
 import {
   addJalaliMonths,
+  periodBounds,
+  check,
   enumerateIsoDays,
   formatPeriodLabel,
   isoToJalaliDisplay,
@@ -113,6 +115,7 @@ export interface UnifiedLedgerEntry {
 export interface FinancialSummaryView {
   outstandingAdvancesRial: bigint;
   outstandingLoansRial: bigint;
+  outstandingDeductionsRial: bigint;
   totalOutstandingDebtRial: bigint;
   totalCashDisbursedRial: bigint;
   totalManualRepaidRial: bigint;
@@ -143,6 +146,10 @@ export function buildLoanSchedule(
 ): Array<{ seq: number; dueMonth: string; amountRial: bigint }> {
   if (principalRial <= 0n || installmentRial <= 0n) return [];
   const startKey = parseJalaliMonth(startJalaliMonth);
+  const [year, month] = startKey.split("-").map(Number);
+  const months = BigInt((1600 - year) * 12 - month + 1);
+  check(principalRial <= months * installmentRial, 400,
+    "پایان بازپرداخت خارج از محدوده تقویم سامانه است", "INVALID_LOAN_TERM");
   const rows: Array<{ seq: number; dueMonth: string; amountRial: bigint }> = [];
   let remaining = principalRial;
   let seq = 1;
@@ -155,7 +162,6 @@ export function buildLoanSchedule(
     });
     remaining -= amountRial;
     seq += 1;
-    if (seq > 600) break; // safety cap (50 years)
   }
   return rows;
 }
@@ -178,16 +184,14 @@ export async function syncLoanInstallments(
     installmentRial,
     repaymentStartMonth,
   );
-  for (const row of rows) {
-    await db.loanInstallment.create({
-      data: {
+  await db.loanInstallment.createMany({
+    data: rows.map((row) => ({
         loanId,
         seq: row.seq,
         dueMonth: row.dueMonth,
         amount: row.amountRial,
-      },
-    });
-  }
+    })),
+  });
 }
 
 type FullRequestForFinance = HrRequest & {
@@ -364,6 +368,30 @@ export function computeAdvanceStatus(
   };
 }
 
+// Reconcile only non-principal deductions. Advance and loan debt stays
+// on the original request. This also handles pre-upgrade daily payslips.
+export async function outstandingDeductions(db: HrDbClient, personId: string, before?: string) {
+  const closed = await db.payrollRecord.findMany({
+    where: { personId, calculationMode: "DAILY_JALALI",
+      status: { in: ["FINALIZED", "PAID"] }, ...(before ? {month: {lt: before}} : {}) },
+    select: { month: true, payableDays: true, deductions: true },
+  });
+  if (!closed.length) return 0n;
+  const [rates, adjustments] = await Promise.all([
+    db.dailySalaryRate.findMany({where: {personId}, orderBy: {effective: "asc"}}),
+    db.hrAdjustment.findMany({where: {personId, amount: {lt: 0n},
+      month: {in: closed.map(r => r.month)}}, select: {amount: true}}),
+  ]);
+  let balance = adjustments.reduce((sum, row) => sum - row.amount, 0n);
+  for (const row of closed) {
+    if (row.payableDays) {
+      balance += resolveRateForDay(rates, periodBounds(row.month).endIso)?.monthlyDeduction ?? 0n;
+    }
+    balance -= row.deductions;
+  }
+  return balance;
+}
+
 /**
  * Transparent projected end-of-month advance availability calculation.
  * Never deducts leave twice, never counts discretionary unpaid bonuses,
@@ -500,7 +528,7 @@ export async function calculateAdvanceAvailability(
     }
   }
 
-  let previousDebtRial = 0n;
+  let previousDebtRial = await outstandingDeductions(db, personId, month);
   let loanInstallmentsDueRial = 0n;
   let advancesAlreadyPaidRial = 0n;
   let pendingReservationsRial = 0n;
@@ -571,6 +599,7 @@ export function buildUnifiedLedger(params: {
   payroll: Array<PayrollRecord & { recoveries?: Recovery[] }>;
   adjustments: HrAdjustment[];
   requests: Array<FullRequestForFinance>;
+  outstandingDeductionsRial: bigint;
   currentJalaliMonth?: string;
 }): { entries: UnifiedLedgerEntry[]; summary: FinancialSummaryView } {
   const curMonth = params.currentJalaliMonth || tehranTodayJalaliMonth();
@@ -649,9 +678,7 @@ export function buildUnifiedLedger(params: {
       pr.recoveries &&
       pr.recoveries.length > 0
     ) {
-      const periodEnd = jalaliMonthInfo(
-        /^[1]\d{3}-/.test(pr.month) ? pr.month : curMonth,
-      ).endIso;
+      const periodEnd = periodBounds(pr.month).endIso;
       for (const rec of pr.recoveries) {
         totalPayrollRecoveredRial += rec.amount;
         entries.push({
@@ -711,7 +738,8 @@ export function buildUnifiedLedger(params: {
     summary: {
       outstandingAdvancesRial,
       outstandingLoansRial,
-      totalOutstandingDebtRial: outstandingAdvancesRial + outstandingLoansRial,
+      outstandingDeductionsRial: params.outstandingDeductionsRial,
+      totalOutstandingDebtRial: outstandingAdvancesRial + outstandingLoansRial + params.outstandingDeductionsRial,
       totalCashDisbursedRial,
       totalManualRepaidRial,
       totalPayrollRecoveredRial,

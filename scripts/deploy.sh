@@ -28,7 +28,7 @@ log_stage() {
   stage_t0=$now
 }
 
-cleanup_stage() { rm -rf "$stage"; }
+cleanup_stage() { rm -rf "$stage"; if [[ -n "${env_stage:-}" ]]; then rm -f "$env_stage"; fi; }
 trap cleanup_stage EXIT
 
 priv() {
@@ -61,7 +61,6 @@ chmod 700 "$HOME/care-backups"
 backup=$(mktemp -d "$HOME/care-backups/pre-release-${expected_version}-XXXXXXXX")
 echo "Backup: $backup"
 cp -a docker-compose.yml "$backup/"
-if [[ -f .env ]]; then cp -a .env "$backup/"; chmod 600 "$backup/.env"; fi
 previous=$(docker inspect -f '{{.Image}}' care-web-app)
 docker tag "$previous" "care-rollback:$sha"
 printf '%s\n' "$previous" > "$backup/image"
@@ -133,12 +132,13 @@ cp -a "$stage/." ".care-releases/$sha/"
 priv true
 
 log_stage "Stopping container for consistent DB backup and additive migration"
-docker compose stop care-app
 rollback() {
-  trap - ERR HUP INT TERM
+  trap cleanup_stage EXIT
+  trap '' HUP INT TERM
+  set +e
   echo "Deployment failed — initiating rollback to care-rollback:$sha" >&2
   cp "$backup/docker-compose.yml" docker-compose.yml
-  if [[ -f "$backup/.env" ]]; then cp "$backup/.env" .env; chmod 600 .env; else rm -f .env; fi
+  # Retain the live .env, including any first-install key protecting new writes.
   printf 'services:\n  care-app:\n    image: care-rollback:%s\n    user: "%s:%s"\n' "$sha" "$run_uid" "$run_gid" > "$backup/rollback.yml"
   if docker compose -f docker-compose.yml -f "$backup/rollback.yml" up -d --no-build --wait --wait-timeout 90 care-app &&
      [[ "$(docker inspect -f '{{.Image}}' care-web-app)" == "$previous" ]] &&
@@ -149,7 +149,10 @@ rollback() {
   fi
   exit 1
 }
-trap rollback ERR HUP INT TERM
+# Arm before stop, including partial stop failures and explicit exit paths.
+trap rollback EXIT
+trap 'exit 1' HUP INT TERM
+docker compose stop care-app
 
 # Sync any last-second upload delta and take clean SQLite backup OUTSIDE data/
 rsync -a uploads/ "$backup/uploads/"
@@ -173,37 +176,40 @@ mkdir -p uploads/medical-documents uploads/medical-documents/thumbs
 priv chown -R "$run_uid:$run_gid" data uploads
 priv chmod -R u+rwX,go-rwx data uploads
 
-touch .env
-chmod 600 .env
-existing_jwt=$(grep '^JWT_SECRET=' .env | tail -n1 | cut -d= -f2- | tr -d '\r\n"'\'' ' || true)
+env_stage=$(mktemp .env.release.XXXXXXXX)
+if [[ -f .env ]]; then cat .env > "$env_stage"; fi
+existing_jwt=$(grep '^JWT_SECRET=' "$env_stage" | tail -n1 | cut -d= -f2- | tr -d '\r\n"'\'' ' || true)
 existing_jwt_lc=$(printf '%s' "$existing_jwt" | tr '[:upper:]' '[:lower:]')
 if [[ ${#existing_jwt} -lt 32 ]] || [[ "$existing_jwt_lc" =~ super-secret-care-key|change-in-production ]]; then
-  sed -i '/^JWT_SECRET=/d' .env
+  sed -i '/^JWT_SECRET=/d' "$env_stage"
   existing_jwt="$(openssl rand -hex 32)"
-  printf '\nJWT_SECRET=%s\n' "$existing_jwt" >> .env
+  printf '\nJWT_SECRET=%s\n' "$existing_jwt" >> "$env_stage"
 fi
-existing_bank_key=$(grep '^CARE_BANK_KEY=' .env | tail -n1 | cut -d= -f2- | tr -d '\r\n"'\'' ' || true)
+existing_bank_key=$(grep '^CARE_BANK_KEY=' "$env_stage" | tail -n1 | cut -d= -f2- | tr -d '\r\n"'\'' ' || true)
 if [[ ! "$existing_bank_key" =~ ^[a-fA-F0-9]{64}$ ]] || [[ "${existing_bank_key,,}" == "${existing_jwt,,}" ]]; then
   has_bank_rows=$(python3 -c 'import sqlite3,sys; c=sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True); print(c.execute("SELECT EXISTS(SELECT 1 FROM BankAccount LIMIT 1)").fetchone()[0] if c.execute("SELECT 1 FROM sqlite_master WHERE type=\"table\" AND name=\"BankAccount\"").fetchone() else 0)' data/care.db)
   if [[ "$has_bank_rows" == "1" ]]; then
     echo "Existing encrypted BankAccount rows require the original 64-hex CARE_BANK_KEY in .env (distinct from JWT_SECRET)" >&2
-    rollback
+    exit 1
   fi
-  sed -i '/^CARE_BANK_KEY=/d' .env
+  sed -i '/^CARE_BANK_KEY=/d' "$env_stage"
   new_bank_key="$(openssl rand -hex 32)"
   while [[ "${new_bank_key,,}" == "${existing_jwt,,}" ]]; do
     new_bank_key="$(openssl rand -hex 32)"
   done
-  printf '\nCARE_BANK_KEY=%s\n' "$new_bank_key" >> .env
+  printf '\nCARE_BANK_KEY=%s\n' "$new_bank_key" >> "$env_stage"
   echo "Generated initial CARE_BANK_KEY in .env — escrow it securely outside backups."
 fi
+
+mv -f "$env_stage" .env
 
 sed -e "s|context: \.$|context: .care-releases/$sha|" -e "/^  care-app:$/a\\    image: care-web:$sha\\n    user: \"$run_uid:$run_gid\"" "$stage/docker-compose.yml" > docker-compose.yml
 
 log_stage "Starting new container care-web:$sha"
 docker compose up -d --no-build --wait --wait-timeout 90 care-app
-curl -fsS --max-time 10 http://127.0.0.1:8080/api/health | python3 -c 'import json,sys; r=json.load(sys.stdin); exp=sys.argv[1]; assert r["version"]==exp and r["status"]=="ok", f"Unexpected health: {r} vs {exp}"' "$expected_version"
+curl -fsS --max-time 10 http://127.0.0.1:8080/api/health | python3 -c 'import json,sys; r=json.load(sys.stdin); exp=sys.argv[1]; assert r["version"]==exp and r["status"]=="ok" and r["hr"]["ready"] is True, f"Unexpected health: {r} vs {exp}"' "$expected_version"
 printf '%s\n' "$sha" > .care-release
-trap - ERR HUP INT TERM
+trap cleanup_stage EXIT
+trap - HUP INT TERM
 log_stage "Healthy release $sha (v$expected_version)"
 REMOTE

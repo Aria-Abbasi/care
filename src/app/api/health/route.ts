@@ -69,6 +69,9 @@ export async function GET() {
       await prisma.$queryRaw`SELECT id FROM Personnel LIMIT 1`;
       await prisma.$queryRaw`SELECT id FROM DailySalaryRate LIMIT 1`;
       await prisma.$queryRaw`SELECT key FROM HrIdempotency LIMIT 1`;
+      await prisma.$queryRaw`SELECT dueMonth FROM LoanInstallment LIMIT 1`;
+      await prisma.$queryRaw`SELECT settlementDate FROM FinalSettlement LIMIT 1`;
+      await prisma.$queryRaw`SELECT calculationMode, carryForwardDebt FROM PayrollRecord LIMIT 1`;
       hrSchemaReady = true;
     } catch {
       hrSchemaReady = false;
@@ -81,7 +84,7 @@ export async function GET() {
       bankKeyVerified: bankKey.verifiedAgainstRecords,
       ready: hrSchemaReady && bankKey.ready,
     };
-    if (!jwtOk || !uploadsOk) {
+    if (!jwtOk || !uploadsOk || !hr.ready) {
       return NextResponse.json(
         { ...base, status: "error", auth: { configured: jwtOk }, storage, hr },
         { status: 503, headers: NO_STORE_HEADERS }

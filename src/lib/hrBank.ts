@@ -4,7 +4,7 @@ import {
   createHmac,
   randomBytes,
 } from "node:crypto";
-import type { BankAccount } from "@prisma/client";
+import type { BankAccount, Prisma } from "@prisma/client";
 import { check, field, HrError } from "./hrFields";
 import { normalizeDigits } from "./hrMoney";
 import { prisma } from "./prisma";
@@ -184,7 +184,7 @@ export function maskBankAccount(
  * JWT_SECRET, and actual decryption against stored BankAccount records (if any).
  * Never logs or returns plaintext values or key bytes.
  */
-export async function verifyBankKeyReadiness(): Promise<BankKeyReadiness> {
+export async function verifyBankKeyReadiness(db: Prisma.TransactionClient = prisma): Promise<BankKeyReadiness> {
   const hex = (process.env.CARE_BANK_KEY || "").trim();
   const jwt = (process.env.JWT_SECRET || "").trim();
   const configured = /^[a-fA-F0-9]{64}$/.test(hex);
@@ -198,7 +198,7 @@ export async function verifyBankKeyReadiness(): Promise<BankKeyReadiness> {
     };
   }
   try {
-    const rows = await prisma.bankAccount.findMany({ take: 20 });
+    const rows = await db.bankAccount.findMany();
     for (const row of rows) {
       unsealBankPayload(row);
     }

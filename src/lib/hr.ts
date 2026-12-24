@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import {
+  verifyBankKeyReadiness,
   bankFingerprint,
   maskBankAccount,
   parseAndValidateBankInput,
@@ -21,6 +22,7 @@ import {
 } from "./hrFields";
 import {
   buildUnifiedLedger,
+  outstandingDeductions,
   calculateAdvanceAvailability,
   computeAdvanceStatus,
   computeLoanStatus,
@@ -52,6 +54,7 @@ export { verifyBankKeyReadiness } from "./hrBank";
 export {
   buildLoanSchedule,
   buildUnifiedLedger,
+  outstandingDeductions,
   calculateAdvanceAvailability,
   computeAdvanceStatus,
   computeLoanStatus,
@@ -163,6 +166,7 @@ export async function profile(u: AuthUser, id: string, previewMonth?: string) {
     .map((r) => computeAdvanceStatus(r, currentStartIso));
 
   const ledger = buildUnifiedLedger({
+    outstandingDeductionsRial: await outstandingDeductions(prisma, p.id),
     payments: p.payments,
     payroll: p.payroll,
     adjustments: p.adjustments,
@@ -456,6 +460,8 @@ export async function change(u: AuthUser, f: FormData): Promise<string> {
             const plain = parseAndValidateBankInput(f);
             const fp = bankFingerprint(personId, plain);
 
+            check((await verifyBankKeyReadiness(db)).ready, 503,
+              "کلید بانکی با حساب‌های موجود سازگار نیست", "BANK_KEY_MISMATCH");
             const existingAccounts = await db.bankAccount.findMany({
               where: { personId },
             });

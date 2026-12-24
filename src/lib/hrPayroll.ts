@@ -20,6 +20,7 @@ import {
   computeAdvanceStatus,
   computeLoanStatus,
   resolveRateForDay,
+  outstandingDeductions,
 } from "./hrFinance";
 
 type DB = Prisma.TransactionClient;
@@ -259,7 +260,7 @@ export async function calculateDailyPayroll(
       include: {
         loan: { include: { installments: true } },
         advance: true,
-        payments: { where: { date: { lte: endIso } } },
+        payments: true,
         recoveries: true,
       },
       orderBy: { submitted: "asc" },
@@ -284,7 +285,8 @@ export async function calculateDailyPayroll(
   }
 
   const gross = dailySalaryTotal + guaranteedEarnings + adjustmentsEarning;
-  const configuredDeductions = baseConfiguredDeduction + adjustmentsDeduction;
+  const carriedDeductions = await outstandingDeductions(db, personId, month);
+  const configuredDeductions = baseConfiguredDeduction + adjustmentsDeduction + carriedDeductions;
 
   // Step 1: Apply configured deductions & adjustments against gross (never exceeding gross!)
   const configuredDeductionsRecovered =
@@ -309,8 +311,14 @@ export async function calculateDailyPayroll(
   let currentAdvanceDue = 0n;
 
   for (const req of requests) {
+    // Never collect more than the live balance, even when closing a
+    // historical month after a later repayment or disbursement reversal.
     if (req.loan) {
       const st = computeLoanStatus(req, month, endIso);
+      const live = computeLoanStatus(req, month);
+      if (st.overdueDueRial > live.overdueDueRial) st.overdueDueRial = live.overdueDueRial;
+      const room = live.overdueDueRial + live.currentDueRial - st.overdueDueRial;
+      if (st.currentDueRial > room) st.currentDueRial = room;
       if (st.overdueDueRial > 0n) {
         previousDebtDue += st.overdueDueRial;
         const earliestOverdue =
@@ -337,6 +345,10 @@ export async function calculateDailyPayroll(
       }
     } else if (req.advance) {
       const st = computeAdvanceStatus(req, startIso, endIso);
+      const live = computeAdvanceStatus(req, startIso);
+      if (st.outstandingBalanceRial > live.outstandingBalanceRial) {
+        st.outstandingBalanceRial = live.outstandingBalanceRial;
+      }
       if (st.outstandingBalanceRial > 0n) {
         if (st.isPriorMonthDebt) {
           previousDebtDue += st.outstandingBalanceRial;
@@ -609,6 +621,7 @@ export function buildPayslipSnapshotContent(
     advancesRial: String(calc.advances),
     loansRial: String(calc.loans),
     deductionsRial: String(calc.configuredDeductionsRecovered),
+    unrecoveredDeductionsRial: String(calc.unrecoveredConfiguredDeductions),
     netRial: String(calc.net),
     carryForwardDebtRial: String(calc.carryForwardDebt),
     standalonePaidInPeriod: calc.standalonePaidInPeriod.map((sp) => ({
@@ -837,14 +850,14 @@ export async function payroll(
   }
 
   // Enforce chronological finalization (cannot finalize an earlier period after a later period is locked)
-  const laterLocked = await db.payrollRecord.findFirst({
+  const locked = await db.payrollRecord.findMany({
     where: {
       personId,
-      month: { gt: r.month },
       status: { in: ["FINALIZED", "PAID"] },
     },
     select: { month: true },
   });
+  const laterLocked = locked.find(row => periodBounds(row.month).endIso >= calc.startIso);
   check(
     !laterLocked,
     400,

@@ -9,7 +9,7 @@ import {
   tehranTodayJalaliMonth,
   today,
 } from "./hrFields";
-import { computeAdvanceStatus, computeLoanStatus } from "./hrFinance";
+import { outstandingDeductions, computeAdvanceStatus, computeLoanStatus } from "./hrFinance";
 
 export interface SettlementHistoryItem {
   id: string;
@@ -102,7 +102,7 @@ export async function computeFinalSettlementSummary(
     }
   }
 
-  let otherObligationsRial = 0n;
+  let otherObligationsRial = await outstandingDeductions(db, p.id);
   for (const adj of adjustments) {
     if (adj.amount < 0n && !lockedMonths.has(adj.month)) {
       otherObligationsRial += -adj.amount;
