@@ -539,32 +539,37 @@ model BackupDownload {
 }
 
 model Personnel {
-  salaries SalaryConfig[]
-  payroll PayrollRecord[]
-  requests HrRequest[]
-  payments Payment[]
-  id         String              @id @default(cuid())
-  userId     String              @unique
-  user       User                @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  firstName  String
-  lastName   String
-  birth      String
-  start      String
-  terminated String?
-  accounts   BankAccount[]
-  events     EmploymentHistory[]
-  audits     HrAudit[]
+  salaries    SalaryConfig[]
+  dailyRates  DailySalaryRate[]
+  adjustments HrAdjustment[]
+  payroll     PayrollRecord[]
+  requests    HrRequest[]
+  payments    Payment[]
+  id          String              @id @default(cuid())
+  userId      String              @unique
+  user        User                @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  firstName   String
+  lastName    String
+  birth       String
+  start       String
+  terminated  String?
+  accounts    BankAccount[]
+  events      EmploymentHistory[]
+  audits      HrAudit[]
 }
 
 model BankAccount {
-  id       String    @id @default(cuid())
-  personId String
-  person   Personnel @relation(fields: [personId], references: [id], onDelete: Restrict)
-  bank     String
-  sealed   String
-  priority Int
+  id          String    @id @default(cuid())
+  personId    String
+  person      Personnel @relation(fields: [personId], references: [id], onDelete: Restrict)
+  bank        String
+  sealed      String
+  priority    Int
+  fingerprint String?
+  created     DateTime?
 
   @@unique([personId, priority])
+  @@unique([personId, fingerprint])
 }
 
 model EmploymentHistory {
@@ -592,119 +597,168 @@ model HrAudit {
   @@index([personId, created])
 }
 
+model HrIdempotency {
+  key         String   @id
+  actor       String
+  action      String
+  personId    String
+  payloadHash String
+  targetId    String
+  createdAt   DateTime @default(now())
+
+  @@index([personId, createdAt])
+}
+
 model HrRequest {
-  recoveries Recovery[]
- id String @id @default(cuid())
- personId String
- person Personnel @relation(fields:[personId],references:[id],onDelete:Restrict)
- submitted DateTime @default(now())
- explanation String
- status String @default("PENDING")
- note String @default("")
- reviewer String?
- paid BigInt @default(0)
- leave LeaveRequest?
- advance AdvanceRequest?
- loan LoanRequest?
- payments Payment[]
- @@index([personId,status])
+  recoveries  Recovery[]
+  id          String          @id @default(cuid())
+  personId    String
+  person      Personnel       @relation(fields: [personId], references: [id], onDelete: Restrict)
+  submitted   DateTime        @default(now())
+  explanation String
+  status      String          @default("PENDING")
+  note        String          @default("")
+  reviewer    String?
+  reviewedAt  DateTime?
+  paid        BigInt          @default(0)
+  leave       LeaveRequest?
+  advance     AdvanceRequest?
+  loan        LoanRequest?
+  payments    Payment[]
+  @@index([personId, status])
 }
 
 model LeaveRequest {
- id String @id
- request HrRequest @relation(fields:[id],references:[id],onDelete:Restrict)
- start String
- end String
+  id      String    @id
+  request HrRequest @relation(fields: [id], references: [id], onDelete: Restrict)
+  start   String
+  end     String
 }
 
 model AdvanceRequest {
- id String @id
- request HrRequest @relation(fields:[id],references:[id],onDelete:Restrict)
- amount BigInt
+  id      String    @id
+  request HrRequest @relation(fields: [id], references: [id], onDelete: Restrict)
+  amount  BigInt
 }
 
 model LoanRequest {
- id String @id
- request HrRequest @relation(fields:[id],references:[id],onDelete:Restrict)
- amount BigInt
- installment BigInt
+  id          String    @id
+  request     HrRequest @relation(fields: [id], references: [id], onDelete: Restrict)
+  amount      BigInt
+  installment BigInt
 }
 
 model Payment {
- id String @id @default(cuid())
- personId String
- person Personnel @relation(fields:[personId],references:[id],onDelete:Restrict)
- requestId String?
- request HrRequest? @relation(fields:[requestId],references:[id],onDelete:Restrict)
- kind String
- amount BigInt
- title String
- location String
- date String
- actor String
- created DateTime @default(now())
- reference String @unique
- reversalOf String? @unique
- original Payment? @relation("Reversal",fields:[reversalOf],references:[id],onDelete:Restrict,onUpdate:Restrict)
- reversal Payment? @relation("Reversal")
- @@index([personId,date])
- @@index([requestId])
+  id         String     @id @default(cuid())
+  personId   String
+  person     Personnel  @relation(fields: [personId], references: [id], onDelete: Restrict)
+  requestId  String?
+  request    HrRequest? @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  kind       String
+  amount     BigInt
+  title      String
+  location   String
+  date       String
+  actor      String
+  created    DateTime   @default(now())
+  reference  String     @unique
+  reversalOf String?    @unique
+  original   Payment?   @relation("Reversal", fields: [reversalOf], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reversal   Payment?   @relation("Reversal")
+  @@index([personId, date])
+  @@index([requestId])
 }
 
 model SalaryConfig {
- id String @id @default(cuid())
- personId String
- person Personnel @relation(fields:[personId],references:[id],onDelete:Restrict)
- effective String
- base BigInt
- allowances BigInt
- bonus BigInt
- other BigInt
- deductions BigInt
- actor String
- payroll PayrollRecord[]
- @@unique([personId,effective])
+  id         String          @id @default(cuid())
+  personId   String
+  person     Personnel       @relation(fields: [personId], references: [id], onDelete: Restrict)
+  effective  String
+  base       BigInt
+  allowances BigInt
+  bonus      BigInt
+  other      BigInt
+  deductions BigInt
+  legacyKind String          @default("LEGACY_MONTHLY")
+  actor      String
+  payroll    PayrollRecord[]
+  @@unique([personId, effective])
+}
+
+model DailySalaryRate {
+  id               String    @id @default(cuid())
+  personId         String
+  person           Personnel @relation(fields: [personId], references: [id], onDelete: Restrict)
+  effective        String
+  dailyRate        BigInt
+  monthlyAllowance BigInt    @default(0)
+  monthlyDeduction BigInt    @default(0)
+  explanation      String    @default("")
+  actor            String
+  created          DateTime  @default(now())
+  @@unique([personId, effective])
+  @@index([personId, effective])
+}
+
+model HrAdjustment {
+  id                 String    @id @default(cuid())
+  personId           String
+  person             Personnel @relation(fields: [personId], references: [id], onDelete: Restrict)
+  month              String
+  kind               String    // LATE_LEAVE_DEDUCTION, BONUS_PAYABLE, DEDUCTION, CORRECTION
+  amount             BigInt    // Positive for earning/bonus, negative for deduction
+  explanation        String
+  referencePayrollId String?
+  leaveRequestId     String?
+  actor              String
+  created            DateTime  @default(now())
+  @@index([personId, month])
 }
 
 model PayrollPeriod {
- month String @id
- records PayrollRecord[]
+  month   String          @id
+  records PayrollRecord[]
 }
 
 model PayrollRecord {
- id String @id @default(cuid())
- personId String
- person Personnel @relation(fields:[personId],references:[id],onDelete:Restrict)
- month String
- period PayrollPeriod @relation(fields:[month],references:[month],onDelete:Restrict)
- configId String
- config SalaryConfig @relation(fields:[configId],references:[id],onDelete:Restrict)
- gross BigInt
- advances BigInt
- loans BigInt
- net BigInt
- status String @default("DRAFT")
- paidDate String?
- location String?
- snapshot PayslipSnapshot?
- recoveries Recovery[]
- @@unique([personId,month])
- @@index([configId])
+  id               String           @id @default(cuid())
+  personId         String
+  person           Personnel        @relation(fields: [personId], references: [id], onDelete: Restrict)
+  month            String
+  period           PayrollPeriod    @relation(fields: [month], references: [month], onDelete: Restrict)
+  configId         String?
+  config           SalaryConfig?    @relation(fields: [configId], references: [id], onDelete: Restrict)
+  calculationMode  String           @default("LEGACY_MONTHLY")
+  payableDays      Int              @default(0)
+  leaveDays        Int              @default(0)
+  gross            BigInt
+  advances         BigInt
+  loans            BigInt
+  deductions       BigInt           @default(0)
+  net              BigInt
+  carryForwardDebt BigInt           @default(0)
+  status           String           @default("DRAFT")
+  paidDate         String?
+  location         String?
+  snapshot         PayslipSnapshot?
+  recoveries       Recovery[]
+  @@unique([personId, month])
+  @@index([configId])
 }
 
 model Recovery {
- payrollId String
- payroll PayrollRecord @relation(fields:[payrollId],references:[id],onDelete:Restrict)
- requestId String
- request HrRequest @relation(fields:[requestId],references:[id],onDelete:Restrict)
- amount BigInt
- @@id([payrollId,requestId])
- @@index([requestId])
+  payrollId String
+  payroll   PayrollRecord @relation(fields: [payrollId], references: [id], onDelete: Restrict)
+  requestId String
+  request   HrRequest     @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  amount    BigInt
+  @@id([payrollId, requestId])
+  @@index([requestId])
 }
 
 model PayslipSnapshot {
- id String @id
- payroll PayrollRecord @relation(fields:[id],references:[id],onDelete:Restrict)
- content String
- finalized DateTime @default(now())
+  id        String        @id
+  payroll   PayrollRecord @relation(fields: [id], references: [id], onDelete: Restrict)
+  content   String
+  finalized DateTime      @default(now())
 }

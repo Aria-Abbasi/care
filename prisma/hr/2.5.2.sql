@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS "PayrollRecord" (
     "id" TEXT NOT NULL PRIMARY KEY,
     "personId" TEXT NOT NULL,
     "month" TEXT NOT NULL,
-    "configId" TEXT NOT NULL,
+    "configId" TEXT,
     "gross" BIGINT NOT NULL,
     "advances" BIGINT NOT NULL,
     "loans" BIGINT NOT NULL,
@@ -76,3 +76,7 @@ WHEN OLD.status='PAID' OR (OLD.status='FINALIZED' AND
  OR NEW.configId!=OLD.configId OR NEW.gross!=OLD.gross OR NEW.net!=OLD.net OR NEW.loans!=OLD.loans
  OR NEW.advances!=OLD.advances OR NEW.paidDate IS NULL OR NEW.location IS NULL))
 BEGIN SELECT RAISE(ABORT,'Final payroll'); END;
+CREATE TRIGGER IF NOT EXISTS recovery_no_update BEFORE UPDATE ON Recovery
+BEGIN SELECT RAISE(ABORT,'Immutable recovery'); END;
+CREATE TRIGGER IF NOT EXISTS recovery_no_delete BEFORE DELETE ON Recovery
+BEGIN SELECT RAISE(ABORT,'Immutable recovery'); END;

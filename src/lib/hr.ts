@@ -1,69 +1,55 @@
-import { payroll } from "./hrPayroll";
-import { check, field, date, today } from "./hrFields";
-export { age } from "./hrFields";
-import { workflow } from "./hrWorkflow";
+import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import {
-  createCipheriv,
-  createDecipheriv,
-  randomBytes,
-  randomUUID,
-} from "node:crypto";
+  bankFingerprint,
+  maskBankAccount,
+  parseAndValidateBankInput,
+  sealBankPayload,
+  unsealBankPayload,
+  type MaskedBankAccountView,
+  type RevealedBankAccountView,
+} from "./hrBank";
+import {
+  check,
+  date,
+  field,
+  HrError,
+  isoToJalaliDisplay,
+  periodBounds,
+  today,
+} from "./hrFields";
+import {
+  checkIdempotency,
+  computePayloadHash,
+  extractIdempotencyKey,
+  recordIdempotency,
+} from "./hrIdempotency";
+import { payroll } from "./hrPayroll";
+import { workflow } from "./hrWorkflow";
 import { prisma } from "./prisma";
 import type { AuthUser } from "./session";
-import type { BankAccount } from "@prisma/client";
 
-function key() {
-  const hex = process.env.CARE_BANK_KEY || "";
-  check(/^[a-fA-F0-9]{64}$/.test(hex));
-  return Buffer.from(hex, "hex");
+export {
+  age,
+  formatRial,
+  formatToman,
+  HrError,
+  isoToJalaliDisplay,
+  formatPeriodLabel,
+} from "./hrFields";
+export { verifyBankKeyReadiness } from "./hrBank";
+
+const ELIGIBLE_ROLES = new Set(["ADMIN", "NURSE"]);
+
+function isEligibleRole(role: string): boolean {
+  return ELIGIBLE_ROLES.has(role);
 }
-function seal(f: FormData, aad: string) {
-  const iban = field(f, "iban").toUpperCase(),
-    card = field(f, "card"),
-    number = field(f, "number");
-  check(
-    /^IR\d{24}$/.test(iban) &&
-      BigInt(iban.slice(4) + "1827" + iban.slice(2, 4)) % 97n === 1n,
-  );
-  check(
-    /^\d{16}$/.test(card) &&
-      !/^(\d)\1+$/.test(card) &&
-      [...card].reduce((s, c, i) => {
-        const n = +c * (i % 2 ? 1 : 2);
-        return s + n - (n > 9 ? 9 : 0);
-      }, 0) %
-        10 ===
-        0,
-  );
-  check(/^[0-9-]{3,40}$/.test(number));
-  const iv = randomBytes(12),
-    cipher = createCipheriv("aes-256-gcm", key(), iv);
-  cipher.setAAD(Buffer.from(aad));
-  const data = Buffer.concat([
-    cipher.update(JSON.stringify({ iban, card, number })),
-    cipher.final(),
-  ]);
-  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
-}
-function reveal(a: BankAccount, admin: boolean) {
-  const b = Buffer.from(a.sealed, "base64"),
-    c = createDecipheriv("aes-256-gcm", key(), b.subarray(0, 12));
-  c.setAAD(Buffer.from(a.personId + "/" + a.id));
-  c.setAuthTag(b.subarray(12, 28));
-  const values: Record<string, string> = JSON.parse(
-    Buffer.concat([c.update(b.subarray(28)), c.final()]).toString(),
-  );
-  return {
-    id: a.id,
-    bank: a.bank,
-    details: Object.values(values)
-      .map((v) => (admin ? v : "••••" + (v.length > 4 ? v.slice(-4) : "")))
-      .join(" / "),
-  };
-}
+
 export async function profile(u: AuthUser, id: string) {
+  if (!isEligibleRole(u.role)) return null;
   const admin = u.role === "ADMIN";
   if (admin && !id) return null;
+
   const p = await prisma.personnel.findFirst({
     where: admin ? { id } : { userId: u.id, ...(id ? { id } : {}) },
     include: {
@@ -71,9 +57,15 @@ export async function profile(u: AuthUser, id: string) {
         where: admin ? {} : { id: { in: [] } },
         orderBy: { effective: "desc" },
       },
+      dailyRates: {
+        orderBy: { effective: "desc" },
+      },
+      adjustments: {
+        orderBy: { created: "desc" },
+      },
       payroll: {
         where: admin ? {} : { status: { in: ["FINALIZED", "PAID"] } },
-        include: { snapshot: true },
+        include: { snapshot: true, recoveries: true },
         orderBy: { month: "desc" },
       },
       requests: {
@@ -89,124 +81,415 @@ export async function profile(u: AuthUser, id: string) {
         include: { reversal: { select: { id: true } } },
         orderBy: { created: "desc" },
       },
-      accounts: { orderBy: { priority: "desc" } },
+      accounts: admin ? { orderBy: { priority: "desc" } } : false,
       events: { orderBy: { submitted: "desc" } },
-      user: { select: { username: true, isActive: true } },
+      user: { select: { username: true, fullName: true, role: true, isActive: true } },
     },
   });
-  return p && { ...p, accounts: p.accounts.map((a) => reveal(a, admin)) };
+  if (!p) return null;
+
+  const actorIds = [
+    ...new Set([
+      ...p.events.map((e) => e.actor),
+      ...p.dailyRates.map((r) => r.actor),
+      ...p.adjustments.map((a) => a.actor),
+      ...p.requests.map((r) => r.reviewer).filter((x): x is string => Boolean(x)),
+    ]),
+  ];
+  const actors = actorIds.length
+    ? await prisma.user.findMany({
+        where: { id: { in: actorIds } },
+        select: { id: true, fullName: true, username: true },
+      })
+    : [];
+  const actorNames = Object.fromEntries(
+    actors.map((a) => [a.id, `${a.fullName} (${a.username})`]),
+  );
+
+  // Non-admin responses MUST contain NO bank data.
+  // Default admin profile responses MUST return ONLY masked bank data.
+  const accounts: MaskedBankAccountView[] = admin
+    ? (p.accounts || []).map((a, idx) => maskBankAccount(a, idx === 0))
+    : [];
+
+  return {
+    ...p,
+    currency: "TOMAN" as const,
+    storageCurrency: "RIAL" as const,
+    accounts,
+    dailyRates: p.dailyRates.map((r) => ({
+      ...r,
+      actorName: actorNames[r.actor] || r.actor,
+    })),
+    adjustments: p.adjustments.map((a) => ({
+      ...a,
+      actorName: actorNames[a.actor] || a.actor,
+    })),
+    events: p.events.map((e) => ({
+      ...e,
+      actorName: actorNames[e.actor] || e.actor,
+    })),
+  };
 }
-export async function change(u: AuthUser, f: FormData) {
-  const actor = u.id,
-    admin = u.role === "ADMIN",
-    action = field(f, "action");
-  return prisma.$transaction(async (db) => {
-    let personId = field(f, "personId", true),
-      target = "";
-    check(admin || ["leave", "advance", "loan"].includes(action));
-    if (action === "create" || action === "edit") {
-      const data = {
-        firstName: field(f, "firstName"),
-        lastName: field(f, "lastName"),
-        birth: date(f, "birth"),
-        start: date(f, "start"),
-      };
-      check(data.birth < data.start && data.birth <= today());
-      if (action === "create") {
-        const userId = field(f, "userId");
+
+/**
+ * Deliberate, ADMIN-only action to reveal complete banking details for a single
+ * BankAccount. Always writes an HrAudit record without recording plaintext values.
+ */
+export async function revealBankAccount(
+  u: AuthUser,
+  personId: string,
+  accountId: string,
+): Promise<RevealedBankAccountView> {
+  check(u.role === "ADMIN", 403, "فقط مدیر سامانه مجاز به مشاهده کامل اطلاعات بانکی است", "FORBIDDEN");
+  check(personId && accountId, 400, "شناسه پرسنل و حساب بانکی الزامی است", "INVALID_FIELD");
+
+  const account = await prisma.bankAccount.findFirst({
+    where: { id: accountId, personId },
+  });
+  check(account, 404, "حساب بانکی یافت نشد", "BANK_NOT_FOUND");
+
+  const plain = unsealBankPayload(account);
+
+  // Audit reveal event without ever storing plaintext account details
+  await prisma.hrAudit.create({
+    data: {
+      personId,
+      actor: u.id,
+      action: "reveal_bank",
+      target: account.id,
+    },
+  });
+
+  return {
+    id: account.id,
+    bank: account.bank,
+    iban: plain.iban,
+    card: plain.card,
+    number: plain.number,
+    details: `${plain.iban} / ${plain.card} / ${plain.number}`,
+  };
+}
+
+export async function change(u: AuthUser, f: FormData): Promise<string> {
+  check(
+    isEligibleRole(u.role),
+    403,
+    "دسترسی به بخش منابع انسانی برای این نقش مجاز نیست",
+    "FORBIDDEN",
+  );
+  const actor = u.id;
+  const admin = u.role === "ADMIN";
+  const action = field(f, "action");
+  const idempotencyKey = extractIdempotencyKey(f);
+  const payloadHash = idempotencyKey ? computePayloadHash(action, f) : "";
+
+  try {
+    return await prisma.$transaction(async (db) => {
+      const replayed = await checkIdempotency(
+        db,
+        actor,
+        action,
+        idempotencyKey,
+        payloadHash,
+      );
+      if (replayed) return replayed.personId;
+
+      let personId = field(f, "personId", true);
+      let target = "";
+
+      check(
+        admin || ["leave", "advance", "loan"].includes(action),
+        403,
+        "اجازه انجام این عملیات را ندارید",
+        "FORBIDDEN",
+      );
+
+      if (action === "create" || action === "edit") {
+        const data = {
+          firstName: field(f, "firstName"),
+          lastName: field(f, "lastName"),
+          birth: date(f, "birth", "تاریخ تولد"),
+          start: date(f, "start", "تاریخ شروع همکاری"),
+        };
         check(
-          await db.user.findFirst({ where: { id: userId, isActive: true } }),
+          data.birth < data.start && data.birth <= today(),
+          400,
+          "تاریخ تولد باید پیش از شروع همکاری و معتبر باشد",
+          "INVALID_EMPLOYMENT_DATES",
         );
-        personId = (await db.personnel.create({ data: { ...data, userId } }))
-          .id;
-      } else
-        await db.personnel.update({
-          where: { id: personId, terminated: null },
-          data,
-        });
-      await db.employmentHistory.create({
-        data: {
-          actor,
-          personId,
-          action,
-          effective: data.start,
-          explanation: [
-            data.firstName,
-            data.lastName,
-            "· تولد",
-            data.birth,
-          ].join(" "),
-        },
-      });
-    } else {
-      const p = await db.personnel.findUniqueOrThrow({
-        where: { id: personId },
-        include: { user: { select: { isActive: true } } },
-      });
-      const active = !p.terminated && p.user.isActive;
-      if (action === "terminate") {
-        const effective = date(f, "effective");
-        check(!p.terminated && effective >= p.start && effective <= today());
-        await db.personnel.update({
-          where: { id: personId },
-          data: { terminated: effective },
-        });
+
+        if (action === "create") {
+          const userId = field(f, "userId");
+          const targetUser = await db.user.findFirst({
+            where: {
+              id: userId,
+              isActive: true,
+              role: { in: ["ADMIN", "NURSE"] },
+            },
+            select: { id: true },
+          });
+          check(
+            targetUser,
+            400,
+            "فقط کاربران فعال با نقش مدیر یا پرستار مجاز به ثبت پرونده پرسنلی هستند",
+            "INELIGIBLE_USER",
+          );
+          personId = (
+            await db.personnel.create({ data: { ...data, userId } })
+          ).id;
+        } else {
+          const existingPerson = await db.personnel.findUnique({
+            where: { id: personId },
+            select: { id: true, terminated: true },
+          });
+          check(existingPerson, 404, "پرونده پرسنلی یافت نشد", "PERSONNEL_NOT_FOUND");
+          check(
+            !existingPerson.terminated || data.start <= existingPerson.terminated,
+            400,
+            "تاریخ شروع همکاری نمی‌تواند پس از تاریخ پایان همکاری باشد",
+            "INVALID_EMPLOYMENT_DATES",
+          );
+
+          const [priorSalary, priorDailyRate, priorLeave, allPayrolls] =
+            await Promise.all([
+              db.salaryConfig.findFirst({
+                where: { personId, effective: { lt: data.start } },
+              }),
+              db.dailySalaryRate.findFirst({
+                where: { personId, effective: { lt: data.start } },
+              }),
+              db.leaveRequest.findFirst({
+                where: {
+                  start: { lt: data.start },
+                  request: { personId, status: { in: ["PENDING", "APPROVED"] } },
+                },
+              }),
+              db.payrollRecord.findMany({
+                where: { personId },
+                select: { month: true },
+              }),
+            ]);
+          const hasEarlierPayroll = allPayrolls.some(
+            (pr) => periodBounds(pr.month).endIso < data.start,
+          );
+          check(
+            !priorSalary && !priorDailyRate && !priorLeave && !hasEarlierPayroll,
+            400,
+            "امکان تغییر تاریخ شروع همکاری به بعد از سوابق حقوق، مرخصی یا فیش موجود وجود ندارد",
+            "START_DATE_CONFLICT",
+          );
+          await db.personnel.update({
+            where: { id: personId },
+            data,
+          });
+        }
+
         await db.employmentHistory.create({
           data: {
             actor,
             personId,
             action,
-            effective,
-            explanation: field(f, "explanation"),
+            effective: data.start,
+            explanation: [
+              data.firstName,
+              data.lastName,
+              "· تولد",
+              isoToJalaliDisplay(data.birth),
+            ].join(" "),
           },
         });
-      } else if (action === "bank" || action === "default") {
-        check(active);
-        const priority =
-          ((
-            await db.bankAccount.aggregate({
+      } else {
+        const p = await db.personnel.findUnique({
+          where: { id: personId },
+          include: { user: { select: { isActive: true, role: true } } },
+        });
+        check(p, 404, "پرونده پرسنلی یافت نشد", "PERSONNEL_NOT_FOUND");
+        // Separate login access from employment status:
+        // Employee self-service requires active login AND active employment.
+        // Admin financial/bank/payroll/settlement operations remain allowed even if login is disabled!
+        const canSelfRequest = !p.terminated && p.user.isActive;
+
+        if (action === "terminate") {
+          const effective = date(f, "effective", "تاریخ پایان همکاری");
+          check(
+            !p.terminated && effective >= p.start && effective <= today(),
+            400,
+            "تاریخ پایان همکاری نامعتبر است یا پرونده قبلاً خاتمه یافته است",
+            "INVALID_TERMINATION_DATE",
+          );
+          const [laterSalary, laterDailyRate, allPayrolls] = await Promise.all([
+            db.salaryConfig.findFirst({
+              where: { personId, effective: { gt: effective } },
+            }),
+            db.dailySalaryRate.findFirst({
+              where: { personId, effective: { gt: effective } },
+            }),
+            db.payrollRecord.findMany({
               where: { personId },
-              _max: { priority: true },
-            })
-          )._max.priority ?? 0) + 1;
-        if (action === "bank") {
-          target = randomUUID();
-          await db.bankAccount.create({
+              select: { month: true, status: true },
+            }),
+          ]);
+          const hasLaterPayroll = allPayrolls.some(
+            (pr) => periodBounds(pr.month).startIso > effective,
+          );
+          const hasFinalizedCoveringAfterTermination = allPayrolls.some(
+            (pr) =>
+              (pr.status === "FINALIZED" || pr.status === "PAID") &&
+              periodBounds(pr.month).endIso > effective,
+          );
+          check(
+            !laterSalary &&
+              !laterDailyRate &&
+              !hasLaterPayroll &&
+              !hasFinalizedCoveringAfterTermination,
+            400,
+            "امکان ثبت پایان همکاری پیش از تاریخ نرخ حقوق یا فیش حقوقی ثبت‌شده وجود ندارد",
+            "TERMINATION_CONFLICT",
+          );
+          await db.personnel.update({
+            where: { id: personId },
+            data: { terminated: effective },
+          });
+          await db.employmentHistory.create({
             data: {
-              id: target,
+              actor,
               personId,
-              priority,
-              bank: field(f, "bank"),
-              sealed: seal(f, personId + "/" + target),
+              action,
+              effective,
+              explanation: field(f, "explanation"),
             },
           });
+        } else if (action === "bank" || action === "default") {
+          // Admin may register/select bank accounts for active OR inactive-login employees (for settlement)
+          const priority =
+            ((
+              await db.bankAccount.aggregate({
+                where: { personId },
+                _max: { priority: true },
+              })
+            )._max.priority ?? 0) + 1;
+
+          if (action === "bank") {
+            const plain = parseAndValidateBankInput(f);
+            const fp = bankFingerprint(personId, plain);
+
+            // Prevent unintended duplicates (both via HMAC fingerprint and against legacy rows with null fingerprint)
+            const existingAccounts = await db.bankAccount.findMany({
+              where: { personId },
+            });
+            for (const ex of existingAccounts) {
+              if (ex.fingerprint && ex.fingerprint === fp) {
+                throw new HrError(
+                  409,
+                  "این حساب بانکی قبلاً برای این کارمند ثبت شده است",
+                  "DUPLICATE_BANK_ACCOUNT",
+                );
+              }
+              if (!ex.fingerprint) {
+                try {
+                  const exPlain = unsealBankPayload(ex);
+                  if (
+                    exPlain.iban === plain.iban ||
+                    (exPlain.card === plain.card && exPlain.number === plain.number)
+                  ) {
+                    throw new HrError(
+                      409,
+                      "این حساب بانکی قبلاً برای این کارمند ثبت شده است",
+                      "DUPLICATE_BANK_ACCOUNT",
+                    );
+                  }
+                } catch (err) {
+                  if (err instanceof HrError && err.code === "DUPLICATE_BANK_ACCOUNT") {
+                    throw err;
+                  }
+                }
+              }
+            }
+
+            target = randomUUID();
+            await db.bankAccount.create({
+              data: {
+                id: target,
+                personId,
+                priority,
+                bank: field(f, "bank"),
+                sealed: sealBankPayload(plain, `${personId}/${target}`),
+                fingerprint: fp,
+                created: new Date(),
+              },
+            });
+          } else {
+            target = field(f, "target");
+            await db.bankAccount.update({
+              where: { id: target, personId },
+              data: { priority },
+            });
+          }
+        } else if (
+          [
+            "dailyRate",
+            "salary",
+            "draft",
+            "deleteDraft",
+            "refresh",
+            "review",
+            "finalize",
+            "settle",
+          ].includes(action)
+        ) {
+          target = await payroll(db, p, f, action, actor);
         } else {
-          target = field(f, "target");
-          await db.bankAccount.update({
-            where: { id: target, personId },
-            data: { priority },
-          });
+          target = await workflow(
+            db,
+            f,
+            action,
+            actor,
+            personId,
+            canSelfRequest,
+            p.userId,
+            p.start,
+            p.terminated,
+          );
         }
-      } else if (
-        ["salary", "draft", "refresh", "review", "finalize", "settle"].includes(
-          action,
-        )
-      )
-        target = await payroll(db, p, f, action, actor);
-      else
-        target = await workflow(
-          db,
-          f,
-          action,
-          actor,
-          personId,
-          active,
-          p.userId,
-        );
-    }
-    await db.hrAudit.create({
-      data: { personId, actor, action, target: target || personId },
+      }
+
+      const finalTarget = target || personId;
+      await db.hrAudit.create({
+        data: { personId, actor, action, target: finalTarget },
+      });
+      await recordIdempotency(
+        db,
+        actor,
+        action,
+        idempotencyKey,
+        payloadHash,
+        personId,
+        finalTarget,
+      );
+      return personId;
     });
-    return personId;
-  });
+  } catch (err) {
+    // Handle concurrent identical retry winning the HrIdempotency PK race
+    if (
+      idempotencyKey &&
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2002"
+    ) {
+      const existing = await prisma.hrIdempotency.findUnique({
+        where: { key: `${actor}:${idempotencyKey}` },
+      });
+      if (existing) {
+        if (existing.action === action && existing.payloadHash === payloadHash) {
+          return existing.personId;
+        }
+        throw new HrError(
+          409,
+          "این کلید یکتا قبلاً با اطلاعات متفاوت استفاده شده است",
+          "IDEMPOTENCY_CONFLICT",
+        );
+      }
+    }
+    throw err;
+  }
 }

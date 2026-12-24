@@ -165,15 +165,37 @@ def migrate(path, backup_dir=None):
             _backfill_dvt_sessions(db)
         _migrate_medical_documents(db)
 
-        for migration in sorted((Path(__file__).resolve().parents[1] / "prisma" / "hr").glob("*.sql")):
+        def _hr_version(path: Path):
+            parts = path.stem.split(".")
+            return tuple(int(p) for p in parts) if all(p.isdigit() for p in parts) else (999999, path.name)
+
+        def _apply_hr_sql(migration_path: Path):
             statement = ""
-            for line in migration.read_text().splitlines(keepends=True):
+            for line in migration_path.read_text().splitlines(keepends=True):
                 statement += line
                 if sqlite3.complete_statement(statement):
-                    db.execute(statement)
+                    if statement.strip():
+                        db.execute(statement)
                     statement = ""
             if statement.strip():
-                raise RuntimeError("Incomplete HR migration")
+                raise RuntimeError(f"Incomplete HR migration: {migration_path.name}")
+
+        hr_dir = Path(__file__).resolve().parents[1] / "prisma" / "hr"
+        hr_files = sorted(hr_dir.glob("*.sql"), key=_hr_version)
+
+        # Apply base HR migrations (2.5.0..2.5.2) first so base HR tables exist
+        for migration in hr_files:
+            if _hr_version(migration) <= (2, 5, 2):
+                _apply_hr_sql(migration)
+
+        # Ensure additive HR columns & nullable PayrollRecord.configId idempotently
+        _migrate_hr_additive_columns(db)
+
+        # Apply 2.5.3+ SQL migrations (new tables, indexes, triggers)
+        for migration in hr_files:
+            if _hr_version(migration) > (2, 5, 2):
+                _apply_hr_sql(migration)
+
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("Foreign key check failed")
     db.close()
@@ -649,6 +671,76 @@ def _backfill_dvt_sessions(db: sqlite3.Connection):
         )
         existing_vital_ids.add(lv["id"])
     db.row_factory = None
+
+
+HR_ADDITIVE_COLUMNS = {
+    "BankAccount": {
+        "fingerprint": "TEXT",
+        "created": "DATETIME",
+    },
+    "HrRequest": {
+        "reviewedAt": "DATETIME",
+    },
+    "SalaryConfig": {
+        "legacyKind": "TEXT NOT NULL DEFAULT 'LEGACY_MONTHLY'",
+    },
+    "PayrollRecord": {
+        "calculationMode": "TEXT NOT NULL DEFAULT 'LEGACY_MONTHLY'",
+        "payableDays": "INTEGER NOT NULL DEFAULT 0",
+        "leaveDays": "INTEGER NOT NULL DEFAULT 0",
+        "deductions": "BIGINT NOT NULL DEFAULT 0",
+        "carryForwardDebt": "BIGINT NOT NULL DEFAULT 0",
+    },
+}
+
+
+def _migrate_hr_additive_columns(db: sqlite3.Connection):
+    """Idempotently add v2.5.3+ columns on existing HR tables and relax PayrollRecord.configId."""
+    pr_info = db.execute('PRAGMA table_info("PayrollRecord")').fetchall()
+    config_col = next((row for row in pr_info if row[1] == "configId"), None)
+    if config_col is not None and config_col[3] == 1:
+        # Legacy v2.5.2 DB had PayrollRecord.configId NOT NULL. Rebuild preserving exact rowids and data.
+        existing_cols = [row[1] for row in pr_info]
+        db.execute("DROP TRIGGER IF EXISTS payroll_lock")
+        db.execute("DROP TRIGGER IF EXISTS payroll_no_delete_locked")
+        db.execute("""CREATE TABLE "PayrollRecord__new" (
+            "id" TEXT NOT NULL PRIMARY KEY,
+            "personId" TEXT NOT NULL,
+            "month" TEXT NOT NULL,
+            "configId" TEXT,
+            "gross" BIGINT NOT NULL,
+            "advances" BIGINT NOT NULL,
+            "loans" BIGINT NOT NULL,
+            "net" BIGINT NOT NULL,
+            "status" TEXT NOT NULL DEFAULT 'DRAFT',
+            "paidDate" TEXT,
+            "location" TEXT,
+            "calculationMode" TEXT NOT NULL DEFAULT 'LEGACY_MONTHLY',
+            "payableDays" INTEGER NOT NULL DEFAULT 0,
+            "leaveDays" INTEGER NOT NULL DEFAULT 0,
+            "deductions" BIGINT NOT NULL DEFAULT 0,
+            "carryForwardDebt" BIGINT NOT NULL DEFAULT 0,
+            CONSTRAINT "PayrollRecord_personId_fkey" FOREIGN KEY ("personId") REFERENCES "Personnel" ("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+            CONSTRAINT "PayrollRecord_month_fkey" FOREIGN KEY ("month") REFERENCES "PayrollPeriod" ("month") ON DELETE RESTRICT ON UPDATE CASCADE,
+            CONSTRAINT "PayrollRecord_configId_fkey" FOREIGN KEY ("configId") REFERENCES "SalaryConfig" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
+        )""")
+        copy_cols = ", ".join(f'"{c}"' for c in existing_cols)
+        db.execute(
+            f'INSERT INTO "PayrollRecord__new" (rowid, {copy_cols}) '
+            f'SELECT rowid, {copy_cols} FROM "PayrollRecord" ORDER BY rowid'
+        )
+        db.execute('DROP TABLE "PayrollRecord"')
+        db.execute('ALTER TABLE "PayrollRecord__new" RENAME TO "PayrollRecord"')
+        db.execute('CREATE INDEX IF NOT EXISTS "PayrollRecord_configId_idx" ON "PayrollRecord"("configId")')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS "PayrollRecord_personId_month_key" ON "PayrollRecord"("personId", "month")')
+
+    for table, cols in HR_ADDITIVE_COLUMNS.items():
+        existing = {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+        if not existing:
+            continue
+        for name, sql_type in cols.items():
+            if name not in existing:
+                db.execute(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {sql_type}')
 
 
 if __name__ == "__main__":

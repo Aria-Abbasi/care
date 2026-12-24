@@ -7,6 +7,7 @@ import {
   LogOut,
   HeartPulse,
   Timer,
+  Users,
 } from "lucide-react";
 import ThemeToggle from "@/components/ThemeToggle";
 
@@ -21,6 +22,7 @@ export default function LegacyPortalNav() {
   const navItems = [
     { href: "/nurse/timeline", label: "صفحه پرستار", icon: Stethoscope },
     { href: "/dvt", label: "مراقبت DVT", icon: Timer },
+    { href: "/hr", label: "پرسنل و حقوق", icon: Users },
   ];
 
   const isNavItemActive = (href: string) =>

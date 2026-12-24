@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { accessSync, constants, statfsSync, statSync } from "node:fs";
 import path from "node:path";
 import { backupDirectory } from "@/lib/backups";
+import { verifyBankKeyReadiness } from "@/lib/hrBank";
 import { prisma } from "@/lib/prisma";
 import packageJson from "../../../../package.json";
 
@@ -63,9 +64,26 @@ export async function GET() {
     await prisma.$queryRaw`SELECT status FROM BackupJob LIMIT 1`;
     await prisma.$queryRaw`SELECT jobId FROM BackupDownload LIMIT 1`;
     await prisma.$queryRaw`SELECT reminderDays FROM BackupPreference LIMIT 1`;
+    let hrSchemaReady = false;
+    try {
+      await prisma.$queryRaw`SELECT id FROM Personnel LIMIT 1`;
+      await prisma.$queryRaw`SELECT id FROM DailySalaryRate LIMIT 1`;
+      await prisma.$queryRaw`SELECT key FROM HrIdempotency LIMIT 1`;
+      hrSchemaReady = true;
+    } catch {
+      hrSchemaReady = false;
+    }
+    const bankKey = await verifyBankKeyReadiness();
+    const hr = {
+      schemaReady: hrSchemaReady,
+      bankKeyConfigured: bankKey.configured,
+      bankKeyDistinct: bankKey.distinctFromJwt,
+      bankKeyVerified: bankKey.verifiedAgainstRecords,
+      ready: hrSchemaReady && bankKey.ready,
+    };
     if (!jwtOk || !uploadsOk) {
       return NextResponse.json(
-        { ...base, status: "error", auth: { configured: jwtOk }, storage },
+        { ...base, status: "error", auth: { configured: jwtOk }, storage, hr },
         { status: 503, headers: NO_STORE_HEADERS }
       );
     }
@@ -75,6 +93,7 @@ export async function GET() {
         status: "ok",
         db: { status: "up", latencyMs: Date.now() - startedAt },
         storage,
+        hr,
       },
       { headers: NO_STORE_HEADERS }
     );

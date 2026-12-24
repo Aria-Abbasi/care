@@ -77,12 +77,19 @@ export async function middleware(request: NextRequest) {
   if (/^\/api\/medical-documents(?:\/|$)/.test(pathname) && user.role !== "ADMIN") {
     return NextResponse.json({ error: "دسترسی به اسناد پزشکی برای این نقش مجاز نیست." }, { status: 403 });
   }
+  // HR & Payroll is strictly restricted to ADMIN and NURSE accounts; never VIEWER.
+  if (/^\/hr(?:\/|$)/.test(pathname) && user.role === "VIEWER") {
+    return redirect(home);
+  }
+  if (/^\/api\/hr(?:\/|$)/.test(pathname) && user.role === "VIEWER") {
+    return NextResponse.json({ error: "دسترسی به بخش منابع انسانی برای این نقش مجاز نیست." }, { status: 403 });
+  }
 
   // All authenticated users can manage timers. The notes endpoint checks
   // VIEWER submissions separately and only accepts the required DVT photo.
   const timerAction = request.method === "POST" &&
     ["/api/nurse/dvt-timer", "/api/nurse/notes"].includes(pathname);
-  if (user.role === "VIEWER" && api && mutation && !timerAction && pathname !== "/api/hr") {
+  if (user.role === "VIEWER" && api && mutation && !timerAction) {
     return NextResponse.json({ error: "اجازهٔ تغییر اطلاعات را ندارید." }, { status: 403 });
   }
   const response = NextResponse.next();

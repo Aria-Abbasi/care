@@ -34,7 +34,7 @@ const navigation = [
   ] },
   { label: "مدیریت سامانه", items: [
     { href: "/performance", label: "گزارش عملکرد", icon: ListChecks, adminOnly: true },
-    { href: "/hr", label: "پرسنل و حقوق", icon: Users },
+    { href: "/hr", label: "پرسنل و حقوق", icon: Users, adminOnly: true },
     { href: "/users", label: "کاربران", icon: Users, adminOnly: true },
     { href: "/backups", label: "پشتیبان‌گیری", icon: DatabaseBackup, adminOnly: true },
     { href: "/system-health", label: "سلامت سامانه", icon: Activity, adminOnly: true },
@@ -53,7 +53,7 @@ interface NavItem {
 const subtitles:Record<string,string> = {
   "/dvt":"جلسات، تصاویر و تایمرها", "/schedules":"برنامه‌ها و زمان‌بندی", "/medications":"موجودی و نسخه‌ها",
   "/recipes":"رژیم و دستورهای غذایی", "/report":"گزارش بالینی بیمار", "/medical-documents":"آزمایش‌ها و تصویربرداری",
-  "/performance":"فعالیت‌ها به تفکیک کاربر", "/users":"حساب‌ها و نقش‌ها", "/backups":"تهیه و دریافت نسخه پشتیبان",
+  "/performance":"فعالیت‌ها به تفکیک کاربر", "/hr":"پرونده پرسنل، درخواست‌ها و حقوق", "/users":"حساب‌ها و نقش‌ها", "/backups":"تهیه و دریافت نسخه پشتیبان",
   "/system-health":"وضعیت سرویس و ذخیره‌سازی",
 };
 const actionStyle = "min-h-11 min-w-11 rounded-xl inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600";

@@ -1,26 +1,73 @@
 import { fixture, db, assert } from "./hrFixture";
 import { profile } from "../src/lib/hr";
+
 async function test() {
   const { run, emp, other, personId } = await fixture();
-  const leave = { start: "2025-01-01", end: "2025-01-03" };
-  await assert.rejects(run("leave", leave, emp));
+  const leave = { start: "1404/01/10", end: "1404/01/12" }; // 2025-03-30 .. 2025-04-01
+  await assert.rejects(run("leave", leave, emp)); // missing explanation
+  await assert.rejects(
+    run(
+      "leave",
+      { start: "1397/10/11", end: "1397/10/12", explanation: "pre-hire" },
+      emp,
+    ),
+  );
   await assert.rejects(run("leave", { ...leave, explanation: "test" }, other));
   await run("leave", { ...leave, explanation: "test" }, emp);
+
+  // Overlapping leave must be rejected while pending or approved
+  await assert.rejects(
+    run(
+      "leave",
+      { start: "1404/01/11", end: "1404/01/14", explanation: "overlap" },
+      emp,
+    ),
+  );
   const l = await db.leaveRequest.findFirstOrThrow();
+  assert.equal(l.start, "2025-03-30");
+  assert.equal(l.end, "2025-04-01");
+  await assert.rejects(run("reject", { target: l.id })); // missing rejection note
   await run("reject", { target: l.id, note: "no" });
+  const rejectedReq = await db.hrRequest.findUniqueOrThrow({ where: { id: l.id } });
+  assert(rejectedReq.reviewedAt instanceof Date);
   await assert.rejects(run("approve", { target: l.id }));
+
+  // After rejection, same dates may be requested again, then approved, then overlap blocked
+  await run("leave", { ...leave, explanation: "retry" }, emp);
+  const l2 = await db.hrRequest.findFirstOrThrow({
+    where: { status: "PENDING" },
+  });
+  await run("approve", { target: l2.id });
+  await assert.rejects(
+    run(
+      "leave",
+      { start: "1404/01/12", end: "1404/01/13", explanation: "overlap2" },
+      emp,
+    ),
+  );
+
+  // Monetary inputs are in TOMAN and stored in integer Rials (* 10n)
   for (const kind of ["advance", "loan"]) {
-    await run(kind, { amount: "100", installment: "20" }, emp);
+    await assert.rejects(run(kind, { amount: "100", installment: "20" }, emp));
+    await run(
+      kind,
+      { amount: "۱۰۰", installment: "۲۰", explanation: "need" },
+      emp,
+    );
     const r = await db.hrRequest.findFirstOrThrow({
       where: { status: "PENDING" },
+      include: { advance: true, loan: true },
     });
+    assert.equal(kind === "advance" ? r.advance?.amount : r.loan?.amount, 1000n);
+    if (kind === "loan") assert.equal(r.loan?.installment, 200n);
+
     const target = r.id;
     const payment = {
       target,
-      amount: "60",
+      amount: "60", // 60 toman = 600 rials
       kind,
       title: "test",
-      date: "2025-01-01",
+      date: "1404/01/15",
       location: "office",
       reference: kind,
     };
@@ -40,9 +87,10 @@ async function test() {
     const first = await db.payment.findFirstOrThrow({
       where: { requestId: target },
     });
+    assert.equal(first.amount, 600n);
     assert.equal(
       (await db.hrRequest.findUniqueOrThrow({ where: { id: target } })).paid,
-      60n,
+      600n,
     );
     await assert.rejects(
       run("pay", { ...payment, amount: "40", reference: first.reference }),
@@ -60,7 +108,7 @@ async function test() {
     });
     assert.equal(
       (await db.hrRequest.findUniqueOrThrow({ where: { id: target } })).paid,
-      40n,
+      400n,
     );
   }
   assert.equal((await profile(emp, personId))?.payments.length, 6);

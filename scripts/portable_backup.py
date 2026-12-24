@@ -6,7 +6,8 @@ restore --input FILE --destination NEW_DIRECTORY
 
 Supply the passphrase on one UTF-8 stdin line, or enter it at the hidden prompt.
 Restore writes only to a fresh, private staging directory. Review manifest.json,
-reset all user passwords, generate fresh secrets and configure the app separately.
+reset all user passwords, generate a fresh JWT_SECRET, preserve the escrowed
+CARE_BANK_KEY needed to decrypt existing BankAccount rows, and configure the app separately.
 A database-only export needs its matching uploads to display images/documents.
 """
 import argparse
@@ -200,7 +201,8 @@ def write_archive(args, db, encrypted):
                 print(current, flush=True)
         manifest = {"format": 1, "appVersion": os.getenv("CARE_APP_VERSION", "unknown"), "createdUtc": datetime.now(timezone.utc).isoformat(),
                     "kind": args.kind, "files": files, "database": "care.db", "timezone": "Asia/Tehran",
-                    "requiresPasswordReset": True, "excluded": ["credentials", "environment", *EXCLUDED]}
+                    "requiresPasswordReset": True, "requiresBankKeyPreservation": True,
+                    "excluded": ["credentials", "environment", *EXCLUDED]}
         archive.writestr("manifest.json", json.dumps(manifest, indent=2))
     encrypted.finish()
 

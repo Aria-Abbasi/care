@@ -15,7 +15,7 @@ services:
       - CARE_PUBLIC_ORIGIN=${CARE_PUBLIC_ORIGIN:-}
       - CARE_TRUST_PROXY=${CARE_TRUST_PROXY:-0}
       - DATABASE_URL=file:/app/data/care.db
-      - CARE_BANK_KEY=${CARE_BANK_KEY:-}
+      - CARE_BANK_KEY=${CARE_BANK_KEY:?Set CARE_BANK_KEY}
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET}
     volumes:
       - ./data:/app/data

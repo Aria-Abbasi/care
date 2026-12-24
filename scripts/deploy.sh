@@ -94,8 +94,37 @@ else
 fi
 
 docker run --rm --network none --entrypoint python3 "care-web:$sha" -B scripts/portable_backup.py --help >/dev/null
-log_stage "Pre-flight migration rehearsal and uploads snapshot"
+log_stage "Pre-flight migration rehearsal, banking key verification and uploads snapshot"
 python3 -B "$stage/scripts/verify_migration.py" data/care.db
+
+# Validate CARE_BANK_KEY against any existing encrypted BankAccount rows BEFORE stopping the running service.
+pre_jwt=$([[ -f .env ]] && grep '^JWT_SECRET=' .env | tail -n1 | cut -d= -f2- | tr -d '\r\n"'\'' ' || true)
+pre_bank_key=$([[ -f .env ]] && grep '^CARE_BANK_KEY=' .env | tail -n1 | cut -d= -f2- | tr -d '\r\n"'\'' ' || true)
+pre_has_bank_rows=$(python3 -c 'import sqlite3,sys; c=sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True); print(c.execute("SELECT EXISTS(SELECT 1 FROM BankAccount LIMIT 1)").fetchone()[0] if c.execute("SELECT 1 FROM sqlite_master WHERE type=\"table\" AND name=\"BankAccount\"").fetchone() else 0)' data/care.db)
+if [[ "$pre_has_bank_rows" == "1" ]]; then
+  if [[ ! "$pre_bank_key" =~ ^[a-fA-F0-9]{64}$ ]] || [[ -n "$pre_jwt" && "${pre_bank_key,,}" == "${pre_jwt,,}" ]]; then
+    echo "Pre-flight aborted (service untouched): existing encrypted BankAccount rows require the original 64-hex CARE_BANK_KEY in .env (distinct from JWT_SECRET)." >&2
+    exit 1
+  fi
+  if ! printf '%s\n' "$pre_bank_key" | docker run --rm -i --network none -v "$app/data:/data:ro" --entrypoint python3 "care-web:$sha" -c '
+import base64, json, sqlite3, sys
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+key_hex = sys.stdin.readline().strip()
+aes = AESGCM(bytes.fromhex(key_hex))
+con = sqlite3.connect("file:/data/care.db?mode=ro", uri=True)
+for row_id, person_id, sealed in con.execute("SELECT id, personId, sealed FROM BankAccount"):
+    raw = base64.b64decode(sealed)
+    assert len(raw) > 28
+    iv, tag, ct = raw[:12], raw[12:28], raw[28:]
+    plain = aes.decrypt(iv, ct + tag, f"{person_id}/{row_id}".encode("utf-8"))
+    obj = json.loads(plain.decode("utf-8"))
+    assert "iban" in obj and "card" in obj and "number" in obj
+' ; then
+    echo "Pre-flight aborted (service untouched): configured CARE_BANK_KEY failed to decrypt existing BankAccount records." >&2
+    exit 1
+  fi
+fi
+
 # Pre-copy immutable uploads and release archive BEFORE stopping container to minimize downtime.
 mkdir -p "$backup/uploads"
 rsync -a uploads/ "$backup/uploads/"
@@ -150,7 +179,23 @@ existing_jwt=$(grep '^JWT_SECRET=' .env | tail -n1 | cut -d= -f2- | tr -d '\r\n"
 existing_jwt_lc=$(printf '%s' "$existing_jwt" | tr '[:upper:]' '[:lower:]')
 if [[ ${#existing_jwt} -lt 32 ]] || [[ "$existing_jwt_lc" =~ super-secret-care-key|change-in-production ]]; then
   sed -i '/^JWT_SECRET=/d' .env
-  printf '\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" >> .env
+  existing_jwt="$(openssl rand -hex 32)"
+  printf '\nJWT_SECRET=%s\n' "$existing_jwt" >> .env
+fi
+existing_bank_key=$(grep '^CARE_BANK_KEY=' .env | tail -n1 | cut -d= -f2- | tr -d '\r\n"'\'' ' || true)
+if [[ ! "$existing_bank_key" =~ ^[a-fA-F0-9]{64}$ ]] || [[ "${existing_bank_key,,}" == "${existing_jwt,,}" ]]; then
+  has_bank_rows=$(python3 -c 'import sqlite3,sys; c=sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True); print(c.execute("SELECT EXISTS(SELECT 1 FROM BankAccount LIMIT 1)").fetchone()[0] if c.execute("SELECT 1 FROM sqlite_master WHERE type=\"table\" AND name=\"BankAccount\"").fetchone() else 0)' data/care.db)
+  if [[ "$has_bank_rows" == "1" ]]; then
+    echo "Existing encrypted BankAccount rows require the original 64-hex CARE_BANK_KEY in .env (distinct from JWT_SECRET)" >&2
+    rollback
+  fi
+  sed -i '/^CARE_BANK_KEY=/d' .env
+  new_bank_key="$(openssl rand -hex 32)"
+  while [[ "${new_bank_key,,}" == "${existing_jwt,,}" ]]; do
+    new_bank_key="$(openssl rand -hex 32)"
+  done
+  printf '\nCARE_BANK_KEY=%s\n' "$new_bank_key" >> .env
+  echo "Generated initial CARE_BANK_KEY in .env — escrow it securely outside backups."
 fi
 
 sed -e "s|context: \.$|context: .care-releases/$sha|" -e "/^  care-app:$/a\\    image: care-web:$sha\\n    user: \"$run_uid:$run_gid\"" "$stage/docker-compose.yml" > docker-compose.yml

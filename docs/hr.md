@@ -1,24 +1,29 @@
-# Internal HR
+# Internal HR & Payroll
 
-## 2.5.0
-Open /hr from either navigation. ADMIN selects an active Care account once. Other roles read their own profile. GET /api/hr accepts an id (personnel ID), optional for employees. POST accepts same-origin forms with action and personId. Configure CARE_PUBLIC_ORIGIN to the exact external origin behind a proxy. Dates use Gregorian ISO days with Tehran as today. Termination takes effect immediately and permits recording a past date. Employment events and actor IDs survive deactivation.
+## Scope & Access Control
+- Internal Care accounts only (`ADMIN` and `NURSE`). No external employees or standalone payroll recipients.
+- One `Personnel` profile per Care `User`. `VIEWER` accounts are strictly denied HR access (`/hr` and `/api/hr` return redirect/403).
+- All `ADMIN` users manage personnel, daily salary rates, bank accounts, payments, adjustments, requests, payroll and settlements.
+- Employees (`NURSE`) access only their own profile, requests, request statuses, advance availability, loan balances and finalized/paid personal payslips.
+- Non-admin responses never contain bank account data.
 
-Provision CARE_BANK_KEY with 32 random bytes encoded as 64 hex digits from a secret manager. Keep it separate from JWT and backups. Escrow it securely for recovery. Missing or wrong keys prevent opening bank records. Rotation requires re-encrypting existing rows before switching keys. AES-256-GCM binds each payload to personnel and account IDs, with fresh 12-byte IV and 16-byte tag. Bank names and ordering remain visible. Highest unique priority is the single default. Use TLS and disable request body logging.
+## 2.5.3 — Core Corrections, Toman, Jalali, Daily Salary, Banking Privacy & Idempotency
+- **Monetary unit (Toman / Rial):** All HR inputs and outputs are in Iranian Toman (`تومان`) with Persian/Arabic/ASCII digit normalization and Persian grouping (`٬`). Storage remains integer Iranian Rial (`BigInt`, `1 تومان = 10 ریال`) via `src/lib/hrMoney.ts`. Zero floating-point arithmetic is used; legacy non-divisible Rial rows preserve their exact Rial remainder when displayed.
+- **Jalali calendar (`Asia/Tehran`):** Payroll periods use canonical Jalali months (`jYYYY-jMM`, e.g. `1404-01`, `1403-12`) with exact 29/30/31-day bounds (leap years and year transitions via `src/lib/hrCalendar.ts`). Internal day dates remain canonical Gregorian ISO (`YYYY-MM-DD`). Never uses fabricated `month + "-31"`.
+- **Daily salary rates:** Append-only, effective-dated `DailySalaryRate` records replace fixed monthly salary configs. Each eligible payable day uses the rate effective on that day; mid-month changes affect only applicable days. Legacy `SalaryConfig` rows are preserved untouched and explicitly classified as `LEGACY_MONTHLY` without automatic conversion.
+- **Actual payable days & leave:** Payable days equal inclusive calendar days inside `[start, terminated]` minus unique `APPROVED` unpaid leave days (weekends/holidays are not inferred as unpaid). Overlapping pending/approved leave and leave outside employment dates are rejected. Leave overlapping finalized/paid payroll is rejected; late corrections use append-only `HrAdjustment` records in an open period.
+- **Employment vs login access:** `User.isActive` (login), `Personnel.terminated` (employment), and settlement status are decoupled. Disabling a login does not terminate employment or block administrators from bank management, payroll finalization, or settlement.
+- **Banking privacy & key management:** `BankAccount` payloads are encrypted with AES-256-GCM bound to `personId/accountId` using `CARE_BANK_KEY` (64 hex chars, strictly distinct from `JWT_SECRET`, escrowed outside backups). Default admin profile responses return masked values only; complete reveal requires an explicit authorized `revealBank` action logged to `HrAudit` without plaintext. Duplicate bank accounts are blocked via keyed HMAC fingerprints (`BankAccount.fingerprint`).
+- **Server-side idempotency:** Transaction-safe `HrIdempotency` enforces safe retries (returning existing outcomes for identical payloads) and rejects conflicting payloads with HTTP `409` while permitting separate legitimate requests with fresh keys.
+- **Deployment & readiness:** `scripts/deploy.sh` validates `CARE_BANK_KEY` format, distinctness from `JWT_SECRET`, and actual decryption of existing `BankAccount` rows *before* stopping `care-web-app`, and triggers verified `rollback` on any post-stop failure. `/api/health` exposes non-sensitive `hr` readiness flags (`schemaReady`, `bankKeyConfigured`, `bankKeyDistinct`, `bankKeyVerified`, `ready`).
 
-The existing migrate_v2.py applies prisma/hr SQL in order within its backup-first transaction. Keep these files together. Audit on a disposable copy only. npm test creates synthetic databases and keys. Run npm run build with an isolated DATABASE_URL.
+## Key Escrow & Recovery Procedure
+1. Provision `CARE_BANK_KEY` with 32 random bytes (`openssl rand -hex 32`), independent of `JWT_SECRET`.
+2. Store an encrypted offline escrow copy in a separate secret vault (never in Git, logs, browser responses, or ordinary downloadable backups).
+3. On disaster recovery from `scripts/portable_backup.py`, restore the archive to a fresh staging directory, reset user passwords, generate a fresh `JWT_SECRET`, and restore the escrowed `CARE_BANK_KEY` so existing `BankAccount` rows remain readable.
+4. Key rotation requires an offline re-encryption pass over `BankAccount.sealed` and `BankAccount.fingerprint` before replacing `CARE_BANK_KEY`.
 
-## 2.5.1
-Employees submit leave, advance or loan for themselves. Managers select each profile to review requests and add notes. Approval leaves the paid total unchanged. Post whole Iranian rials with a stable, globally unique receipt reference for each payment. Advance and loan disbursements require the matching approved request. Bonus and other entries stand alone. Confirmed entries are append-only. Reverse a whole transaction once with a new reference and reason in the title, then post any replacement. Administrators can settle outstanding payments after termination. See tests/hr251.ts for form payloads. JSON encodes money as decimal strings.
-
-## 2.5.2
-ADMIN appends a salary configuration with a unique effective day per employee. A period is a Gregorian calendar month. The latest configuration effective by month-end applies to the whole month, with no proration, statutory calculations or inferred taxes. Gross is base plus allowances, configured bonus and other earnings. Standalone bonus and other payments are separate cash transactions and are not added to payroll. Avoid entering the same benefit twice.
-
-Net subtracts configured deductions, outstanding advances and up to one requested installment per disbursed loan. Recovery starts in the disbursement month. Negative net is refused. Finalize periods chronologically for predictable allocations. Finalization reserves recoveries, including before salary payment. Reversals that would underfund recoveries are rejected. Corrections to settled periods require a separately documented compensating entry. There is no automated retroactive recalculation.
-
-Draft, review, finalize, then record actual payment date and location. Recalculate a draft or reviewed record if amounts changed before finalization. The server rechecks totals on each transition. A finalized snapshot stores Persian lines including identity, month and all amounts. Only the payment status, date and location are supplied separately from the locked payroll row. The existing browser renderer produces printable rasterized A4 PDFs locally. No delivery service is involved.
-
-## Independent audit
-Run from the release checkout with Node 22 or newer, Python 3 with cryptography and Care's locked dependencies. Use a disposable environment without production secrets. The browser suite also needs playwright-core with matching Chromium.
+## Independent Audit
 ```sh
 work=$(mktemp -d)
 export DATABASE_URL="file:$work/audit.db" CARE_UPLOAD_DIR="$work/uploads"
@@ -26,9 +31,6 @@ export JWT_SECRET="$(openssl rand -hex 32)" CARE_BANK_KEY="$(openssl rand -hex 3
 export CARE_PUBLIC_ORIGIN=http://127.0.0.1:3719
 npm test
 npm run build
-# Use full Chromium for the fake camera if the headless shell lacks media support.
-export CHROMIUM_PATH="$(node -p "require(process.env.PLAYWRIGHT_CORE_PATH || 'playwright-core').chromium.executablePath()")"
 bash scripts/test-browser.sh
 git diff --check bd3f628 HEAD
 ```
-The isolated suite creates a pre-HR database, migrates it and runs tests/hr250.ts through tests/hr252.ts on independent copies. tests/hrBackup.py reruns the migrator, probes append-only triggers, restores a portable encrypted archive and compares rows. Prisma db push alone omits SQL triggers. For manual review inspect prisma/hr in release order and trace /api/hr through getUserFromRequest, profile and change. Inspect HrAudit for actor, action, target and time. Bank account reads are not individually logged. The database stores actor IDs and no decrypted banking payload in audits. No separate finance role exists.
