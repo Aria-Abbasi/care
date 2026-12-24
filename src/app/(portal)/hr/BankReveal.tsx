@@ -61,7 +61,7 @@ export default function BankReveal({
         type="button"
         onClick={handleReveal}
         disabled={loading}
-        className="text-xs font-bold text-teal-700 dark:text-teal-400 hover:underline disabled:opacity-50"
+        className="min-h-11 text-xs font-bold text-teal-700 dark:text-teal-400 hover:underline disabled:opacity-50"
       >
         {loading
           ? "در حال رمزگشایی..."

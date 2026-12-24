@@ -159,6 +159,7 @@ export function JalaliDateField({
         <input
           type="text"
           name={name}
+          aria-label={label}
           required={!optional}
           value={text}
           onChange={(e) => handleTextChange(e.target.value)}

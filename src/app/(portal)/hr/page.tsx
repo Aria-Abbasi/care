@@ -90,7 +90,7 @@ export default async function HR({
   return (
     <div
       dir="rtl"
-      className="mx-auto max-w-5xl p-3 sm:p-4 space-y-5 text-sm break-words [overflow-wrap:anywhere] [&_section]:border [&_section]:border-slate-200 dark:[&_section]:border-slate-800 [&_section]:bg-white dark:[&_section]:bg-slate-900 [&_section]:rounded-2xl [&_section]:p-4 sm:[&_section]:p-5 [&_h2]:font-bold [&_h2]:text-base sm:[&_h2]:text-lg [&_select]:min-h-11 [&_select]:px-3 [&_select]:py-2 [&_select]:rounded-xl [&_select]:border [&_select]:border-slate-300 dark:[&_select]:border-slate-700 [&_select]:text-slate-900 dark:[&_select]:text-slate-100 [&_select]:bg-white dark:[&_select]:bg-slate-900 [&_summary]:cursor-pointer [&_summary]:font-bold"
+      className="mx-auto max-w-5xl p-3 sm:p-4 space-y-5 text-sm break-words [overflow-wrap:anywhere] [&_section]:border [&_section]:border-slate-200 dark:[&_section]:border-slate-800 [&_section]:bg-white dark:[&_section]:bg-slate-900 [&_section]:rounded-2xl [&_section]:p-4 sm:[&_section]:p-5 [&_h2]:font-bold [&_h2]:text-base sm:[&_h2]:text-lg [&_select]:min-h-11 [&_select]:px-3 [&_select]:py-2 [&_select]:rounded-xl [&_select]:border [&_select]:border-slate-300 dark:[&_select]:border-slate-700 [&_select]:text-slate-900 dark:[&_select]:text-slate-100 [&_select]:bg-white dark:[&_select]:bg-slate-900 [&_summary]:min-h-11 [&_summary]:cursor-pointer [&_summary]:font-bold"
     >
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100">
