@@ -447,7 +447,8 @@ export default function Workflow({
           <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
             کل مانده بدهی: {formatToman(p.ledger.summary.totalOutstandingDebtRial)} (مساعده:{" "}
             {formatToman(p.ledger.summary.outstandingAdvancesRial)} · وام:{" "}
-            {formatToman(p.ledger.summary.outstandingLoansRial)})
+            {formatToman(p.ledger.summary.outstandingLoansRial)} · سایر کسورات:{" "}
+            {formatToman(p.ledger.summary.outstandingDeductionsRial)})
           </span>
         </div>
 

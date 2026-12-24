@@ -21,3 +21,4 @@ done
 python3 -B tests/hrBackup.py "$work/hr252.ts.db"
 python3 -B tests/portable.py
 python3 -B tests/version_migration.py
+python3 -B tests/hrRollback.py

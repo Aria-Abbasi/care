@@ -186,10 +186,10 @@ export async function syncLoanInstallments(
   );
   await db.loanInstallment.createMany({
     data: rows.map((row) => ({
-        loanId,
-        seq: row.seq,
-        dueMonth: row.dueMonth,
-        amount: row.amountRial,
+      loanId,
+      seq: row.seq,
+      dueMonth: row.dueMonth,
+      amount: row.amountRial,
     })),
   });
 }
