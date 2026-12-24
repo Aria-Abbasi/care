@@ -196,6 +196,7 @@ def migrate(path, backup_dir=None):
             if _hr_version(migration) > (2, 5, 2):
                 _apply_hr_sql(migration)
 
+        _verify_hr_structure(db, hr_files)
         if db.execute("PRAGMA foreign_key_check").fetchone():
             raise RuntimeError("Foreign key check failed")
     db.close()
@@ -701,6 +702,43 @@ HR_ADDITIVE_COLUMNS = {
         "carryForwardDebt": "BIGINT NOT NULL DEFAULT 0",
     },
 }
+
+
+def _verify_hr_structure(db, files):
+    """IF NOT EXISTS can silently accept a partial table or wrong index.
+    Compare the upgraded schema to a fresh install before committing any writes.
+    """
+    required = {f"2.5.{i}" for i in range(6)}
+    if not required.issubset({p.stem for p in files}):
+        raise RuntimeError("Missing HR migration files")
+
+    def structure(conn, table):
+        columns = {(r[1], r[2].upper(), r[3], r[5])
+                   for r in conn.execute(f'PRAGMA table_info("{table}")')}
+        foreign_keys = {r[2:] for r in conn.execute(f'PRAGMA foreign_key_list("{table}")')}
+        indexes = {(r[1], r[2], r[4], tuple(c[2] for c in conn.execute(
+            "SELECT * FROM pragma_index_info(?) ORDER BY seqno", (r[1],))))
+            for r in conn.execute(f'PRAGMA index_list("{table}")') if r[3] == "c"}
+        return columns, foreign_keys, indexes
+
+    reference = sqlite3.connect(":memory:")
+    try:
+        for path in files:
+            if path.stem == "2.5.3":
+                _migrate_hr_additive_columns(reference)
+            reference.executescript(path.read_text())
+        for table, in reference.execute("SELECT name FROM sqlite_master WHERE type='table'"):
+            expected = structure(reference, table)
+            actual = structure(db, table)
+            for kind, wanted, found in zip(("columns", "foreign keys", "indexes"), expected, actual):
+                if not wanted.issubset(found):
+                    raise RuntimeError(f"Incompatible HR {kind} in {table}")
+        for name, sql in reference.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"):
+            row = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone()
+            if not row or row[0].split() != sql.split():
+                raise RuntimeError(f"Incompatible HR trigger {name}")
+    finally:
+        reference.close()
 
 
 def _migrate_hr_additive_columns(db: sqlite3.Connection):

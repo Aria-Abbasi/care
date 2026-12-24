@@ -14,6 +14,24 @@ db = Path(sys.argv[1])
 assert str(db).startswith('/tmp/care-tests.') and db.name == 'hr252.ts.db'
 root = db.parent
 
+# A broken partial schema must fail before commit, including earlier changes.
+partial = root / "broken-hr.db"
+shutil.copy2(root / "clinical.db", partial)
+with sqlite3.connect(partial) as conn:
+    conn.executescript("""
+        DROP TABLE BankAccount;
+        CREATE TABLE BankAccount(id TEXT);
+        INSERT INTO BankAccount VALUES('synthetic');
+        DROP TRIGGER snapshot_no_update;
+    """)
+    before = list(conn.iterdump())
+failed = subprocess.run([sys.executable, "-B", "scripts/migrate_v2.py", partial],
+                        capture_output=True, text=True)
+assert failed.returncode and "Incompatible HR columns in BankAccount" in failed.stderr, failed.stderr
+with sqlite3.connect(partial) as conn:
+    assert list(conn.iterdump()) == before
+    assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
 # 1. Verify idempotent re-run of migrate_v2.py
 for _ in range(2):
     subprocess.run([sys.executable, '-B', 'scripts/migrate_v2.py', db], check=True)
