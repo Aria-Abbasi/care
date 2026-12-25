@@ -20,7 +20,9 @@ async function main(){
       ...(body?{method:"PUT",body:JSON.stringify(body)}:{})
     });
   }
-  for(const actor of [nurse,viewer]) assert.equal((await GET(req("",actor.token))).status,403);
+  assert.equal((await GET(req("", viewer.token))).status, 403);
+  assert.equal((await GET(req("", nurse.token))).status, 200);
+  assert.equal((await GET(req("kind=purchase", nurse.token))).status, 403);
   assert.equal((await GET(req("range=custom&from=2026-02-31&to=2026-03-05"))).status,400);
   assert.equal((await PUT(req("",admin.token,"",{id:admin.id,isActive:false}))).status,409);
   assert.equal((await PUT(req("",admin.token,"",{id:admin.id,role:"NURSE"}))).status,409);
@@ -40,7 +42,7 @@ async function main(){
   const data=await read();
   assert.equal(data.total,5);
   assert.equal((await read("range=all&actor="+admin.id)).total,1);
-  assert.equal((await read("range=all&kind=water_intake")).rows[0].value,"0 mL");
+  assert.equal((await read("range=all&kind=water_intake")).rows[0].value,"0 میلی‌لیتر");
   assert.equal((await read("range=all&kind=blood_sugar","ناشتا")).rows[0].value,"122 mg/dL");
   const pair="&kind=blood_sugar&kind=blood_pressure";
   const combined=await read("range=all"+pair);

@@ -286,9 +286,63 @@ export const DVT_RANGE_OPTIONS: Array<{ id: DvtRange; label: string }> = [
 ];
 
 export function defaultCustomRange(): { from: string; to: string } {
-  const to = tehranMoment().locale("en").format("YYYY-MM-DD");
-  const from = tehranMoment().subtract(6, "days").locale("en").format("YYYY-MM-DD");
-  return { from, to };
+  const today = tehranMoment().locale("en").format("YYYY-MM-DD");
+  return { from: today, to: today };
+}
+
+const VALID_DVT_RANGES = new Set<DvtRange>(["today", "yesterday", "7d", "30d", "all", "custom"]);
+
+export function readDvtRangeFromUrl(fallback: DvtRange = "today"): {
+  range: DvtRange;
+  from: string;
+  to: string;
+  explicit: boolean;
+} {
+  const def = defaultCustomRange();
+  if (typeof window === "undefined") {
+    return { range: fallback, from: def.from, to: def.to, explicit: false };
+  }
+  const sp = new URLSearchParams(window.location.search);
+  const raw = (sp.get("range") || "").trim().toLowerCase() as DvtRange;
+  const fromParam = (sp.get("from") || "").trim();
+  const toParam = (sp.get("to") || "").trim();
+  const isoOk = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+  if (VALID_DVT_RANGES.has(raw)) {
+    return {
+      range: raw,
+      from: isoOk(fromParam) ? fromParam : def.from,
+      to: isoOk(toParam) ? toParam : def.to,
+      explicit: true,
+    };
+  }
+  if (isoOk(fromParam) || isoOk(toParam)) {
+    const f = isoOk(fromParam) ? fromParam : toParam;
+    const t = isoOk(toParam) ? toParam : fromParam;
+    return { range: "custom", from: f, to: t, explicit: true };
+  }
+  return { range: fallback, from: def.from, to: def.to, explicit: false };
+}
+
+export function syncDvtRangeToUrl(range: DvtRange, from?: string, to?: string) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (range === "today") {
+    url.searchParams.delete("range");
+    url.searchParams.delete("from");
+    url.searchParams.delete("to");
+  } else {
+    url.searchParams.set("range", range);
+    if (range === "custom") {
+      if (from) url.searchParams.set("from", from);
+      if (to) url.searchParams.set("to", to);
+    } else {
+      url.searchParams.delete("from");
+      url.searchParams.delete("to");
+    }
+  }
+  const next = url.pathname + url.search + url.hash;
+  const cur = window.location.pathname + window.location.search + window.location.hash;
+  if (next !== cur) window.history.replaceState({}, "", next);
 }
 
 export function buildRangeParams(range: DvtRange, from?: string, to?: string): URLSearchParams {

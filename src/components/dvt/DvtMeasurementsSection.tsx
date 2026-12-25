@@ -23,14 +23,22 @@ import {
   formatJalaliDateTime,
   toEnglishDigits,
   tehranMoment,
+  tehranTodayISO,
   toPersianDigits,
 } from "@/lib/jalali";
+import { JalaliDatePicker } from "@/components/JalaliDatePicker";
 import {
+  DVT_RANGE_OPTIONS,
+  buildRangeParams,
+  defaultCustomRange,
+  readDvtRangeFromUrl,
+  syncDvtRangeToUrl,
   dvtLegBadgeClass,
   dvtLegLabel,
   dvtSiteLabel,
   getMeasurementCm,
   type DvtMeasurement,
+  type DvtRange,
 } from "./types";
 
 interface DvtMeasurementsSectionProps {
@@ -50,6 +58,11 @@ export default function DvtMeasurementsSection({
 }: DvtMeasurementsSectionProps) {
   const canRecord = userRole === "ADMIN" || userRole === "NURSE";
 
+  const [range, setRange] = useState<DvtRange>("today");
+  const [customFrom, setCustomFrom] = useState<string>(() => defaultCustomRange().from);
+  const [customTo, setCustomTo] = useState<string>(() => defaultCustomRange().to);
+  const [urlHydrated, setUrlHydrated] = useState(false);
+  const [tehranDay, setTehranDay] = useState<string>(() => tehranTodayISO());
   const [measurements, setMeasurements] = useState<DvtMeasurement[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -69,9 +82,39 @@ export default function DvtMeasurementsSection({
 
   useEffect(() => {
     setIsMounted(true);
+    const initial = readDvtRangeFromUrl("today");
+    setRange(initial.range);
+    setCustomFrom(initial.from);
+    setCustomTo(initial.to);
+    setUrlHydrated(true);
   }, []);
 
+  useEffect(() => {
+    if (!urlHydrated) return;
+    syncDvtRangeToUrl(range, customFrom, customTo);
+  }, [range, customFrom, customTo, urlHydrated]);
+
+  useEffect(() => {
+    const checkDay = () => {
+      const nowDay = tehranTodayISO();
+      if (nowDay !== tehranDay) {
+        setTehranDay(nowDay);
+        if (range === "today") {
+          setCustomFrom(nowDay);
+          setCustomTo(nowDay);
+        }
+      }
+    };
+    const interval = window.setInterval(checkDay, 30000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", checkDay);
+    };
+  }, [tehranDay, range]);
+
   const fetchMeasurements = useCallback(async () => {
+    if (range === "custom" && (!customFrom || !customTo || customFrom > customTo)) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -79,7 +122,8 @@ export default function DvtMeasurementsSection({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch("/api/dvt/measurements?range=all", {
+      const params = buildRangeParams(range, customFrom, customTo);
+      const res = await fetch(`/api/dvt/measurements?${params.toString()}`, {
         cache: "no-store",
         signal: controller.signal,
       });
@@ -95,12 +139,13 @@ export default function DvtMeasurementsSection({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [range, customFrom, customTo]);
 
   useEffect(() => {
+    if (!urlHydrated) return;
     void fetchMeasurements();
     return () => abortRef.current?.abort();
-  }, [fetchMeasurements, refreshTick]);
+  }, [fetchMeasurements, refreshTick, urlHydrated, tehranDay]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -352,6 +397,52 @@ export default function DvtMeasurementsSection({
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Date Range Filter (defaults to Today) */}
+        <div className="space-y-2.5">
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl max-w-full overflow-x-auto scrollbar-none">
+            {DVT_RANGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setRange(opt.id)}
+                className={`shrink-0 min-h-10 whitespace-nowrap px-3 py-1 rounded-lg text-xs font-bold transition ${
+                  range === opt.id
+                    ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs font-black"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {range === "custom" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  از تاریخ
+                </label>
+                <JalaliDatePicker
+                  value={customFrom}
+                  onChange={setCustomFrom}
+                  ariaLabel="از تاریخ"
+                  placeholder="انتخاب تاریخ شروع"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  تا تاریخ
+                </label>
+                <JalaliDatePicker
+                  value={customTo}
+                  onChange={setCustomTo}
+                  ariaLabel="تا تاریخ"
+                  placeholder="انتخاب تاریخ پایان"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Latest Right vs Left Summary Cards */}

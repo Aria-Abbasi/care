@@ -4,7 +4,7 @@ import BackupPanel from "@/components/admin/BackupPanel";
 
 export default async function BackupsPage() {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/login?expired=1");
   if (user.role !== "ADMIN") redirect(user.role === "NURSE" ? "/nurse/timeline" : "/dashboard");
   return <BackupPanel />;
 }

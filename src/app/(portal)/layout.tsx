@@ -9,7 +9,7 @@ export default async function AdminLayout({
 }) {
   const user = await getCurrentUser();
   if (!user) {
-    redirect("/login");
+    redirect("/login?expired=1");
   }
 
   return (

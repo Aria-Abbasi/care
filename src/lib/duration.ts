@@ -61,3 +61,26 @@ export function formatDurationSummaryFa(totalSeconds: number | null | undefined)
   const roundedMinutes = Math.round(safe / 60);
   return formatDurationFa(roundedMinutes * 60);
 }
+
+/**
+ * Exact digital clock duration from recorded integer seconds:
+ * - Below 1 hour (< 3600s): MM:SS (e.g. 5 -> "00:05", 754 -> "12:34", 3599 -> "59:59")
+ * - 1 hour or longer (>= 3600s): HH:MM:SS (e.g. 3600 -> "01:00:00", 4510 -> "01:15:10")
+ * Never rounds to whole minutes and never confuses minutes with seconds.
+ */
+export function formatTimerClock(totalSeconds: number | null | undefined): string {
+  const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (hours > 0) {
+    return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  }
+  return `${pad(minutes)}:${pad(seconds)}`;
+}
+
+/** Persian-digit version of formatTimerClock for RTL clinical reports (render inside dir="ltr"). */
+export function formatTimerClockFa(totalSeconds: number | null | undefined): string {
+  return toPersianDigits(formatTimerClock(totalSeconds));
+}

@@ -21,12 +21,19 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { formatDurationFa } from "@/lib/duration";
-import { formatJalaliDateTime, toPersianDigits } from "@/lib/jalali";
+import { formatJalaliDateTime, tehranTodayISO, toPersianDigits } from "@/lib/jalali";
+import { JalaliDatePicker } from "@/components/JalaliDatePicker";
 import {
+  DVT_RANGE_OPTIONS,
+  buildRangeParams,
+  defaultCustomRange,
+  readDvtRangeFromUrl,
+  syncDvtRangeToUrl,
   dvtLegBadgeClass,
   dvtLegLabel,
   dvtStatusMeta,
   type DvtHistoryItem,
+  type DvtRange,
   type DvtSessionsResponse,
 } from "./types";
 
@@ -227,6 +234,11 @@ export default function DvtGalleryCompare({
 }: DvtGalleryCompareProps) {
   const isAdmin = userRole === "ADMIN";
 
+  const [range, setRange] = useState<DvtRange>("today");
+  const [customFrom, setCustomFrom] = useState<string>(() => defaultCustomRange().from);
+  const [customTo, setCustomTo] = useState<string>(() => defaultCustomRange().to);
+  const [urlHydrated, setUrlHydrated] = useState(false);
+  const [tehranDay, setTehranDay] = useState<string>(() => tehranTodayISO());
   const [legFilter, setLegFilter] = useState<string>("all");
   const [items, setItems] = useState<DvtHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -253,6 +265,7 @@ export default function DvtGalleryCompare({
   const abortRef = useRef<AbortController | null>(null);
 
   const fetchPhotos = useCallback(async () => {
+    if (range === "custom" && (!customFrom || !customTo || customFrom > customTo)) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -260,12 +273,10 @@ export default function DvtGalleryCompare({
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams({
-        range: "all",
-        photo: "with",
-        limit: "50",
-        sort: "newest",
-      });
+      const params = buildRangeParams(range, customFrom, customTo);
+      params.set("photo", "with");
+      params.set("limit", "50");
+      params.set("sort", "newest");
       if (legFilter !== "all") params.set("legSide", legFilter);
 
       const seen = new Set<string>();
@@ -299,12 +310,45 @@ export default function DvtGalleryCompare({
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, [legFilter]);
+  }, [legFilter, range, customFrom, customTo]);
 
   useEffect(() => {
+    const initial = readDvtRangeFromUrl("today");
+    setRange(initial.range);
+    setCustomFrom(initial.from);
+    setCustomTo(initial.to);
+    setUrlHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!urlHydrated) return;
+    syncDvtRangeToUrl(range, customFrom, customTo);
+  }, [range, customFrom, customTo, urlHydrated]);
+
+  useEffect(() => {
+    const checkDay = () => {
+      const nowDay = tehranTodayISO();
+      if (nowDay !== tehranDay) {
+        setTehranDay(nowDay);
+        if (range === "today") {
+          setCustomFrom(nowDay);
+          setCustomTo(nowDay);
+        }
+      }
+    };
+    const interval = window.setInterval(checkDay, 30000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", checkDay);
+    };
+  }, [tehranDay, range]);
+
+  useEffect(() => {
+    if (!urlHydrated) return;
     void fetchPhotos();
     return () => abortRef.current?.abort();
-  }, [fetchPhotos, refreshTick]);
+  }, [fetchPhotos, refreshTick, urlHydrated, tehranDay]);
 
   // Escape & Arrow navigation when modal is open
   useEffect(() => {
@@ -487,6 +531,52 @@ export default function DvtGalleryCompare({
               <span>{selectMode ? "لغو انتخاب دستی" : "انتخاب ۲ تصویر برای مقایسه"}</span>
             </button>
           </div>
+        </div>
+
+        {/* Date Range Selector (defaults to Today) */}
+        <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl max-w-full overflow-x-auto scrollbar-none">
+            {DVT_RANGE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setRange(opt.id)}
+                className={`shrink-0 min-h-10 whitespace-nowrap px-3 py-1 rounded-lg text-xs font-bold transition ${
+                  range === opt.id
+                    ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs font-black"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {range === "custom" && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  از تاریخ
+                </label>
+                <JalaliDatePicker
+                  value={customFrom}
+                  onChange={setCustomFrom}
+                  ariaLabel="از تاریخ"
+                  placeholder="انتخاب تاریخ شروع"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  تا تاریخ
+                </label>
+                <JalaliDatePicker
+                  value={customTo}
+                  onChange={setCustomTo}
+                  ariaLabel="تا تاریخ"
+                  placeholder="انتخاب تاریخ پایان"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Selection Action Bar */}

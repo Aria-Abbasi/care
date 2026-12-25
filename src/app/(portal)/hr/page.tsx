@@ -22,7 +22,7 @@ export default async function HR({
   }>;
 }) {
   const u = await getCurrentUser();
-  if (!u) redirect("/login");
+  if (!u) redirect("/login?expired=1");
   if (u.role === "VIEWER") redirect("/dashboard");
 
   const admin = u.role === "ADMIN";
@@ -90,10 +90,10 @@ export default async function HR({
   return (
     <div
       dir="rtl"
-      className="mx-auto max-w-5xl p-3 sm:p-4 space-y-5 text-sm break-words [overflow-wrap:anywhere] [&_section]:border [&_section]:border-slate-200 dark:[&_section]:border-slate-800 [&_section]:bg-white dark:[&_section]:bg-slate-900 [&_section]:rounded-2xl [&_section]:p-4 sm:[&_section]:p-5 [&_h2]:font-bold [&_h2]:text-base sm:[&_h2]:text-lg [&_select]:min-h-11 [&_select]:px-3 [&_select]:py-2 [&_select]:rounded-xl [&_select]:border [&_select]:border-slate-300 dark:[&_select]:border-slate-700 [&_select]:text-slate-900 dark:[&_select]:text-slate-100 [&_select]:bg-white dark:[&_select]:bg-slate-900 [&_summary]:min-h-11 [&_summary]:cursor-pointer [&_summary]:font-bold"
+      className="mx-auto max-w-5xl p-2 sm:p-3 space-y-4 text-[13px] sm:text-sm break-words [overflow-wrap:anywhere] [&_section]:border [&_section]:border-slate-200 dark:[&_section]:border-slate-800 [&_section]:bg-white dark:[&_section]:bg-slate-900 [&_section]:rounded-2xl [&_section]:p-3.5 sm:[&_section]:p-4 [&_h2]:font-bold [&_h2]:text-[15px] sm:[&_h2]:text-base [&_select]:min-h-11 [&_select]:px-3 [&_select]:py-2 [&_select]:rounded-xl [&_select]:border [&_select]:border-slate-300 dark:[&_select]:border-slate-700 [&_select]:text-slate-900 dark:[&_select]:text-slate-100 [&_select]:bg-white dark:[&_select]:bg-slate-900 [&_summary]:min-h-11 [&_summary]:cursor-pointer [&_summary]:font-bold"
     >
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100">
+        <h1 className="text-lg sm:text-[21px] font-black text-slate-900 dark:text-slate-100">
           پرسنل و حقوق
         </h1>
         <span className="text-xs font-bold px-3 py-1 rounded-full bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800">

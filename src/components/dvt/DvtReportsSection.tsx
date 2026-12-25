@@ -11,11 +11,13 @@ import {
 } from "lucide-react";
 import { JalaliDatePicker } from "@/components/JalaliDatePicker";
 import { formatDurationFa, formatDurationSummaryFa } from "@/lib/duration";
-import { formatJalaliDateTime, toPersianDigits } from "@/lib/jalali";
+import { formatJalaliDateTime, tehranTodayISO, toPersianDigits } from "@/lib/jalali";
 import {
   DVT_RANGE_OPTIONS,
   buildRangeParams,
   defaultCustomRange,
+  readDvtRangeFromUrl,
+  syncDvtRangeToUrl,
   dvtLegLabel,
   dvtRangeLabel,
   dvtSiteLabel,
@@ -51,9 +53,11 @@ interface DvtReportsSectionProps {
 }
 
 export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProps) {
-  const [range, setRange] = useState<DvtRange>("30d");
+  const [range, setRange] = useState<DvtRange>("today");
   const [customFrom, setCustomFrom] = useState<string>(() => defaultCustomRange().from);
   const [customTo, setCustomTo] = useState<string>(() => defaultCustomRange().to);
+  const [urlHydrated, setUrlHydrated] = useState(false);
+  const [tehranDay, setTehranDay] = useState<string>(() => tehranTodayISO());
   const [legFilter, setLegFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
 
@@ -154,9 +158,42 @@ export default function DvtReportsSection({ refreshTick }: DvtReportsSectionProp
   }, [range, customFrom, customTo, legFilter, statusFilter]);
 
   useEffect(() => {
+    const initial = readDvtRangeFromUrl("today");
+    setRange(initial.range);
+    setCustomFrom(initial.from);
+    setCustomTo(initial.to);
+    setUrlHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!urlHydrated) return;
+    syncDvtRangeToUrl(range, customFrom, customTo);
+  }, [range, customFrom, customTo, urlHydrated]);
+
+  useEffect(() => {
+    const checkDay = () => {
+      const nowDay = tehranTodayISO();
+      if (nowDay !== tehranDay) {
+        setTehranDay(nowDay);
+        if (range === "today") {
+          setCustomFrom(nowDay);
+          setCustomTo(nowDay);
+        }
+      }
+    };
+    const interval = window.setInterval(checkDay, 30000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", checkDay);
+    };
+  }, [tehranDay, range]);
+
+  useEffect(() => {
+    if (!urlHydrated) return;
     void fetchReport();
     return () => abortRef.current?.abort();
-  }, [fetchReport, refreshTick]);
+  }, [fetchReport, refreshTick, urlHydrated, tehranDay]);
 
   const rangeText = dvtRangeLabel(range, customFrom, customTo);
   const rightSec = getLegSeconds(summary?.right);

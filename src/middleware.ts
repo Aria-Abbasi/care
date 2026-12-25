@@ -34,6 +34,11 @@ export async function middleware(request: NextRequest) {
   const home = user?.role === "NURSE" ? "/nurse/timeline" : "/dashboard";
   const redirect = (path: string) => NextResponse.redirect(buildRedirectUrl(request, path));
   if (pathname === "/login" || pathname.startsWith("/login/")) {
+    if (request.nextUrl.searchParams.get("expired") === "1") {
+      const res = NextResponse.next();
+      res.cookies.delete("care_token");
+      return res;
+    }
     if (!user) return NextResponse.next();
     const from = request.nextUrl.searchParams.get("from");
     if (from && /^\/(?!\/|login)/.test(from) && !/[\\\x00-\x1f]/.test(from)) return redirect(from);
@@ -63,33 +68,42 @@ export async function middleware(request: NextRequest) {
     login.searchParams.set("from", pathname);
     return NextResponse.redirect(login);
   }
-  if (pathname === "/") return redirect(home);
-  if (/^\/admin(?:\/|$)/.test(pathname)) {
-    return redirect(pathname.replace(/^\/admin\/*/, "/") || "/dashboard");
+  const normalizedPath = decoded.replace(/\/+/g, "/");
+  if (normalizedPath === "/") return redirect(home);
+  if (/^\/admin(?:\/|$)/.test(normalizedPath)) {
+    return redirect(normalizedPath.replace(/^\/admin\/*/, "/") || "/dashboard");
   }
-  if (/^\/users(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect("/dashboard");
-  if (/^\/backups(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect(home);
-  if (/^\/api\/admin\/(?:backups|performance|system-health)(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return NextResponse.json({error:"Forbidden"},{status:403});
-  // Medical documents and system administration are restricted to administrators.
-  if (/^\/(?:medical-documents|system-health|performance)(?:\/|$)/.test(pathname) && user.role !== "ADMIN") {
+  if (/^\/users(?:\/|$)/.test(normalizedPath) && user.role !== "ADMIN") return redirect("/dashboard");
+  if (/^\/backups(?:\/|$)/.test(normalizedPath) && user.role !== "ADMIN") return redirect(home);
+  if (/^\/api\/admin\/(?:backups|system-health)(?:\/|$)/.test(normalizedPath) && user.role !== "ADMIN") return NextResponse.json({error:"Forbidden"},{status:403});
+  if (/^\/api\/admin\/performance(?:\/|$)/.test(normalizedPath) && user.role !== "ADMIN" && user.role !== "NURSE") return NextResponse.json({error:"Forbidden"},{status:403});
+  if (/^\/performance(?:\/|$)/.test(normalizedPath) && user.role !== "ADMIN" && user.role !== "NURSE") {
     return redirect(home);
   }
-  if (/^\/api\/medical-documents(?:\/|$)/.test(pathname) && user.role !== "ADMIN") {
+  // Medical documents and system administration are restricted to administrators.
+  if (/^\/(?:medical-documents|system-health)(?:\/|$)/.test(normalizedPath) && user.role !== "ADMIN") {
+    return redirect(home);
+  }
+  // Administrative management screens are not exposed to NURSE users (VIEWER keeps read-only access).
+  if (/^\/(?:schedules|medications|recipes|report)(?:\/|$)/.test(normalizedPath) && user.role === "NURSE") {
+    return redirect(home);
+  }
+  if (/^\/api\/medical-documents(?:\/|$)/.test(normalizedPath) && user.role !== "ADMIN") {
     return NextResponse.json({ error: "دسترسی به اسناد پزشکی برای این نقش مجاز نیست." }, { status: 403 });
   }
   // HR & Payroll is strictly restricted to ADMIN and NURSE accounts; never VIEWER.
-  if (/^\/hr(?:\/|$)/.test(pathname) && user.role === "VIEWER") {
+  if (/^\/hr(?:\/|$)/.test(normalizedPath) && user.role === "VIEWER") {
     return redirect(home);
   }
-  if (/^\/api\/hr(?:\/|$)/.test(pathname) && user.role === "VIEWER") {
+  if (/^\/api\/hr(?:\/|$)/.test(normalizedPath) && user.role === "VIEWER") {
     return NextResponse.json({ error: "دسترسی به بخش منابع انسانی برای این نقش مجاز نیست." }, { status: 403 });
   }
 
   // All authenticated users can manage timers. The notes endpoint checks
   // VIEWER submissions separately and only accepts the required DVT photo.
   const timerAction = request.method === "POST" &&
-    ["/api/nurse/dvt-timer", "/api/nurse/notes"].includes(pathname);
-  if (user.role === "VIEWER" && api && mutation && !timerAction) {
+    ["/api/nurse/dvt-timer", "/api/nurse/notes"].includes(normalizedPath);
+  if (user.role === "VIEWER" && (api || normalizedPath.startsWith("/api/")) && mutation && !timerAction) {
     return NextResponse.json({ error: "اجازهٔ تغییر اطلاعات را ندارید." }, { status: 403 });
   }
   const response = NextResponse.next();

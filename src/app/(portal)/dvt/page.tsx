@@ -100,17 +100,17 @@ export default function DvtPortalPage() {
   const activeCount = sharedTimers.timers.length;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Page Header (hidden when printing report) */}
-      <div className="no-print bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+      <div className="no-print bg-white dark:bg-slate-900 p-3.5 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="w-10 h-10 rounded-2xl bg-teal-600 text-white flex items-center justify-center shadow-md shadow-teal-600/25 shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-sm shrink-0">
                 <Activity className="w-5 h-5" />
               </div>
               <div>
-                <h1 className="text-lg sm:text-2xl font-black text-slate-900 dark:text-slate-100 leading-tight">
+                <h1 className="text-lg sm:text-[21px] font-black text-slate-900 dark:text-slate-100 leading-tight">
                   مراقبت و پایش تخصصی DVT
                 </h1>
                 <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">

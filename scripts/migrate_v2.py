@@ -138,6 +138,16 @@ def migrate(path, backup_dir=None):
         db.execute('CREATE INDEX IF NOT EXISTS "BackupAudit_jobId_idx" ON "BackupAudit"("jobId")')
         db.execute('CREATE INDEX IF NOT EXISTS "BackupAudit_ownerId_createdAt_idx" ON "BackupAudit"("ownerId","createdAt")')
 
+        db.execute("""CREATE TABLE IF NOT EXISTS "UserRoleAudit" (
+            "id" TEXT NOT NULL PRIMARY KEY,
+            "actorId" TEXT NOT NULL,
+            "targetUserId" TEXT NOT NULL,
+            "previousRole" TEXT NOT NULL,
+            "newRole" TEXT NOT NULL,
+            "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        db.execute('CREATE INDEX IF NOT EXISTS "UserRoleAudit_targetUserId_createdAt_idx" ON "UserRoleAudit"("targetUserId","createdAt")')
+        db.execute('CREATE INDEX IF NOT EXISTS "UserRoleAudit_actorId_createdAt_idx" ON "UserRoleAudit"("actorId","createdAt")')
+
         # V2.1: Canonical DvtSession table + safe idempotent backfill
         dvt_table_existed = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='DvtSession'").fetchone()
         db.execute("""CREATE TABLE IF NOT EXISTS "DvtSession" (

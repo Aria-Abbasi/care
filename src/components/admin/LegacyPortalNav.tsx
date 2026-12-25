@@ -8,6 +8,8 @@ import {
   HeartPulse,
   Timer,
   Users,
+  LayoutDashboard,
+  ListChecks,
 } from "lucide-react";
 import ThemeToggle from "@/components/ThemeToggle";
 
@@ -20,9 +22,11 @@ export default function LegacyPortalNav() {
   }
 
   const navItems = [
-    { href: "/nurse/timeline", label: "صفحه پرستار", icon: Stethoscope },
+    { href: "/dashboard", label: "داشبورد", icon: LayoutDashboard },
+    { href: "/performance", label: "گزارش عملکرد", icon: ListChecks },
     { href: "/dvt", label: "مراقبت DVT", icon: Timer },
     { href: "/hr", label: "پرسنل و حقوق", icon: Users },
+    { href: "/nurse/timeline", label: "بازگشت به صفحه پرستار", icon: Stethoscope },
   ];
 
   const isNavItemActive = (href: string) =>

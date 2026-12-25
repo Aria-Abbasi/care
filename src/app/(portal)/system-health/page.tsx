@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 export default async function SystemHealthPage() {
   const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  if (!user) redirect("/login?expired=1");
   if (user.role !== "ADMIN") redirect(user.role === "NURSE" ? "/nurse/timeline" : "/dashboard");
 
   const initialData = await getAdminSystemHealth(user.id);

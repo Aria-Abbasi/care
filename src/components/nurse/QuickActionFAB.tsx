@@ -6,7 +6,7 @@ import {
   Smile, Camera, Timer, Check, AlertTriangle, Sparkles, ClipboardPlus, FileText,
   Pill, Utensils, Clock, Search, ChevronLeft
 } from "lucide-react";
-import { toPersianDigits } from "@/lib/jalali";
+import { toEnglishDigits, toPersianDigits } from "@/lib/jalali";
 import { compressImage, formatFileSize } from "@/lib/imageCompression";
 import PhotoPreview from "./PhotoPreview";
 import type { ActiveTimer } from "./SharedTimers";
@@ -102,6 +102,8 @@ export default function QuickActionFAB({
   const [bowelMode, setBowelMode] = useState<"BOWEL" | "LAXATIVE">("BOWEL");
   const [bowelGrade, setBowelGrade] = useState("");
   const [laxatives, setLaxatives] = useState<string[]>([]);
+  const [laxativeAmount, setLaxativeAmount] = useState("");
+  const [laxativeUnit, setLaxativeUnit] = useState("ساشه");
   const [bowelNotes, setBowelNotes] = useState("");
   const [urineColor, setUrineColor] = useState("");
   const [noteSide, setNoteSide] = useState("");
@@ -230,6 +232,8 @@ export default function QuickActionFAB({
     setBpDia("");
     setBowelGrade("");
     setLaxatives([]);
+    setLaxativeAmount("");
+    setLaxativeUnit("ساشه");
     setBowelNotes("");
     setUrineColor("");
     setNoteCategory("dvt_leg");
@@ -438,10 +442,31 @@ export default function QuickActionFAB({
     }
     setSubmitting(true);
     const laxStr = laxatives.length > 0 ? laxatives.join("، ") : null;
+    const rawAmountStr = toEnglishDigits(laxativeAmount.trim()).replace("٫", ".");
+    const parsedLaxAmount =
+      !isBowel && rawAmountStr && /^\d+(?:\.\d+)?$/.test(rawAmountStr)
+        ? Number(rawAmountStr)
+        : null;
+    if (!isBowel && rawAmountStr && (parsedLaxAmount === null || parsedLaxAmount < 0 || parsedLaxAmount > 5000)) {
+      showToast("مقدار داروی ملین باید عدد معتبر باشد");
+      setSubmitting(false);
+      return;
+    }
 
-    let summary = isBowel ? `کارکرد روده: ${bowelGrade}` : `مصرف ملین: ${laxStr || "ملین"}`;
+    const amountText =
+      parsedLaxAmount !== null ? `${toPersianDigits(parsedLaxAmount)} ${laxativeUnit}` : "";
+    let summary = isBowel
+      ? `کارکرد روده: ${bowelGrade}`
+      : `مصرف ملین: ${laxStr || "ملین"}${amountText ? ` (${amountText})` : ""}`;
     if (bowelNotes.trim()) {
       summary += ` - توضیحات: ${bowelNotes.trim()}`;
+    }
+
+    const extraPayload: Record<string, unknown> = {};
+    if (bowelNotes.trim()) extraPayload.notes = bowelNotes.trim();
+    if (!isBowel && parsedLaxAmount !== null) {
+      extraPayload.amount = parsedLaxAmount;
+      extraPayload.unit = laxativeUnit;
     }
 
     try {
@@ -450,11 +475,11 @@ export default function QuickActionFAB({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           type: isBowel ? "bowel_movement" : "laxative",
-          valueNum: 1.0,
+          valueNum: isBowel ? 1.0 : parsedLaxAmount,
           bowelGrade: isBowel ? bowelGrade : null,
           laxativeGiven: !isBowel ? laxStr : null,
           valueText: summary,
-          extraData: bowelNotes.trim() ? { notes: bowelNotes.trim() } : undefined,
+          extraData: Object.keys(extraPayload).length > 0 ? extraPayload : undefined,
           scheduleId: activeAction?.scheduleId,
           taskTitle: getActionTitle(isBowel ? "ثبت کارکرد شکم" : "ثبت داروی ملین"),
           category: adhocCategory,
@@ -1368,6 +1393,37 @@ export default function QuickActionFAB({
                       </button>
                     );
                   })}
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      مقدار مصرف (اختیاری):
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={laxativeAmount}
+                      onChange={(e) => setLaxativeAmount(e.target.value)}
+                      placeholder="مثلاً ۱ یا ۱۵"
+                      className="w-full min-h-10 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm sm:text-xs font-bold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-orange-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      واحد:
+                    </label>
+                    <select
+                      value={laxativeUnit}
+                      onChange={(e) => setLaxativeUnit(e.target.value)}
+                      className="w-full min-h-10 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm sm:text-xs font-bold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-orange-500"
+                    >
+                      <option value="ساشه">ساشه</option>
+                      <option value="عدد">عدد</option>
+                      <option value="قاشق">قاشق</option>
+                      <option value="میلی‌لیتر">میلی‌لیتر</option>
+                      <option value="قطره">قطره</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             )}

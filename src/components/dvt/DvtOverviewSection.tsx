@@ -26,11 +26,13 @@ import {
 } from "lucide-react";
 import { JalaliDatePicker } from "@/components/JalaliDatePicker";
 import { formatDurationFa, formatDurationSummaryFa } from "@/lib/duration";
-import { formatJalaliDateTime, toPersianDigits } from "@/lib/jalali";
+import { formatJalaliDateTime, tehranTodayISO, toPersianDigits } from "@/lib/jalali";
 import {
   DVT_RANGE_OPTIONS,
   buildRangeParams,
   defaultCustomRange,
+  readDvtRangeFromUrl,
+  syncDvtRangeToUrl,
   dvtLegBadgeClass,
   dvtLegLabel,
   dvtRangeLabel,
@@ -75,6 +77,8 @@ export default function DvtOverviewSection({
   const [range, setRange] = useState<DvtRange>("today");
   const [customFrom, setCustomFrom] = useState<string>(() => defaultCustomRange().from);
   const [customTo, setCustomTo] = useState<string>(() => defaultCustomRange().to);
+  const [urlHydrated, setUrlHydrated] = useState(false);
+  const [tehranDay, setTehranDay] = useState<string>(() => tehranTodayISO());
   const [summary, setSummary] = useState<DvtSummaryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +89,36 @@ export default function DvtOverviewSection({
 
   useEffect(() => {
     setIsMounted(true);
+    const initial = readDvtRangeFromUrl("today");
+    setRange(initial.range);
+    setCustomFrom(initial.from);
+    setCustomTo(initial.to);
+    setUrlHydrated(true);
   }, []);
+
+  useEffect(() => {
+    if (!urlHydrated) return;
+    syncDvtRangeToUrl(range, customFrom, customTo);
+  }, [range, customFrom, customTo, urlHydrated]);
+
+  useEffect(() => {
+    const checkDay = () => {
+      const nowDay = tehranTodayISO();
+      if (nowDay !== tehranDay) {
+        setTehranDay(nowDay);
+        if (range === "today") {
+          setCustomFrom(nowDay);
+          setCustomTo(nowDay);
+        }
+      }
+    };
+    const interval = window.setInterval(checkDay, 30000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", checkDay);
+    };
+  }, [tehranDay, range]);
 
   const fetchSummary = useCallback(async () => {
     if (range === "custom" && (!customFrom || !customTo)) return;
@@ -119,9 +152,10 @@ export default function DvtOverviewSection({
   }, [range, customFrom, customTo]);
 
   useEffect(() => {
+    if (!urlHydrated) return;
     void fetchSummary();
     return () => abortRef.current?.abort();
-  }, [fetchSummary, refreshTick]);
+  }, [fetchSummary, refreshTick, urlHydrated, tehranDay]);
 
   const rangeText = dvtRangeLabel(range, customFrom, customTo);
   const dailyChart = summary?.dailyChart ?? [];
@@ -185,7 +219,7 @@ export default function DvtOverviewSection({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70">
             <div>
               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                از تاریخ (شمسی)
+                از تاریخ
               </label>
               <JalaliDatePicker
                 value={customFrom}
@@ -196,7 +230,7 @@ export default function DvtOverviewSection({
             </div>
             <div>
               <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                تا تاریخ (شمسی)
+                تا تاریخ
               </label>
               <JalaliDatePicker
                 value={customTo}
@@ -615,7 +649,7 @@ export default function DvtOverviewSection({
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
                 <h3 className="text-sm font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
                   <CalendarDays className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-                  <span>تقویم شمسی میزان فعالیت روزانه</span>
+                  <span>تقویم میزان فعالیت روزانه</span>
                 </h3>
                 <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-500 dark:text-slate-400">
                   <span>کم</span>

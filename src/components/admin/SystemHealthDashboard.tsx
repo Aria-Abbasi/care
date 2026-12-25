@@ -253,7 +253,7 @@ export default function SystemHealthDashboard({ initialData }: { initialData: Ad
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 id="health-overview-heading" className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100">
+              <h1 id="health-overview-heading" className="text-lg sm:text-[21px] font-black text-slate-900 dark:text-slate-100">
                 سلامت سامانه و سرور
               </h1>
               <span

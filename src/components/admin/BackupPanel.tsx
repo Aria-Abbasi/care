@@ -54,7 +54,7 @@ type Summary = {
 };
 
 const card =
-  "min-w-0 space-y-4 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-6";
+  "min-w-0 space-y-3.5 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-5";
 const inputClass =
   "min-h-11 w-full rounded-xl border border-slate-300 bg-transparent px-3 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-600 dark:text-slate-100";
 const actionBtn =
@@ -352,11 +352,11 @@ export default function BackupPanel() {
   const confirmMismatch = Boolean(confirmVal && passphraseVal !== confirmVal);
 
   return (
-    <div dir="rtl" className="no-print mx-auto max-w-5xl space-y-5 pb-20 text-sm leading-7 md:pb-4">
+    <div dir="rtl" className="no-print mx-auto max-w-5xl space-y-4 pb-20 text-[13px] sm:text-sm leading-6 md:pb-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
-          <h1 className="flex items-center gap-2 text-xl font-black sm:text-2xl">
-            <DatabaseBackup className="shrink-0 text-emerald-600" /> پشتیبان‌گیری و بازیابی اضطراری
+          <h1 className="flex items-center gap-2 text-lg font-black sm:text-[21px]">
+            <DatabaseBackup className="w-5 h-5 shrink-0 text-emerald-600" /> پشتیبان‌گیری و بازیابی اضطراری
           </h1>
           <p className={sub}>نسخه‌های رمزنگاری‌شدهٔ مستقل با قابلیت بازیابی کامل روی سرور جدید</p>
         </div>

@@ -2,6 +2,7 @@ import { isDrugSource, measurementType } from "@/lib/clinicalSource";
 import { vitalSummary } from "@/lib/vitalNotes";
 import { digestiveText, isDigestive } from "@/lib/digestiveNotes";
 import { claimScheduledOccurrence, OccurrenceConflict } from "@/lib/occurrences";
+import { OFF_SCHEDULE_THRESHOLD_MINUTES, computeOffScheduleMinutes } from "@/lib/scheduleForm";
 import { Prisma } from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -230,6 +231,12 @@ export async function POST(request: NextRequest) {
           ? taskTitle.trim()
           : defaultTitles[type] || "ثبت بالینی پای تخت";
 
+      const offDiff = cleanScheduleId && cleanOccurrenceTime
+        ? computeOffScheduleMinutes(cleanOccurrenceTime, recordedAt)
+        : null;
+      const isOffSchedule = offDiff !== null && Math.abs(offDiff) > OFF_SCHEDULE_THRESHOLD_MINUTES;
+      const offScheduleMinutes = isOffSchedule ? offDiff : null;
+
       const taskLog = await tx.taskLog.create({
         data: {
           scheduleId: cleanScheduleId,
@@ -240,6 +247,8 @@ export async function POST(request: NextRequest) {
           completedAt: recordedAt,
           occurrenceTime: cleanOccurrenceTime,
           occurrenceKey,
+          isOffSchedule,
+          offScheduleMinutes,
           templateId:
             templateId !== undefined && templateId !== null && String(templateId).trim()
               ? String(templateId).trim()

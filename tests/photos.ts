@@ -27,10 +27,15 @@ async function run() {
   assert.equal((await remove("")).status, 401);
   assert.equal((await remove(nurse.token)).status, 403);
   assert.equal((await remove(viewer.token)).status, 403);
-  assert.equal((await GET(req("", nurse.token))).status, 403);
+  assert.equal((await GET(req("", nurse.token))).status, 200);
+  assert.equal((await GET(req("deleted=1", nurse.token))).status, 403);
   assert.equal((await GET(req("", viewer.token))).status, 200);
   assert.equal((await GET(req("deleted=1", viewer.token))).status, 403);
-  assert.equal((await analytics(req("report=1&range=30d", nurse.token))).status, 403);
+  const nurseAnalyticsRes = await analytics(req("report=1&range=30d", nurse.token));
+  assert.equal(nurseAnalyticsRes.status, 200);
+  const nurseAnalytics = await nurseAnalyticsRes.json();
+  assert.equal(nurseAnalytics.canViewPurchases, false);
+  assert.deepEqual(nurseAnalytics.medicationPurchases, []);
   assert.equal((await analytics(req("report=1&range=30d", viewer.token))).status, 200);
   assert.equal((await remove(admin.token, "   ")).status, 400);
   assert.equal((await remove(admin.token, "x".repeat(501))).status, 400);

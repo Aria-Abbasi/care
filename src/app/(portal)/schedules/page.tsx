@@ -1129,7 +1129,7 @@ export default function AdminSchedulesPage() {
   const inactiveCount = schedules.filter((s) => s.status === "INACTIVE").length;
 
   return (
-    <div className="min-w-0 w-full space-y-6">
+    <div className="min-w-0 w-full space-y-4">
       {/* Toast Notification */}
       {toastMessage && (
         <div role="status" className="fixed top-20 left-1/2 -translate-x-1/2 z-[150] px-5 py-3 rounded-2xl bg-emerald-900/90 backdrop-blur-md text-white font-bold text-sm shadow-2xl flex items-center gap-2 border border-emerald-500/40">
@@ -1188,7 +1188,7 @@ export default function AdminSchedulesPage() {
       {mainTab === "schedules" && (
         <>
           {/* Header & Main Action */}
-          <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+          <div className="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5">
             {/* Top row: Title on right, Refresh button on top-left */}
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-2.5">
@@ -1654,9 +1654,9 @@ export default function AdminSchedulesPage() {
 
       {/* DEDICATED TAB: Recurring Activities (formerly ad-hoc suggestions) */}
       {mainTab === "adhoc" && (
-        <div className="space-y-6 animate-in fade-in duration-200">
+        <div className="space-y-4 animate-in fade-in duration-200">
           {/* Recurring activities header banner */}
-          <div className="bg-gradient-to-r from-indigo-50 via-white to-slate-50 dark:from-indigo-950/40 dark:via-slate-900 dark:to-slate-900 p-5 sm:p-6 rounded-3xl border border-indigo-100 dark:border-indigo-900/50 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="bg-gradient-to-r from-indigo-50 via-white to-slate-50 dark:from-indigo-950/40 dark:via-slate-900 dark:to-slate-900 p-4 sm:p-5 rounded-2xl border border-indigo-100 dark:border-indigo-900/50 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start sm:items-center gap-3">
               <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center flex-shrink-0 shadow-lg shadow-indigo-600/30">
                 <ClipboardPlus className="w-6 h-6" />

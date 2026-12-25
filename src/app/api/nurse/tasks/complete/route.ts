@@ -127,7 +127,7 @@ export async function POST(request: NextRequest) {
             if (!change.count) throw new Conflict(OUT_OF_STOCK_MESSAGE);
           }
         }
-        const diff = stockDeducted && cleanOccurrenceTime ? computeOffScheduleMinutes(cleanOccurrenceTime,completedAt) : null;
+        const diff = status === "DONE" && schedule && cleanOccurrenceTime ? computeOffScheduleMinutes(cleanOccurrenceTime, completedAt) : null;
         const isOffSchedule = diff !== null && Math.abs(diff) > OFF_SCHEDULE_THRESHOLD_MINUTES;
         const offScheduleMinutes = isOffSchedule ? diff : null;
         const created = await tx.taskLog.create({

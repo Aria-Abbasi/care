@@ -23,6 +23,8 @@ import {
   formatJalaliDate,
   formatJalaliDateTime,
   isoToJalali,
+  tehranMoment,
+  tehranTodayISO,
   toPersianDigits,
 } from "@/lib/jalali";
 import {
@@ -77,8 +79,10 @@ export default function MedicalDocumentReports({
   onOpenPresentation,
 }: MedicalDocumentReportsProps) {
   const [groupBy, setGroupBy] = useState<ReportGroupBy>("chronological");
-  const [docDateFrom, setDocDateFrom] = useState("");
-  const [docDateTo, setDocDateTo] = useState("");
+  const [datePreset, setDatePreset] = useState<"today" | "7d" | "30d" | "all" | "custom">("today");
+  const [docDateFrom, setDocDateFrom] = useState(() => tehranTodayISO());
+  const [docDateTo, setDocDateTo] = useState(() => tehranTodayISO());
+  const [tehranDay, setTehranDay] = useState(() => tehranTodayISO());
   const [status, setStatus] = useState<"" | DocumentStatus>("");
   const [typeId, setTypeId] = useState("");
   const [doctorId, setDoctorId] = useState("");
@@ -163,6 +167,43 @@ export default function MedicalDocumentReports({
     doctorId,
     centerId,
   ]);
+
+  useEffect(() => {
+    const checkDay = () => {
+      const nowDay = tehranTodayISO();
+      if (nowDay !== tehranDay) {
+        setTehranDay(nowDay);
+        if (datePreset === "today") {
+          setDocDateFrom(nowDay);
+          setDocDateTo(nowDay);
+        }
+      }
+    };
+    const interval = window.setInterval(checkDay, 30000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", checkDay);
+    };
+  }, [tehranDay, datePreset]);
+
+  function applyDatePreset(preset: "today" | "7d" | "30d" | "all" | "custom") {
+    setDatePreset(preset);
+    const today = tehranTodayISO();
+    if (preset === "today") {
+      setDocDateFrom(today);
+      setDocDateTo(today);
+    } else if (preset === "7d") {
+      setDocDateFrom(tehranMoment().subtract(6, "days").locale("en").format("YYYY-MM-DD"));
+      setDocDateTo(today);
+    } else if (preset === "30d") {
+      setDocDateFrom(tehranMoment().subtract(29, "days").locale("en").format("YYYY-MM-DD"));
+      setDocDateTo(today);
+    } else if (preset === "all") {
+      setDocDateFrom("");
+      setDocDateTo("");
+    }
+  }
 
   useEffect(() => {
     fetchReport();
@@ -275,19 +316,65 @@ export default function MedicalDocumentReports({
 
         {/* Filters Row (when not in selected-only mode) */}
         {groupBy !== "selected" && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-            <JalaliDatePicker
-              value={docDateFrom}
-              onChange={setDocDateFrom}
-              ariaLabel="از تاریخ سند"
-              placeholder="از تاریخ سند..."
-            />
-            <JalaliDatePicker
-              value={docDateTo}
-              onChange={setDocDateTo}
-              ariaLabel="تا تاریخ سند"
-              placeholder="تا تاریخ سند..."
-            />
+          <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl overflow-x-auto scrollbar-none">
+                {(
+                  [
+                    { id: "today", label: "امروز" },
+                    { id: "7d", label: "۷ روز اخیر" },
+                    { id: "30d", label: "۳۰ روز اخیر" },
+                    { id: "all", label: "کل اسناد" },
+                    { id: "custom", label: "بازه دلخواه" },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => applyDatePreset(p.id)}
+                    className={`shrink-0 min-h-9 px-3 rounded-lg text-xs font-bold transition ${
+                      datePreset === p.id
+                        ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs font-black"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  applyDatePreset("today");
+                  setTypeId("");
+                  setDoctorId("");
+                  setCenterId("");
+                  setStatus("");
+                }}
+                className="min-h-9 px-3 rounded-lg text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition"
+              >
+                بازنشانی به امروز
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+              <JalaliDatePicker
+                value={docDateFrom}
+                onChange={(v) => {
+                  setDatePreset("custom");
+                  setDocDateFrom(v);
+                }}
+                ariaLabel="از تاریخ سند"
+                placeholder="از تاریخ سند..."
+              />
+              <JalaliDatePicker
+                value={docDateTo}
+                onChange={(v) => {
+                  setDatePreset("custom");
+                  setDocDateTo(v);
+                }}
+                ariaLabel="تا تاریخ سند"
+                placeholder="تا تاریخ سند..."
+              />
             <select
               value={typeId}
               onChange={(e) => setTypeId(e.target.value)}
@@ -340,6 +427,7 @@ export default function MedicalDocumentReports({
               <option value="DOCTOR">نزد پزشک</option>
               <option value="ARCHIVED">آرشیو</option>
             </select>
+            </div>
           </div>
         )}
 

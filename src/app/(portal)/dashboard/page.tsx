@@ -16,7 +16,7 @@ import {
   Timer, ArrowLeft, Layers, History
 } from "lucide-react";
 import {
-  toPersianDigits, toEnglishDigits, formatJalaliDate, formatJalaliDateTime, isValidDate
+  toPersianDigits, toEnglishDigits, formatJalaliDate, formatJalaliDateTime, isValidDate, tehranTodayISO
 } from "@/lib/jalali";
 import { formatDurationFa, formatDurationSummaryFa } from "@/lib/duration";
 import { JalaliDatePicker } from "@/components/JalaliDatePicker";
@@ -24,6 +24,8 @@ import {
   DVT_RANGE_OPTIONS,
   buildRangeParams,
   defaultCustomRange,
+  readDvtRangeFromUrl,
+  syncDvtRangeToUrl,
   dvtLegBadgeClass,
   dvtLegLabel,
   dvtRangeLabel,
@@ -142,9 +144,11 @@ interface AnalyticsData {
 
 export default function AdminDashboardPage() {
   const [data, setData] = useState<AnalyticsData | null>(null);
-  const [range, setRange] = useState<DvtRange>("7d");
+  const [range, setRange] = useState<DvtRange>("today");
   const [customFrom, setCustomFrom] = useState<string>(() => defaultCustomRange().from);
   const [customTo, setCustomTo] = useState<string>(() => defaultCustomRange().to);
+  const [urlHydrated, setUrlHydrated] = useState(false);
+  const [tehranDay, setTehranDay] = useState<string>(() => tehranTodayISO());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isMounted, setIsMounted] = useState(false);
@@ -247,7 +251,17 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     setIsMounted(true);
+    const initialRange = readDvtRangeFromUrl("today");
+    setRange(initialRange.range);
+    setCustomFrom(initialRange.from);
+    setCustomTo(initialRange.to);
+    setUrlHydrated(true);
   }, []);
+
+  useEffect(() => {
+    if (!urlHydrated) return;
+    syncDvtRangeToUrl(range, customFrom, customTo);
+  }, [range, customFrom, customTo, urlHydrated]);
 
   // Modal UX: Esc closes the topmost overlay (lightbox before archive) and the
   // page behind the overlay must not scroll.
@@ -307,8 +321,20 @@ export default function AdminDashboardPage() {
   }, [range, customFrom, customTo]);
 
   useEffect(() => {
+    if (!urlHydrated) return;
     fetchAnalytics();
-    const refresh = () => { if (!document.hidden) void fetchAnalytics(); };
+    const refresh = () => {
+      if (document.hidden) return;
+      const nowDay = tehranTodayISO();
+      if (nowDay !== tehranDay) {
+        setTehranDay(nowDay);
+        if (range === "today") {
+          setCustomFrom(nowDay);
+          setCustomTo(nowDay);
+        }
+      }
+      void fetchAnalytics();
+    };
     const interval = window.setInterval(refresh, 30000);
     const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("care-meals");
     if (channel) channel.onmessage = refresh;
@@ -319,7 +345,7 @@ export default function AdminDashboardPage() {
       document.removeEventListener("visibilitychange", refresh);
       analyticsAbortRef.current?.abort();
     };
-  }, [fetchAnalytics]);
+  }, [fetchAnalytics, urlHydrated, tehranDay, range]);
 
   useEffect(() => { setZoom(false); }, [selectedPhoto]);
 
@@ -424,18 +450,27 @@ export default function AdminDashboardPage() {
     : "در حال بارگذاری...";
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-5">
       {userRole === "ADMIN" && <BackupReminder />}
-      {userRole === "ADMIN" && <Link href="/performance" className="inline-flex items-center gap-2 min-h-11 px-4 bg-emerald-700 hover:bg-emerald-800 rounded-xl text-white text-sm font-bold">گزارش عملکرد کاربران ←</Link>}
+      {(userRole === "ADMIN" || userRole === "NURSE") && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/performance"
+            className="inline-flex items-center gap-2 min-h-10 px-3.5 bg-emerald-700 hover:bg-emerald-800 rounded-xl text-white text-xs sm:text-[13px] font-bold transition"
+          >
+            گزارش عملکرد کاربران ←
+          </Link>
+        </div>
+      )}
       {/* Top Header & Range Filters */}
-      <div className="bg-white dark:bg-slate-900 p-4 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+      <div className="bg-white dark:bg-slate-900 p-3.5 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-3.5">
         {/* Top row: Title on right, Refresh button on top-left (like /nurse/timeline) */}
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex items-start justify-between gap-3">
           <div>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100">
+            <h1 className="text-lg sm:text-[21px] font-black text-slate-900 dark:text-slate-100 leading-tight">
               داشبورد تحلیلی و پایش بالینی
             </h1>
-            <p className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs sm:text-[13px] font-medium text-slate-500 dark:text-slate-400 mt-1">
               وضعیت بیمار: آقای جواد یزدانی • سابقه DVT و دیابت
             </p>
           </div>
@@ -474,7 +509,7 @@ export default function AdminDashboardPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/70">
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  از تاریخ (شمسی)
+                  از تاریخ
                 </label>
                 <JalaliDatePicker
                   value={customFrom}
@@ -485,7 +520,7 @@ export default function AdminDashboardPage() {
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  تا تاریخ (شمسی)
+                  تا تاریخ
                 </label>
                 <JalaliDatePicker
                   value={customTo}
@@ -610,7 +645,7 @@ export default function AdminDashboardPage() {
             <div>
               <h2 className="text-xs font-bold text-slate-500 dark:text-slate-400">{metric.label}</h2>
               <div className="mt-2 flex flex-wrap items-baseline gap-1">
-                <span className={`text-xl sm:text-2xl font-black ${metric.color}`}>{metric.value}</span>
+                <span className={`text-xl sm:text-[22px] font-black ${metric.color}`}>{metric.value}</span>
                 {metric.unit && <span className="text-[11px] text-slate-500 dark:text-slate-400">{metric.unit}</span>}
               </div>
             </div>
@@ -664,7 +699,7 @@ export default function AdminDashboardPage() {
                 </span>
               )}
             </div>
-            <div className="text-xl sm:text-2xl font-black text-teal-800 dark:text-teal-300">
+            <div className="text-xl sm:text-[22px] font-black text-teal-800 dark:text-teal-300">
               {dvtSummary
                 ? formatDurationSummaryFa(rightSec)
                 : data
@@ -704,7 +739,7 @@ export default function AdminDashboardPage() {
                 </span>
               )}
             </div>
-            <div className="text-xl sm:text-2xl font-black text-indigo-800 dark:text-indigo-300">
+            <div className="text-xl sm:text-[22px] font-black text-indigo-800 dark:text-indigo-300">
               {dvtSummary
                 ? formatDurationSummaryFa(leftSec)
                 : data
@@ -737,7 +772,7 @@ export default function AdminDashboardPage() {
               </span>
               <Layers className="w-4 h-4 text-slate-400 shrink-0" />
             </div>
-            <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100">
+            <div className="text-xl sm:text-[22px] font-black text-slate-900 dark:text-slate-100">
               {dvtSummary
                 ? formatDurationSummaryFa(combinedSec)
                 : data
@@ -766,7 +801,7 @@ export default function AdminDashboardPage() {
               </span>
               <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             </div>
-            <div className="text-xl sm:text-2xl font-black text-emerald-800 dark:text-emerald-300">
+            <div className="text-xl sm:text-[22px] font-black text-emerald-800 dark:text-emerald-300">
               {dvtSummary
                 ? formatDurationSummaryFa(dvtSummary.uniquePatientSeconds)
                 : data

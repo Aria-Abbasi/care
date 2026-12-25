@@ -35,6 +35,8 @@ import {
   DVT_RANGE_OPTIONS,
   buildRangeParams,
   defaultCustomRange,
+  readDvtRangeFromUrl,
+  syncDvtRangeToUrl,
   dvtLegBadgeClass,
   dvtLegLabel,
   dvtSourceLabel,
@@ -63,9 +65,11 @@ export default function DvtHistorySection({
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   // Filter states
-  const [range, setRange] = useState<DvtRange>("30d");
+  const [range, setRange] = useState<DvtRange>("today");
   const [customFrom, setCustomFrom] = useState<string>(() => defaultCustomRange().from);
   const [customTo, setCustomTo] = useState<string>(() => defaultCustomRange().to);
+  const [urlHydrated, setUrlHydrated] = useState(false);
+  const [tehranDay, setTehranDay] = useState<string>(() => tehranTodayISO());
   const [legSide, setLegSide] = useState<string>("all");
   const [photo, setPhoto] = useState<string>("all");
   const [status, setStatus] = useState<string>("all");
@@ -208,12 +212,48 @@ export default function DvtHistorySection({
   ]);
 
   useEffect(() => {
+    const initial = readDvtRangeFromUrl("today");
+    setRange(initial.range);
+    setCustomFrom(initial.from);
+    setCustomTo(initial.to);
+    setUrlHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!urlHydrated) return;
+    syncDvtRangeToUrl(range, customFrom, customTo);
+  }, [range, customFrom, customTo, urlHydrated]);
+
+  useEffect(() => {
+    const checkDay = () => {
+      const nowDay = tehranTodayISO();
+      if (nowDay !== tehranDay) {
+        setTehranDay(nowDay);
+        if (range === "today") {
+          setCustomFrom(nowDay);
+          setCustomTo(nowDay);
+        }
+      }
+    };
+    const interval = window.setInterval(checkDay, 30000);
+    document.addEventListener("visibilitychange", checkDay);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", checkDay);
+    };
+  }, [tehranDay, range]);
+
+  useEffect(() => {
+    if (!urlHydrated) return;
     void fetchSessions();
     return () => abortRef.current?.abort();
-  }, [fetchSessions, refreshTick]);
+  }, [fetchSessions, refreshTick, urlHydrated, tehranDay]);
 
   function resetFilters() {
-    setRange("30d");
+    const def = defaultCustomRange();
+    setRange("today");
+    setCustomFrom(def.from);
+    setCustomTo(def.to);
     setLegSide("all");
     setPhoto("all");
     setStatus("all");
@@ -1299,7 +1339,7 @@ export default function DvtHistorySection({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  تاریخ شروع (شمسی)
+                  تاریخ شروع
                 </label>
                 <JalaliDatePicker
                   value={manualDate}

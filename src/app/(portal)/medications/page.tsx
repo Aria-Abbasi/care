@@ -634,7 +634,7 @@ export default function AdminMedicationsPage() {
     : null;
 
   return (
-    <div className="min-w-0 w-full space-y-6">
+    <div className="min-w-0 w-full space-y-4">
       {/* Toast */}
       {toastMessage && (
         <div
@@ -648,15 +648,15 @@ export default function AdminMedicationsPage() {
       )}
 
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100 flex items-center gap-2.5">
-            <div className="p-2.5 rounded-2xl bg-care-50 dark:bg-emerald-950/40 text-care-700 dark:text-emerald-400">
-              <Pill className="w-6 h-6" />
+          <h1 className="text-lg sm:text-[21px] font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
+            <div className="p-2 rounded-xl bg-care-50 dark:bg-emerald-950/40 text-care-700 dark:text-emerald-400">
+              <Pill className="w-5 h-5" />
             </div>
             <span>لیست داروها و تاریخچه</span>
           </h1>
-          <p className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 mt-1">
+          <p className="text-xs sm:text-[13px] font-medium text-slate-500 dark:text-slate-400 mt-1">
             کد یکتا، ثبت نسخه و زمان‌بندی (فعالیت دارو)، شارژ موجودی و گزارش تفصیلی تغییرات
           </p>
         </div>

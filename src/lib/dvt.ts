@@ -327,7 +327,7 @@ export function resolveTehranDateRange(
   range?: string | null,
   from?: string | null,
   to?: string | null,
-  defaultRange: DvtRangeKey = "7d"
+  defaultRange: DvtRangeKey = "today"
 ): DvtRangeSpec {
   const nowTehran = tehranMoment();
   const todayIso = nowTehran.clone().locale("en").format("YYYY-MM-DD");
@@ -968,7 +968,7 @@ export async function buildDvtSummary(params: {
   status?: string | null;
   includeReport?: boolean;
 } = {}): Promise<DvtSummaryResponse> {
-  const spec = resolveTehranDateRange(params.range, params.from, params.to, "7d");
+  const spec = resolveTehranDateRange(params.range, params.from, params.to, "today");
 
   const todaySpec = resolveTehranDateRange("today");
   const yesterdaySpec = resolveTehranDateRange("yesterday");
@@ -1308,7 +1308,7 @@ function parseOptionalNonNegInt(val: string | number | null | undefined): number
  * with full server-side filtering, Persian-normalized search, sorting, and pagination.
  */
 export async function queryDvtHistory(params: DvtHistoryQueryParams = {}): Promise<DvtHistoryResponse> {
-  const spec = resolveTehranDateRange(params.range, params.from, params.to, "all");
+  const spec = resolveTehranDateRange(params.range, params.from, params.to, "today");
   const { items: rawItems } = await buildUnifiedItems(spec.startDate, spec.endDate);
 
   const legSideFilter = (params.legSide || "all").trim().toLowerCase();

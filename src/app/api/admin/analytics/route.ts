@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
-    if (user.role !== "ADMIN" && user.role !== "VIEWER") {
+    if (user.role !== "ADMIN" && user.role !== "VIEWER" && user.role !== "NURSE") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
     const fromParam = searchParams.get("from");
     const toParam = searchParams.get("to");
 
-    const rangeSpec = resolveTehranDateRange(rawRange, fromParam, toParam, "7d");
+    const rangeSpec = resolveTehranDateRange(rawRange, fromParam, toParam, "today");
     const range = rangeSpec.range;
     const canViewPurchases = user.role === "ADMIN";
     const report = searchParams.get("report") === "1";

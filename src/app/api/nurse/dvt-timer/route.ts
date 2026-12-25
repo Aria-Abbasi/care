@@ -7,6 +7,7 @@ import { getUserFromRequest, type AuthUser } from "@/lib/auth";
 import { DVT_TYPES, REVIEW_SECONDS, listTimers, secondsSince, serializeTimer, timerLegSide, timerLegDescription } from "@/lib/timers";
 import { DVT_CANCEL_REASONS, formatDurationFa } from "@/lib/duration";
 import { scheduledOccurrence, OccurrenceConflict } from "@/lib/occurrences";
+import { OFF_SCHEDULE_THRESHOLD_MINUTES, computeOffScheduleMinutes } from "@/lib/scheduleForm";
 
 class TimerError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -229,12 +230,18 @@ async function finish(body: Record<string, unknown>, user: AuthUser) {
     const legSide = timerLegSide(timer.legSide);
     const now = new Date();
     const schedule = timer.scheduleId && await tx.schedule.findUnique({ where: { id: timer.scheduleId } });
+    const dvtOffDiff = schedule && timer.occurrenceTime
+      ? computeOffScheduleMinutes(timer.occurrenceTime, timer.startTime)
+      : null;
+    const isOffSchedule = dvtOffDiff !== null && Math.abs(dvtOffDiff) > OFF_SCHEDULE_THRESHOLD_MINUTES;
+    const offScheduleMinutes = isOffSchedule ? dvtOffDiff : null;
     const taskLog = await tx.taskLog.create({ data: {
       timerId: timer.id, startedById: timer.nurseId, startedAt: timer.startTime, durationSeconds: elapsedSeconds,
       emergencyReason: timer.emergencyReason, legSide, scheduleId: schedule ? schedule.id : null,
       taskTitle: timer.taskTitle || "مراقبت DVT", nurseId: user.id, status: "DONE",
       notes: "مراقبت DVT: " + durationStr + " " + timerLegDescription(legSide),
       completedAt: now, occurrenceTime: timer.occurrenceTime, templateId: timer.templateId,
+      isOffSchedule, offScheduleMinutes,
     } });
     const vital = await tx.vitalLog.create({ data: {
       nurseId: user.id, recordedAt: now, type: "dvt_timer", valueNum: elapsedSeconds, valueText: durationStr,

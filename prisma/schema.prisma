@@ -558,6 +558,18 @@ model BackupAudit {
   @@index([ownerId, createdAt])
 }
 
+model UserRoleAudit {
+  id           String   @id @default(cuid())
+  actorId      String
+  targetUserId String
+  previousRole String
+  newRole      String
+  createdAt    DateTime @default(now())
+
+  @@index([targetUserId, createdAt])
+  @@index([actorId, createdAt])
+}
+
 model Personnel {
   salaries    SalaryConfig[]
   dailyRates  DailySalaryRate[]

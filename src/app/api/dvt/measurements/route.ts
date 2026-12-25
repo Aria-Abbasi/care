@@ -82,7 +82,7 @@ export async function GET(request: NextRequest) {
     const legSideFilter = (searchParams.get("legSide") || "all").trim().toLowerCase();
     const siteFilter = (searchParams.get("site") || "all").trim().toLowerCase();
 
-    const spec = resolveTehranDateRange(rangeParam, fromParam, toParam, "all");
+    const spec = resolveTehranDateRange(rangeParam, fromParam, toParam, "today");
 
     const rows = await prisma.vitalLog.findMany({
       where: {

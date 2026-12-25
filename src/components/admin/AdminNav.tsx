@@ -64,7 +64,7 @@ export default function AdminNav({ user, children }: { user: NavUser; children: 
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
         <LegacyPortalNav />
-        <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8"><RoleContext.Provider value={user.role}>{children}</RoleContext.Provider></main>
+        <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-5 lg:p-6"><RoleContext.Provider value={user.role}>{children}</RoleContext.Provider></main>
       </div>
     );
   }
@@ -206,7 +206,7 @@ function ResponsiveAdminNav({ user, children }: { user: NavUser; children: React
         <div className="flex items-center gap-2 shrink-0"><span className="hidden xl:block max-w-32 truncate text-xs font-bold">{user.fullName}</span>{accountActions()}</div>
       </header>
       <div className="min-w-0">
-        <main className="admin-content min-w-0 w-full p-3 sm:p-5 xl:p-7"><RoleContext.Provider value={user.role}>{children}</RoleContext.Provider></main>
+        <main className="admin-content min-w-0 w-full p-3 sm:p-4 xl:p-5"><RoleContext.Provider value={user.role}>{children}</RoleContext.Provider></main>
       </div>
 
       <nav aria-label="ناوبری اصلی مدیریت" className="no-print admin-bottom-nav md:hidden fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 gap-0.5 px-1 pt-1 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shadow-lg">

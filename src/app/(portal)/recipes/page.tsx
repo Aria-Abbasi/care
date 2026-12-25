@@ -121,7 +121,7 @@ export default function AdminRecipesPage() {
   const dinners = diets.filter((d) => d.mealType === "DINNER");
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Toast Notification */}
       {toastMessage && (
         <div
@@ -136,13 +136,13 @@ export default function AdminRecipesPage() {
       )}
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
-            <UtensilsCrossed className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+          <h1 className="text-lg sm:text-[21px] font-black text-slate-900 dark:text-slate-100 flex items-center gap-2">
+            <UtensilsCrossed className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
             <span>دستور غذاها و اسموتی‌های مقوی</span>
           </h1>
-          <p className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 mt-1">
+          <p className="text-xs sm:text-[13px] font-medium text-slate-500 dark:text-slate-400 mt-1">
             برنامه غذایی استاندارد ناهار، شام و ترکیبات اسموتی میان‌وعده بیمار
           </p>
         </div>
