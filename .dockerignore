@@ -3,14 +3,22 @@
 node_modules
 .env*
 .care-backups
+.care-releases
 data
 uploads
 public/uploads
 **/*.db*
+**/*.db-*
+*.carebak
+*.tar.gz.enc
 *.tsbuildinfo
 *.pem
 tests
 docs
+coverage
+.playwright*
+tmp
+.tmp
 
 **/.care-backups
 **/__pycache__
@@ -21,6 +29,5 @@ docs
 .codex
 .local-analysis
 deploy
-**/*.db-*
 **/*.key
 **/*.log

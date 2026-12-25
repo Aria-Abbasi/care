@@ -69,7 +69,7 @@ export async function middleware(request: NextRequest) {
   }
   if (/^\/users(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect("/dashboard");
   if (/^\/backups(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return redirect(home);
-  if (/^\/api\/admin\/(?:backups|performance)(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return NextResponse.json({error:"Forbidden"},{status:403});
+  if (/^\/api\/admin\/(?:backups|performance|system-health)(?:\/|$)/.test(pathname) && user.role !== "ADMIN") return NextResponse.json({error:"Forbidden"},{status:403});
   // Medical documents and system administration are restricted to administrators.
   if (/^\/(?:medical-documents|system-health|performance)(?:\/|$)/.test(pathname) && user.role !== "ADMIN") {
     return redirect(home);

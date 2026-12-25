@@ -17,6 +17,8 @@ EMERG_PCT="${CARE_DISK_EMERG_PCT:-95}"
 KEEP_LATEST_DEPS_CACHE=1
 PRUNE_BUILD_CACHE=0
 CACHE_AGE_HOURS="${CARE_CACHE_AGE_HOURS:-336}"
+CACHE_KEEP_STORAGE="${CARE_CACHE_KEEP_STORAGE:-2GB}"
+EXTRA_PROTECT_REFS=()
 LOCK_FILE="${CARE_LOCK_FILE:-}"
 USE_LOCK=1
 OUTPUT_FORMAT="text"
@@ -129,6 +131,14 @@ while [[ $# -gt 0 ]]; do
       CACHE_AGE_HOURS="${2:?Missing value for --cache-age-hours}"
       shift 2
       ;;
+    --cache-keep-storage)
+      CACHE_KEEP_STORAGE="${2:?Missing value for --cache-keep-storage}"
+      shift 2
+      ;;
+    --protect-image)
+      EXTRA_PROTECT_REFS+=("${2:?Missing value for --protect-image}")
+      shift 2
+      ;;
     --lock-file)
       LOCK_FILE="${2:?Missing value for --lock-file}"
       shift 2
@@ -196,7 +206,7 @@ if [[ "$MODE" == "apply" && "$USE_LOCK" == "1" ]]; then
     if [[ -d /run && -w /run ]]; then
       LOCK_FILE="/run/care-ops.lock"
     else
-      LOCK_FILE="${TMPDIR:-/tmp}/care-ops.lock"
+      LOCK_FILE="${HOME:-/tmp}/.care-ops.lock"
     fi
   fi
   mkdir -p "$(dirname "$LOCK_FILE")"
@@ -220,6 +230,8 @@ export CARE_MAINT_EMERG_PCT="$EMERG_PCT"
 export CARE_MAINT_KEEP_DEPS="$KEEP_LATEST_DEPS_CACHE"
 export CARE_MAINT_PRUNE_CACHE="$PRUNE_BUILD_CACHE"
 export CARE_MAINT_CACHE_AGE_HOURS="$CACHE_AGE_HOURS"
+export CARE_MAINT_CACHE_KEEP_STORAGE="$CACHE_KEEP_STORAGE"
+export CARE_MAINT_EXTRA_PROTECT_REFS="$(printf '%s\n' "${EXTRA_PROTECT_REFS[@]:-}")"
 export CARE_MAINT_OUTPUT_FORMAT="$OUTPUT_FORMAT"
 export CARE_MAINT_DOCKER_BIN="$DOCKER_BIN"
 export CARE_MAINT_DF_PATH="$DF_PATH"
@@ -247,6 +259,8 @@ EMERG_PCT = int(os.environ["CARE_MAINT_EMERG_PCT"])
 KEEP_DEPS = os.environ["CARE_MAINT_KEEP_DEPS"] == "1"
 PRUNE_CACHE = os.environ["CARE_MAINT_PRUNE_CACHE"] == "1"
 CACHE_AGE_HOURS = int(os.environ["CARE_MAINT_CACHE_AGE_HOURS"])
+CACHE_KEEP_STORAGE = os.environ.get("CARE_MAINT_CACHE_KEEP_STORAGE", "2GB")
+EXTRA_PROTECT_REFS = [r.strip() for r in os.environ.get("CARE_MAINT_EXTRA_PROTECT_REFS", "").splitlines() if r.strip()]
 OUTPUT_FORMAT = os.environ["CARE_MAINT_OUTPUT_FORMAT"]
 DOCKER = os.environ["CARE_MAINT_DOCKER_BIN"]
 DF_PATH = os.environ["CARE_MAINT_DF_PATH"]
@@ -502,10 +516,12 @@ def build_plan():
             protected_base_ids.add(tag_to_id[bref])
             protected_base_tags.add(bref)
 
-    # Identify unrelated images (any tag whose repo is NOT Care-owned)
+    # Identify unrelated images (any tag whose repo is NOT Care-owned and NOT an official Care build base)
     unrelated_image_ids = set()
     for iid, tags in id_to_tags.items():
         for t in tags:
+            if t in PROTECTED_BASE_REFS:
+                continue
             repo = t.rsplit(":", 1)[0]
             if not is_care_repo(repo):
                 unrelated_image_ids.add(iid)
@@ -598,8 +614,18 @@ def build_plan():
             f"(required {KEEP_RELEASES}); refusing to delete any Care release images."
         )
 
+    # Extra explicitly protected refs/IDs (e.g. candidate being built/deployed)
+    extra_protected_ids = set()
+    extra_protected_tags = set()
+    for eref in EXTRA_PROTECT_REFS:
+        if eref in images_by_id:
+            extra_protected_ids.add(eref)
+        elif eref in tag_to_id:
+            extra_protected_ids.add(tag_to_id[eref])
+            extra_protected_tags.add(eref)
+
     # Build full protected image ID set and protected tags set
-    protected_ids = set(container_image_ids) | set(protected_base_ids) | set(unrelated_image_ids) | set(kept_rollback_ids)
+    protected_ids = set(container_image_ids) | set(protected_base_ids) | set(unrelated_image_ids) | set(kept_rollback_ids) | extra_protected_ids
     if active_img_id:
         protected_ids.add(active_img_id)
 
@@ -622,7 +648,10 @@ def build_plan():
             protected_ids.add(deps_candidates[0][1])
 
     # Determine protected tags on protected release/base images
-    protected_tags = set(protected_base_tags)
+    protected_tags = set(protected_base_tags) | extra_protected_tags
+    for eid in extra_protected_ids:
+        for t in id_to_tags.get(eid, []):
+            protected_tags.add(t)
     if active_img_id:
         for t in id_to_tags.get(active_img_id, []):
             protected_tags.add(t)
@@ -785,6 +814,12 @@ def main():
                 live_obj = json.loads(insp.stdout)[0]
                 live_iid = live_obj["Id"]
                 live_tags = [t for t in (live_obj.get("RepoTags") or []) if t and t != "<none>:<none>"]
+                if expected_iid and live_iid != expected_iid:
+                    report["errors"].append(
+                        f"Refused to remove {ref}: image ID changed concurrently ({expected_iid} -> {live_iid})"
+                    )
+                    aborted = True
+                    return False
 
                 if is_alias_untag:
                     # Must remain protected by at least one other protected tag
@@ -875,10 +910,10 @@ def main():
                         report["errors"].append(reason)
                         aborted = True
                     else:
-                        bp = docker(
-                            ["builder", "prune", "--filter", f"until={CACHE_AGE_HOURS}h", "--force"],
-                            check=False,
-                        )
+                        prune_args = ["builder", "prune", "--filter", f"until={CACHE_AGE_HOURS}h", "--force"]
+                        if CACHE_KEEP_STORAGE and CACHE_KEEP_STORAGE != "0":
+                            prune_args = ["builder", "prune", "--filter", f"until={CACHE_AGE_HOURS}h", "--keep-storage", CACHE_KEEP_STORAGE, "--force"]
+                        bp = docker(prune_args, check=False)
                         if bp.returncode == 0:
                             report["applied"]["buildCachePruned"] = True
                             report["applied"]["buildCacheOutput"] = (bp.stdout or "").strip()

@@ -1,0 +1,14 @@
+[Unit]
+Description=Care Host Metrics Snapshot Collector
+After=local-fs.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/sbin/care-host-metrics.py
+StandardOutput=journal
+StandardError=journal
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+MemoryMax=128M
+CPUQuota=25%

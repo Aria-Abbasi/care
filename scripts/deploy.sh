@@ -69,7 +69,7 @@ min_free_kb="${CARE_DEPLOY_MIN_FREE_KB:-2097152}"
 target_free_kb="${CARE_DEPLOY_TARGET_FREE_KB:-$(( 3670016 + backup_need_kb ))}"
 if [[ "$avail_kb" -lt "$target_free_kb" && -f "$stage/scripts/maintenance-storage.sh" ]]; then
   log_stage "Free space (${avail_kb}KB) below target headroom (${target_free_kb}KB); running safe targeted cleanup"
-  bash "$stage/scripts/maintenance-storage.sh" --apply --app-dir "$app" --backup-dir "$HOME/care-backups" --keep-releases 2 --no-lock || true
+  bash "$stage/scripts/maintenance-storage.sh" --apply --app-dir "$app" --backup-dir "$HOME/care-backups" --keep-releases 2 --protect-image "care-web:$sha" --protect-image "care-rollback:$sha" --no-lock || true
   avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
 fi
 if [[ "$avail_kb" -lt "$min_free_kb" ]]; then
@@ -97,21 +97,27 @@ if [[ -n "${CARE_ALPINE_MIRROR:-nl.alpinelinux.org}" ]]; then
 fi
 if docker buildx version >/dev/null 2>&1; then
   export DOCKER_BUILDKIT=1
-  # Only the temporary release copy uses BuildKit-specific syntax.
-  sed -i 's|^RUN npm ci |RUN --mount=type=cache,target=/root/.npm npm ci |' "$stage/Dockerfile"
-  sed -i "s|^RUN npm run build$|RUN --mount=type=cache,target=/build/.next/cache npm run build|" "$stage/Dockerfile"
+  log_stage "Buildx detected; enabling BuildKit cache mounts (npm + Next.js)"
+  # Only the temporary release copy uses BuildKit cache mounts; never silently fall back on build failure.
+  sed -i 's|^RUN npm ci |RUN --mount=type=cache,id=care-npm-cache,target=/root/.npm,sharing=locked npm ci |' "$stage/Dockerfile"
+  sed -i "s|^RUN npm run build$|RUN --mount=type=cache,id=care-next-cache,target=/build/.next/cache,sharing=locked npm run build|" "$stage/Dockerfile"
+else
+  echo "WARNING: docker buildx unavailable; falling back to legacy Docker builder." >&2
 fi
 build_meta=(
   --build-arg "CARE_RELEASE_SHA=$sha"
   --build-arg "CARE_RELEASE_VERSION=$expected_version"
   --build-arg "CARE_BUILD_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 )
-if docker image inspect node:22-alpine >/dev/null 2>&1; then
+if [[ -n "${CARE_NODE_BUILD_HEAP_MB:-}" ]]; then
+  build_meta+=(--build-arg "NODE_BUILD_HEAP_MB=${CARE_NODE_BUILD_HEAP_MB}")
+fi
+if docker image inspect care-base:node22 >/dev/null 2>&1; then
+  docker build "${build_net[@]}" "${build_meta[@]}" --build-arg BASE_IMAGE="care-base:node22" -t "care-web:$sha" "$stage"
+elif docker image inspect node:22-alpine >/dev/null 2>&1; then
   # Maintain a clean reusable local base tag so future offline deploys never chain rollback images.
   docker tag node:22-alpine care-base:node22 >/dev/null 2>&1 || true
   docker build "${build_net[@]}" "${build_meta[@]}" -t "care-web:$sha" "$stage"
-elif docker image inspect care-base:node22 >/dev/null 2>&1; then
-  docker build "${build_net[@]}" "${build_meta[@]}" --build-arg BASE_IMAGE="care-base:node22" -t "care-web:$sha" "$stage"
 elif docker image inspect care-app-care-app:latest >/dev/null 2>&1; then
   docker build "${build_net[@]}" "${build_meta[@]}" --build-arg BASE_IMAGE="care-app-care-app:latest" -t "care-web:$sha" "$stage"
 else
@@ -229,17 +235,23 @@ fi
 
 mv -f "$env_stage" .env
 
+# Ensure host monitoring read-only mount directory exists without touching any existing metrics snapshot.
+monitor_dir="${CARE_HOST_MONITOR_DIR:-/var/lib/care-monitor}"
+priv mkdir -p "$monitor_dir"
+priv chmod 755 "$monitor_dir"
+
 sed -e "s|context: \.$|context: .care-releases/$sha|" -e "/^  care-app:$/a\\    image: care-web:$sha\\n    user: \"$run_uid:$run_gid\"" "$stage/docker-compose.yml" > docker-compose.yml
 
 log_stage "Starting new container care-web:$sha"
 docker compose up -d --no-build --wait --wait-timeout 90 care-app
 curl -fsS --max-time 10 http://127.0.0.1:8080/api/health | python3 -c 'import json,sys; r=json.load(sys.stdin); exp=sys.argv[1]; assert r["version"]==exp and r["status"]=="ok" and r["hr"]["ready"] is True, f"Unexpected health: {r} vs {exp}"' "$expected_version"
 printf '%s\n' "$sha" > .care-release
+date -u +%Y-%m-%dT%H:%M:%SZ > .care-last-deploy
 trap cleanup_stage EXIT
 trap - HUP INT TERM
 if [[ -f "$stage/scripts/maintenance-storage.sh" ]]; then
   log_stage "Post-release storage retention cleanup (retain active + 2 previous rollbacks)"
-  if ! bash "$stage/scripts/maintenance-storage.sh" --apply --app-dir "$app" --backup-dir "$HOME/care-backups" --keep-releases 2 --no-lock; then
+  if ! bash "$stage/scripts/maintenance-storage.sh" --apply --app-dir "$app" --backup-dir "$HOME/care-backups" --keep-releases 2 --protect-image "care-web:$sha" --protect-image "care-rollback:$sha" --prune-build-cache --cache-age-hours 336 --no-lock; then
     echo "WARNING: Post-release storage maintenance failed; healthy release $sha (v$expected_version) left untouched." >&2
   fi
 fi

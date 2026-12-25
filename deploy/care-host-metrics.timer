@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic Host Metrics Collection for Care Admin Dashboard (45s)
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=45s
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

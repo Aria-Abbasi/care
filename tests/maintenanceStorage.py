@@ -613,20 +613,31 @@ def test_build_cache_isolation_guard():
         assert rep["applied"]["buildCachePruned"] is False
         assert any("unrelated containers or images" in w for w in rep["warnings"])
 
-        # Remove unrelated container/images -> isolated Care host -> runs conservative prune (no -a)
+        # Remove unrelated container/images, while ADDING official node:22-alpine / care-base:node22 base image
+        # Host must STILL be considered isolated for conservative build cache prune AND base must be protected!
         st = json.loads(state_file.read_text(encoding="utf-8"))
         del st["containers"]["cid_unrelated"]
         del st["containers"]["cid_stopped"]
         del st["images"][ids["id_unrelated"]]
         del st["images"][ids["id_shared_unrelated_container"]]
         del st["images"][ids["id_stopped_dep"]]
+        id_node22 = mk_img_id("n")
+        st["images"][id_node22] = {
+            "Id": id_node22,
+            "RepoTags": ["node:22-alpine", "care-base:node22"],
+            "Created": "2026-12-24T00:00:00Z",
+            "Size": 61557500,
+            "Config": {"WorkingDir": "/", "Labels": {}},
+        }
         state_file.write_text(json.dumps(st), encoding="utf-8")
         res2 = run_maint(app_dir, backup_dir, mock_bin, state_file, log_file, lock_file, ["--apply", "--prune-build-cache", "--json"])
         assert res2.returncode == 0, res2.stderr
         rep2 = json.loads(res2.stdout)
         assert rep2["applied"]["buildCachePruned"] is True
+        after_st = json.loads(state_file.read_text(encoding="utf-8"))
+        assert id_node22 in after_st["images"], "node:22-alpine / care-base:node22 must remain protected!"
         assert_no_forbidden_docker_calls(read_calls(log_file))
-        print("PASS: conservative build cache isolation guard (never uses -a)")
+        print("PASS: conservative build cache isolation guard with node:22-alpine base (never uses -a)")
 
 
 def test_journal_and_compose_configs():

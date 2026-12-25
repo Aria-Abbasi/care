@@ -17,9 +17,11 @@ services:
       - DATABASE_URL=file:/app/data/care.db
       - CARE_BANK_KEY=${CARE_BANK_KEY:?Set CARE_BANK_KEY}
       - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET}
+      - CARE_HOST_METRICS_FILE=/app/monitor/metrics.json
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
+      - ${CARE_HOST_MONITOR_DIR:-/var/lib/care-monitor}:/app/monitor:ro
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/api/health || exit 1"]
       interval: 10s
