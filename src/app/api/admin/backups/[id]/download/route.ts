@@ -30,7 +30,18 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{id:stri
         const downloadedAt = new Date();
         const audit=()=>prisma.$transaction([
           prisma.backupJob.update({where:{id},data:{downloadedAt}}),
-          prisma.backupDownload.create({data:{jobId:id,ownerId:user.id,actor:user.fullName,downloadedAt}})
+          prisma.backupDownload.create({data:{jobId:id,ownerId:user.id,actor:user.fullName,downloadedAt}}),
+          prisma.backupAudit.create({
+            data:{
+              jobId:id,
+              ownerId:user.id,
+              actor:user.fullName,
+              action:"backup_downloaded",
+              outcome:"ok",
+              detail:job.kind,
+              createdAt:downloadedAt,
+            }
+          }),
         ]);
         // Logging must not turn a complete file transfer into a stream error.
         try { await audit(); }

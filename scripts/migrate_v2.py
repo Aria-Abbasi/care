@@ -25,6 +25,15 @@ TIMER_EVENT_COLUMNS = {
     "notes": "TEXT",
 }
 
+BACKUP_JOB_COLUMNS = {
+    "formatVersion": "INTEGER",
+    "appVersion": "TEXT",
+    "selfContained": "BOOLEAN",
+    "includesBankRecovery": "BOOLEAN",
+    "verificationStatus": "TEXT",
+    "verifiedAt": "DATETIME",
+}
+
 
 def current_versions(db):
     if any(row[1] == "currentPrescriptionId" for row in db.execute("pragma table_info(Medication)")):
@@ -101,7 +110,13 @@ def migrate(path, backup_dir=None):
             kind TEXT NOT NULL, status TEXT NOT NULL, "lock" TEXT,
             progress INTEGER NOT NULL DEFAULT 0, bytes REAL NOT NULL DEFAULT 0,
             createdAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, expiresAt DATETIME NOT NULL,
-            downloadedAt DATETIME, error TEXT)""")
+            downloadedAt DATETIME, error TEXT,
+            formatVersion INTEGER, appVersion TEXT, selfContained BOOLEAN,
+            includesBankRecovery BOOLEAN, verificationStatus TEXT, verifiedAt DATETIME)""")
+        existing_bj = {row[1] for row in db.execute('PRAGMA table_info("BackupJob")')}
+        for name, sql_type in BACKUP_JOB_COLUMNS.items():
+            if name not in existing_bj:
+                db.execute(f'ALTER TABLE "BackupJob" ADD COLUMN "{name}" {sql_type}')
         db.execute('CREATE UNIQUE INDEX IF NOT EXISTS BackupJob_lock_key ON BackupJob("lock")')
         db.execute("""CREATE TABLE IF NOT EXISTS BackupPreference (
             ownerId TEXT PRIMARY KEY NOT NULL, reminderDays INTEGER NOT NULL DEFAULT 7)""")
@@ -110,6 +125,18 @@ def migrate(path, backup_dir=None):
             id TEXT PRIMARY KEY NOT NULL, jobId TEXT NOT NULL, ownerId TEXT NOT NULL,
             actor TEXT NOT NULL, downloadedAt DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
         db.execute('CREATE INDEX IF NOT EXISTS BackupDownload_jobId_idx ON BackupDownload(jobId)')
+
+        db.execute("""CREATE TABLE IF NOT EXISTS "BackupAudit" (
+            "id" TEXT NOT NULL PRIMARY KEY,
+            "jobId" TEXT,
+            "ownerId" TEXT NOT NULL,
+            "actor" TEXT NOT NULL,
+            "action" TEXT NOT NULL,
+            "outcome" TEXT NOT NULL,
+            "detail" TEXT,
+            "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+        db.execute('CREATE INDEX IF NOT EXISTS "BackupAudit_jobId_idx" ON "BackupAudit"("jobId")')
+        db.execute('CREATE INDEX IF NOT EXISTS "BackupAudit_ownerId_createdAt_idx" ON "BackupAudit"("ownerId","createdAt")')
 
         # V2.1: Canonical DvtSession table + safe idempotent backfill
         dvt_table_existed = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='DvtSession'").fetchone()

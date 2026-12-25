@@ -510,18 +510,24 @@ model MedicalDocumentHistory {
 }
 
 model BackupJob {
-  id           String   @id @default(cuid())
-  ownerId      String
-  actor        String
-  kind         String
-  status       String
-  lock         String?  @unique
-  progress     Int      @default(0)
-  bytes        Float    @default(0)
-  createdAt    DateTime @default(now())
-  expiresAt    DateTime
-  downloadedAt DateTime?
-  error        String?
+  id                   String    @id @default(cuid())
+  ownerId              String
+  actor                String
+  kind                 String
+  status               String
+  lock                 String?   @unique
+  progress             Int       @default(0)
+  bytes                Float     @default(0)
+  createdAt            DateTime  @default(now())
+  expiresAt            DateTime
+  downloadedAt         DateTime?
+  error                String?
+  formatVersion        Int?
+  appVersion           String?
+  selfContained        Boolean?
+  includesBankRecovery Boolean?
+  verificationStatus   String?
+  verifiedAt           DateTime?
 }
 
 model BackupPreference {
@@ -536,6 +542,20 @@ model BackupDownload {
   actor        String
   downloadedAt DateTime @default(now())
   @@index([jobId])
+}
+
+model BackupAudit {
+  id        String   @id @default(cuid())
+  jobId     String?
+  ownerId   String
+  actor     String
+  action    String
+  outcome   String
+  detail    String?
+  createdAt DateTime @default(now())
+
+  @@index([jobId])
+  @@index([ownerId, createdAt])
 }
 
 model Personnel {

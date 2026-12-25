@@ -53,6 +53,10 @@ COPY --from=builder --chown=nextjs:nodejs /build/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /build/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /build/prisma ./prisma
 COPY --from=builder /build/scripts/portable_backup.py ./scripts/portable_backup.py
+COPY --from=builder /build/scripts/restore_server.py ./scripts/restore_server.py
+COPY --from=builder /build/scripts/restore_admin.py ./scripts/restore_admin.py
+COPY --from=builder /build/scripts/migrate_v2.py ./scripts/migrate_v2.py
+COPY --from=deps /build/node_modules/bcryptjs ./node_modules/bcryptjs
 
 ARG CARE_RELEASE_SHA=unknown
 ARG CARE_RELEASE_VERSION=unknown

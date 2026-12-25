@@ -592,7 +592,7 @@ export async function getAdminSystemHealth(adminUserId: string): Promise<AdminSy
     readHostMetricsSnapshot(),
     (async () => {
       try {
-        const [pref, readyJobs, latestDownloaded] = await Promise.all([
+        const [pref, readyJobs, latestDownloaded, latestVerified] = await Promise.all([
           prisma.backupPreference.findUnique({ where: { ownerId: adminUserId } }),
           prisma.backupJob.findMany({
             where: { status: "ready" },
@@ -605,6 +605,14 @@ export async function getAdminSystemHealth(adminUserId: string): Promise<AdminSy
             orderBy: { downloadedAt: "desc" },
             select: { downloadedAt: true, bytes: true },
           }),
+          prisma.backupJob.findFirst({
+            where: {
+              verifiedAt: { not: null },
+              verificationStatus: { in: ["full_verified", "bank_verified"] },
+            },
+            orderBy: { verifiedAt: "desc" },
+            select: { verifiedAt: true },
+          }),
         ]);
         return {
           reminderDays: pref?.reminderDays ?? 7,
@@ -613,6 +621,7 @@ export async function getAdminSystemHealth(adminUserId: string): Promise<AdminSy
           latestReadyBytes: readyJobs[0]?.bytes ?? null,
           lastDownloadAt: latestDownloaded?.downloadedAt?.toISOString() ?? null,
           lastDownloadBytes: latestDownloaded?.bytes ?? null,
+          lastRestoreVerifiedAt: latestVerified?.verifiedAt?.toISOString() ?? null,
         };
       } catch {
         return {
@@ -622,6 +631,7 @@ export async function getAdminSystemHealth(adminUserId: string): Promise<AdminSy
           latestReadyBytes: null,
           lastDownloadAt: null,
           lastDownloadBytes: null,
+          lastRestoreVerifiedAt: null,
         };
       }
     })(),
@@ -705,14 +715,14 @@ export async function getAdminSystemHealth(adminUserId: string): Promise<AdminSy
     storageBreakdown: hostSnap?.storage ?? null,
     backups: {
       available: backupAvailable,
-      encryptionReady: backupsWritable,
+      encryptionReady: backupsWritable && Boolean(pub.hr?.bankKeyVerified),
       reminderDays: backupSummary.reminderDays,
       lastSuccessfulBackupAt: mostRecent?.at ?? null,
       latestBackupBytes: mostRecent?.bytes ?? null,
       availableBackupsCount,
       totalBackupBytes: hostSnap?.backups.totalBackupBytes ?? null,
       lastDownloadAt: backupSummary.lastDownloadAt,
-      lastRestoreVerifiedAt: null, // Never invented unless reliably recorded
+      lastRestoreVerifiedAt: backupSummary.lastRestoreVerifiedAt,
     },
     infrastructure: hostSnap?.infrastructure ?? null,
     warnings,

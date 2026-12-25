@@ -9,8 +9,11 @@ from pathlib import Path
 
 def initialize(directory, username, password):
     directory = directory.resolve(strict=True)
-    manifest = json.loads((directory / 'manifest.json').read_text())
-    if manifest.get('format') != 1 or manifest.get('requiresPasswordReset') is not True:
+    manifest_path = directory / 'manifest.json'
+    if not manifest_path.is_file():
+        manifest_path = directory / '.restore-manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get('format') not in (1, 2) or manifest.get('requiresPasswordReset') is not True:
         raise ValueError('Expected a fresh portable restore')
     if len(password.strip()) < 12 or len(password.encode()) > 72:
         raise ValueError('Enter at least 12 characters, maximum 72 UTF-8 bytes')
