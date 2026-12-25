@@ -43,9 +43,14 @@ else
 fi
 
 log_stage "Inspecting running container and disk space"
-avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
-if [[ "$avail_kb" -lt 2097152 ]]; then
-  echo "Insufficient disk space (< 2GB free on /): ${avail_kb}KB" >&2
+lock_file="${CARE_LOCK_FILE:-}"
+if [[ -z "$lock_file" ]]; then
+  if [[ -d /run && -w /run ]]; then lock_file="/run/care-ops.lock"; else lock_file="$HOME/.care-ops.lock"; fi
+fi
+mkdir -p "$(dirname "$lock_file")"
+exec 9>"$lock_file"
+if ! flock -n 9; then
+  echo "Another Care deployment or storage maintenance operation holds $lock_file" >&2
   exit 1
 fi
 
@@ -55,6 +60,22 @@ cd "$app"
 [[ -s data/care.db && -d uploads && -f docker-compose.yml ]]
 [[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}' care-web-app)" == "$app/data" ]]
 [[ "$(docker inspect -f '{{range .Mounts}}{{if or (eq .Destination "/app/uploads") (eq .Destination "/app/public/uploads")}}{{.Source}}{{end}}{{end}}' care-web-app)" == "$app/uploads" ]]
+
+avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+data_kb=$(du -sk data uploads 2>/dev/null | awk '{s+=$1} END {print s+0}')
+backup_need_kb=$(( data_kb * 2 ))
+if [[ "$backup_need_kb" -lt 524288 ]]; then backup_need_kb=524288; fi
+min_free_kb="${CARE_DEPLOY_MIN_FREE_KB:-2097152}"
+target_free_kb="${CARE_DEPLOY_TARGET_FREE_KB:-$(( 3670016 + backup_need_kb ))}"
+if [[ "$avail_kb" -lt "$target_free_kb" && -f "$stage/scripts/maintenance-storage.sh" ]]; then
+  log_stage "Free space (${avail_kb}KB) below target headroom (${target_free_kb}KB); running safe targeted cleanup"
+  bash "$stage/scripts/maintenance-storage.sh" --apply --app-dir "$app" --backup-dir "$HOME/care-backups" --keep-releases 2 --no-lock || true
+  avail_kb=$(df -Pk / | awk 'NR==2 {print $4}')
+fi
+if [[ "$avail_kb" -lt "$min_free_kb" ]]; then
+  echo "Insufficient disk space (< ${min_free_kb}KB free on / after safe cleanup): ${avail_kb}KB" >&2
+  exit 1
+fi
 
 mkdir -p "$HOME/care-backups"
 chmod 700 "$HOME/care-backups"
@@ -80,16 +101,21 @@ if docker buildx version >/dev/null 2>&1; then
   sed -i 's|^RUN npm ci |RUN --mount=type=cache,target=/root/.npm npm ci |' "$stage/Dockerfile"
   sed -i "s|^RUN npm run build$|RUN --mount=type=cache,target=/build/.next/cache npm run build|" "$stage/Dockerfile"
 fi
+build_meta=(
+  --build-arg "CARE_RELEASE_SHA=$sha"
+  --build-arg "CARE_RELEASE_VERSION=$expected_version"
+  --build-arg "CARE_BUILD_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+)
 if docker image inspect node:22-alpine >/dev/null 2>&1; then
   # Maintain a clean reusable local base tag so future offline deploys never chain rollback images.
   docker tag node:22-alpine care-base:node22 >/dev/null 2>&1 || true
-  docker build "${build_net[@]}" -t "care-web:$sha" "$stage"
+  docker build "${build_net[@]}" "${build_meta[@]}" -t "care-web:$sha" "$stage"
 elif docker image inspect care-base:node22 >/dev/null 2>&1; then
-  docker build "${build_net[@]}" --build-arg BASE_IMAGE="care-base:node22" -t "care-web:$sha" "$stage"
+  docker build "${build_net[@]}" "${build_meta[@]}" --build-arg BASE_IMAGE="care-base:node22" -t "care-web:$sha" "$stage"
 elif docker image inspect care-app-care-app:latest >/dev/null 2>&1; then
-  docker build "${build_net[@]}" --build-arg BASE_IMAGE="care-app-care-app:latest" -t "care-web:$sha" "$stage"
+  docker build "${build_net[@]}" "${build_meta[@]}" --build-arg BASE_IMAGE="care-app-care-app:latest" -t "care-web:$sha" "$stage"
 else
-  docker build "${build_net[@]}" --build-arg BASE_IMAGE="care-rollback:$sha" -t "care-web:$sha" "$stage"
+  docker build "${build_net[@]}" "${build_meta[@]}" --build-arg BASE_IMAGE="care-rollback:$sha" -t "care-web:$sha" "$stage"
 fi
 
 docker run --rm --network none --entrypoint python3 "care-web:$sha" -B scripts/portable_backup.py --help >/dev/null
@@ -211,5 +237,11 @@ curl -fsS --max-time 10 http://127.0.0.1:8080/api/health | python3 -c 'import js
 printf '%s\n' "$sha" > .care-release
 trap cleanup_stage EXIT
 trap - HUP INT TERM
+if [[ -f "$stage/scripts/maintenance-storage.sh" ]]; then
+  log_stage "Post-release storage retention cleanup (retain active + 2 previous rollbacks)"
+  if ! bash "$stage/scripts/maintenance-storage.sh" --apply --app-dir "$app" --backup-dir "$HOME/care-backups" --keep-releases 2 --no-lock; then
+    echo "WARNING: Post-release storage maintenance failed; healthy release $sha (v$expected_version) left untouched." >&2
+  fi
+fi
 log_stage "Healthy release $sha (v$expected_version)"
 REMOTE

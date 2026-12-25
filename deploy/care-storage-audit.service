@@ -1,0 +1,11 @@
+[Unit]
+Description=Care Read-Only Storage & Rollback Audit
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/care-storage-audit.sh
+StandardOutput=journal
+StandardError=journal
+Nice=19
+IOSchedulingClass=idle

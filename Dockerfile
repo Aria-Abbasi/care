@@ -1,5 +1,15 @@
 ARG BASE_IMAGE=node:22-alpine
+ARG CARE_RELEASE_SHA=unknown
+ARG CARE_RELEASE_VERSION=unknown
+ARG CARE_BUILD_TIMESTAMP=unknown
 FROM ${BASE_IMAGE} AS base
+ARG CARE_RELEASE_SHA
+ARG CARE_RELEASE_VERSION
+ARG CARE_BUILD_TIMESTAMP
+LABEL org.care.owned="true" \
+      org.care.release.sha="${CARE_RELEASE_SHA}" \
+      org.care.release.version="${CARE_RELEASE_VERSION}" \
+      org.care.build.timestamp="${CARE_BUILD_TIMESTAMP}"
 USER root
 RUN apk add --no-cache tzdata
 ENV TZ="Asia/Tehran"

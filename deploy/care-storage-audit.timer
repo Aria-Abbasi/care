@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Read-Only Storage Audit for Care Production Host
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
